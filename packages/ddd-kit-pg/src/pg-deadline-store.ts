@@ -76,12 +76,13 @@ export class PgDeadlineStore<TPayload = unknown>
 		// A new delivery id makes a late acknowledgement of the replaced
 		// incarnation a no-op.
 		await this.executor.query(
-			`INSERT INTO ddd_kit_deadline (process_name, key, due_at, payload)
-			VALUES ($1, $2, $3, $4::jsonb)
+			`INSERT INTO ddd_kit_deadline (process_name, key, due_at, deliverable_at, payload)
+			VALUES ($1, $2, $3, $3, $4::jsonb)
 			ON CONFLICT (process_name, key) WHERE status = 'pending' DO UPDATE SET
 				delivery_id = gen_random_uuid()::text,
 				sequence = nextval(pg_get_serial_sequence('ddd_kit_deadline', 'sequence')),
 				due_at = EXCLUDED.due_at,
+				deliverable_at = EXCLUDED.deliverable_at,
 				payload = EXCLUDED.payload,
 				attempts = 0,
 				last_error = NULL`,
@@ -117,8 +118,8 @@ export class PgDeadlineStore<TPayload = unknown>
 		const { rows } = await this.executor.query<DeadlineRow>(
 			`SELECT ${DEADLINE_COLUMNS}
 			FROM ddd_kit_deadline
-			WHERE status = 'pending' AND due_at <= $1
-			ORDER BY due_at, sequence
+			WHERE status = 'pending' AND deliverable_at <= $1
+			ORDER BY deliverable_at, sequence
 			LIMIT $2`,
 			[now.toISOString(), limit],
 			context,
@@ -161,6 +162,21 @@ export class PgDeadlineStore<TPayload = unknown>
 		);
 		const row = rows[0];
 		return row?.status === "dead" ? toDeadLetter<TPayload>(row) : undefined;
+	}
+
+	async postpone(
+		deliveryId: string,
+		until: Date,
+		context?: ExecutionContext,
+	): Promise<void> {
+		context?.signal.throwIfAborted();
+		await this.executor.query(
+			`UPDATE ddd_kit_deadline
+			SET deliverable_at = GREATEST(due_at, $2::timestamptz)
+			WHERE delivery_id = $1 AND status = 'pending'`,
+			[deliveryId, until.toISOString()],
+			context,
+		);
 	}
 
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterDeadline<TPayload>>> {

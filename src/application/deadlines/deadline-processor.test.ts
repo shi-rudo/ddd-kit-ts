@@ -32,6 +32,7 @@ function fastProcessor(
 		pollIntervalMs: 1,
 		baseDelayMs: 1,
 		maxDelayMs: 2,
+		redeliveryDelayMs: 0,
 		random: () => 0.5,
 		clock: () => at(T1),
 		...processorOptions,
@@ -96,6 +97,7 @@ function countingStore(
 		},
 		markDelivered: (ids, context) => inner.markDelivered(ids, context),
 		markFailed: (id, error, context) => inner.markFailed(id, error, context),
+		postpone: (id, until, context) => inner.postpone(id, until, context),
 		deadLetters: () => inner.deadLetters(),
 		dueCalls: () => dueCalls,
 	};
@@ -142,7 +144,7 @@ describe("DeadlineProcessor", () => {
 		const processor = new DeadlineProcessor(options);
 		options.observers.onDeadLetter = () => {};
 
-		await expect(processor.drainOnce()).resolves.toBe("stopped");
+		await expect(processor.drainOnce()).resolves.toBe("drained");
 
 		expect(observed).toMatchObject([
 			{
@@ -344,6 +346,294 @@ describe("DeadlineProcessor", () => {
 		);
 	});
 
+	it("delivers a healthy deadline in the pass in which a full batch fails as transient", async () => {
+		const store = await seeded([
+			{ key: "sick-1" },
+			{ key: "sick-2" },
+			{ key: "healthy" },
+		]);
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			batchSize: 2,
+			redeliveryDelayMs: 1_000,
+			classifyFailure: () => "transient",
+			handler: (deadline) => {
+				if (deadline.key !== "healthy") {
+					throw new Error("dependency unavailable");
+				}
+				handled.push(deadline.key);
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(handled).toEqual(["healthy"]);
+		expect(outcome).toBe("drained");
+	});
+
+	it("keeps the poll interval for a healthy deadline while another deadline keeps failing as transient", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "sick" }]);
+		const handled: string[] = [];
+		let sickFailures = 0;
+		const processor = fastProcessor({
+			store,
+			pollIntervalMs: 10,
+			baseDelayMs: 1_000,
+			maxDelayMs: 8_000,
+			redeliveryDelayMs: 100,
+			clock: () => new Date(),
+			classifyFailure: () => "transient",
+			handler: (deadline) => {
+				if (deadline.key === "sick") {
+					sickFailures += 1;
+					throw new Error("dependency unavailable");
+				}
+				handled.push(deadline.key);
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(500);
+			await store.schedule({
+				processName: "s",
+				key: "healthy",
+				dueAt: new Date(),
+				payload: { kind: "healthy" },
+			});
+			await vi.advanceTimersByTimeAsync(20);
+
+			expect(sickFailures).toBeGreaterThanOrEqual(4);
+			expect(handled).toEqual(["healthy"]);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
+	it("redelivers a failed deadline when its redelivery delay is over", async () => {
+		const store = await seeded([{ key: "a" }]);
+		let now = at(T1);
+		let attempts = 0;
+		const processor = fastProcessor({
+			store,
+			redeliveryDelayMs: 1_000,
+			clock: () => now,
+			classifyFailure: () => "transient",
+			handler: () => {
+				attempts += 1;
+				throw new Error("dependency unavailable");
+			},
+		});
+
+		await processor.drainOnce();
+		now = new Date(at(T1).getTime() + 999);
+		await processor.drainOnce();
+		const attemptsBeforeTheDelayEnds = attempts;
+		now = new Date(at(T1).getTime() + 1_000);
+		await processor.drainOnce();
+
+		expect(attemptsBeforeTheDelayEnds).toBe(1);
+		expect(attempts).toBe(2);
+	});
+
+	it("postpones a deadline whose failure counts, and keeps the counted attempt", async () => {
+		const store = await seeded([{ key: "a" }], { maxDeliveryAttempts: 3 });
+		let attempts = 0;
+		const processor = fastProcessor({
+			store,
+			redeliveryDelayMs: 1_000,
+			handler: () => {
+				attempts += 1;
+				throw new Error("boom");
+			},
+		});
+
+		await processor.drainOnce();
+		await processor.drainOnce();
+
+		expect(attempts).toBe(1);
+		expect(await store.due(at(T1), 10)).toEqual([]);
+		expect(
+			await store.due(new Date(at(T1).getTime() + 1_000), 10),
+		).toMatchObject([{ key: "a", attempts: 1 }]);
+	});
+
+	it("does not postpone a deadline that the failure moved to the dead letters", async () => {
+		const store = await seeded([{ key: "a" }], { maxDeliveryAttempts: 1 });
+		const postponed: string[] = [];
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const processor = fastProcessor({
+			store,
+			handler: () => {
+				throw new Error("boom");
+			},
+		});
+
+		await processor.drainOnce();
+
+		expect(await store.deadLetters()).toHaveLength(1);
+		expect(postponed).toEqual([]);
+	});
+
+	it("a postponement that fails ends the pass and leaves the other deadlines for the next pass", async () => {
+		const store = await seeded([{ key: "sick" }, { key: "healthy" }]);
+		const postponeError = new Error("write path down");
+		store.postpone = async () => {
+			throw postponeError;
+		};
+		const handled: string[] = [];
+		const reported: Array<{ error: unknown; assessment: unknown }> = [];
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => "transient",
+			handler: (deadline) => {
+				if (deadline.key === "sick") throw new Error("dependency unavailable");
+				handled.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: (error, _deadline, assessment) => {
+					reported.push({ error, assessment });
+				},
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(outcome).toBe("stopped");
+		expect(handled).toEqual([]);
+		expect(reported.at(-1)).toEqual({
+			error: postponeError,
+			assessment: undefined,
+		});
+	});
+
+	it("grows the backoff while the postponements fail", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "sick" }]);
+		store.postpone = async () => {
+			throw new Error("write path down");
+		};
+		let attempts = 0;
+		const processor = fastProcessor({
+			store,
+			pollIntervalMs: 1_000,
+			baseDelayMs: 10,
+			maxDelayMs: 40,
+			classifyFailure: () => "transient",
+			handler: () => {
+				attempts += 1;
+				throw new Error("dependency unavailable");
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			expect(attempts).toBe(1);
+
+			await vi.advanceTimersByTimeAsync(10);
+			expect(attempts).toBe(2);
+
+			await vi.advanceTimersByTimeAsync(19);
+			expect(attempts).toBe(2);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(attempts).toBe(3);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
+	it("a failure update that fails ends the pass and does not postpone the deadline", async () => {
+		const store = await seeded([{ key: "poison" }, { key: "healthy" }]);
+		store.markFailed = async () => {
+			throw new Error("write path down");
+		};
+		const postponed: string[] = [];
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			handler: (deadline) => {
+				if (deadline.key === "poison") throw new Error("boom");
+				handled.push(deadline.key);
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(outcome).toBe("stopped");
+		expect(handled).toEqual([]);
+		expect(postponed).toEqual([]);
+	});
+
+	it("attempts a deadline one time per pass when its redelivery delay is already over", async () => {
+		const store = await seeded([{ key: "a" }]);
+		let attempts = 0;
+		const processor = fastProcessor({
+			store,
+			redeliveryDelayMs: 0,
+			classifyFailure: () => "transient",
+			handler: () => {
+				attempts += 1;
+				throw new Error("dependency unavailable");
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(attempts).toBe(1);
+		expect(outcome).toBe("stopped");
+	});
+
+	it("bounds a never-settling postponement with the storage timeout", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "a" }]);
+		let context: ExecutionContext | undefined;
+		let postponementStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			postponementStarted = resolve;
+		});
+		store.postpone = (_id, _until, received?: ExecutionContext) => {
+			context = received;
+			postponementStarted();
+			return new Promise(() => {});
+		};
+		const reported: unknown[] = [];
+		const processor = fastProcessor({
+			store,
+			storageTimeoutMs: 5,
+			classifyFailure: () => "transient",
+			handler: () => {
+				throw new Error("dependency unavailable");
+			},
+			observers: { onDeliveryError: (error) => reported.push(error) },
+		});
+
+		try {
+			const pass = processor.drainOnce();
+			await started;
+			await vi.advanceTimersByTimeAsync(5);
+
+			await expect(pass).resolves.toBe("stopped");
+			expect(context?.signal.aborted).toBe(true);
+			expect(reported.at(-1)).toMatchObject({ name: "TimeoutError" });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("an ack failure counts as an at-least-once duplicate, never as poison", async () => {
 		const inner = await seeded([{ key: "a" }], { maxDeliveryAttempts: 1 });
 		let failAcks = 1;
@@ -359,6 +649,7 @@ describe("DeadlineProcessor", () => {
 				return inner.markDelivered(ids);
 			},
 			markFailed: (id, e) => inner.markFailed(id, e),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];
@@ -392,6 +683,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markDelivered: (ids) => inner.markDelivered(ids),
 			markFailed: (id, e) => inner.markFailed(id, e),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];
@@ -425,6 +717,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markDelivered: (ids) => inner.markDelivered(ids),
 			markFailed: (id, error) => inner.markFailed(id, error),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const options = {
@@ -467,6 +760,7 @@ describe("DeadlineProcessor", () => {
 				return new Promise<void>(() => {});
 			},
 			markFailed: (id, error) => inner.markFailed(id, error),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const options = {
@@ -521,6 +815,7 @@ describe("DeadlineProcessor", () => {
 				ackCompleted();
 			},
 			markFailed: (id, error) => inner.markFailed(id, error),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const processor = fastProcessor({
@@ -655,6 +950,7 @@ describe("DeadlineProcessor", () => {
 			store,
 			handler,
 			deliveryTimeoutMs: 5,
+			redeliveryDelayMs: 1_000,
 			clock: () => at(T1),
 			observers: {
 				onDeliveryError: (error: unknown) => errors.push(error),
@@ -668,7 +964,7 @@ describe("DeadlineProcessor", () => {
 			const execution = processor.drainOnce();
 			await started;
 			await vi.advanceTimersByTimeAsync(5);
-			await expect(execution).resolves.toBe("stopped");
+			await expect(execution).resolves.toBe("drained");
 
 			expect(context?.signal.aborted).toBe(true);
 			expect(context?.deadlineAt).toBeTypeOf("number");
@@ -677,7 +973,7 @@ describe("DeadlineProcessor", () => {
 			// The processor's own delivery budget consumes an attempt: a
 			// handler that permanently ignores context.signal must reach the
 			// dead letter instead of spawning a zombie execution per poll.
-			const [pending] = await store.due(at(T1), 10);
+			const [pending] = await store.due(new Date(at(T1).getTime() + 1_000), 10);
 			expect(pending).toMatchObject({ key: "a", attempts: 1 });
 		} finally {
 			vi.useRealTimers();
@@ -728,6 +1024,8 @@ describe("DeadlineProcessor", () => {
 				throw new Error("dependency unavailable");
 			},
 			classifyFailure: () => "transient" as const,
+			redeliveryDelayMs: 1_000,
+			clock: () => at(T1),
 			observers: {
 				onDeliveryError: (
 					_error: unknown,
@@ -740,9 +1038,9 @@ describe("DeadlineProcessor", () => {
 		};
 		const processor = new DeadlineProcessor(options);
 
-		await expect(processor.drainOnce()).resolves.toBe("stopped");
+		await expect(processor.drainOnce()).resolves.toBe("drained");
 
-		const [pending] = await store.due(at(T1), 10);
+		const [pending] = await store.due(new Date(at(T1).getTime() + 1_000), 10);
 		expect(pending).toMatchObject({ key: "transient", attempts: 0 });
 		expect(await store.deadLetters()).toEqual([]);
 		expect(assessments).toEqual([{ kind: "transient" }]);
@@ -768,7 +1066,7 @@ describe("DeadlineProcessor", () => {
 			},
 		});
 
-		await expect(processor.drainOnce()).resolves.toBe("stopped");
+		await expect(processor.drainOnce()).resolves.toBe("drained");
 
 		expect(await store.deadLetters()).toHaveLength(1);
 		expect(assessments).toEqual([{ kind: "permanent" }]);
@@ -800,7 +1098,7 @@ describe("DeadlineProcessor", () => {
 		};
 		const processor = new DeadlineProcessor(options);
 
-		await expect(processor.drainOnce()).resolves.toBe("stopped");
+		await expect(processor.drainOnce()).resolves.toBe("drained");
 
 		expect(await store.deadLetters()).toHaveLength(1);
 		expect(assessments[0]).toMatchObject({
@@ -852,6 +1150,7 @@ describe("DeadlineProcessor", () => {
 				return inner.markDelivered(ids);
 			},
 			markFailed: (id, e) => inner.markFailed(id, e),
+			postpone: (id, until) => inner.postpone(id, until),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];
@@ -946,6 +1245,9 @@ describe("DeadlineProcessor", () => {
 		expect(() =>
 			fastProcessor({ store, handler, storageTimeoutMs: -1 }),
 		).toThrow(/storageTimeoutMs/);
+		expect(() =>
+			fastProcessor({ store, handler, redeliveryDelayMs: -1 }),
+		).toThrow(/redeliveryDelayMs/);
 	});
 
 	it("rejects a delay above the largest timer delay at construction", () => {
@@ -960,5 +1262,8 @@ describe("DeadlineProcessor", () => {
 		expect(() =>
 			fastProcessor({ store, handler, storageTimeoutMs: 2 ** 31 }),
 		).toThrow(/storageTimeoutMs/);
+		expect(() =>
+			fastProcessor({ store, handler, redeliveryDelayMs: 2 ** 31 }),
+		).toThrow(/redeliveryDelayMs/);
 	});
 });

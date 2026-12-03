@@ -1939,3 +1939,19 @@ The root entry no longer exports `capturePersistenceBaseline`,
   a commit that failed with a retryable conflict is transient and counts no
   attempt. Remove a custom `classifyFailure` that existed only to read the
   cause of these two errors.
+- `DeadlineStore` has the required operation
+  `postpone(deliveryId, until, context?)`. A custom adapter must implement
+  it: `due` does not return the incarnation before `until`, the call counts
+  no attempt, and `dueAt` stays. `due` now orders by the time at which each
+  deadline became deliverable: its `dueAt`, or the end of its postponement
+  when that is later. The deadline contract suite has eight tests for the
+  rule. A SQL adapter needs a column for that time and an index on it.
+- `DeadlineProcessor` postpones each deadline whose delivery failed and that
+  stays pending, by the new option `redeliveryDelayMs` (default 1 second).
+  A handler failure no longer ends the pass, and it no longer starts the
+  failure backoff of `run`. So `drainOnce` returns `"drained"` after a pass
+  in which a handler failed. Search for code that reads `"stopped"` as "a
+  handler failed": use `onDeliveryError` for that. A failed `markFailed` now
+  ends the pass at once, as a failed acknowledgement does. A deadline that
+  fails as transient each time stays pending for good, so let
+  `classifyFailure` report a failure that cannot heal as `"permanent"`.

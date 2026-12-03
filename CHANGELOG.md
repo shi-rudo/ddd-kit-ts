@@ -597,7 +597,11 @@ immutable. Run one kit version per process during a cutover.
 - Durable deadlines: the `DeadlineStore` port, `DeadlineProcessor`,
   `InMemoryDeadlineStore`, and `createDeadlineStoreContractTests`. A deadline
   has the address `(processName, key)`: the name of the waiting process and
-  the instance.
+  the instance. A deadline whose delivery failed delays only itself. The
+  processor postpones it with `DeadlineStore.postpone` by `redeliveryDelayMs`
+  (default 1 second), delivers the other due deadlines in the same pass, and
+  keeps its poll interval. The failure backoff of the processor reacts to a
+  failure of the store or of the clock, not to a handler failure.
 - `domainErrorToResult` turns the listed `DomainError` classes into `Err` and
   rethrows everything else.
 - `DUPLICATE_HANDLER_REGISTRATION` names a second handler for one message
