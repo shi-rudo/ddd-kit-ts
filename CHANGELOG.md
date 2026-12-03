@@ -481,7 +481,8 @@ immutable. Run one kit version per process during a cutover.
   `DomainEventValidationError` with the code `EVENT_PAYLOAD_INVALID` and the
   issues. Its message names only the paths of the issues, because a validator
   message can embed the rejected value. A schema that returns a Promise
-  throws `EVENT_PAYLOAD_SCHEMA_ASYNC`.
+  throws `EVENT_PAYLOAD_SCHEMA_ASYNC`. If that Promise rejects, the
+  rejection has a handler and does not end the process.
   Use strict object schemas: a plain `z.object` drops unknown keys without an
   error. The kit copies the Standard Schema types and adds no dependency.
 - The root entry exports the types `Fold` and `CreateEventOptions`. A
