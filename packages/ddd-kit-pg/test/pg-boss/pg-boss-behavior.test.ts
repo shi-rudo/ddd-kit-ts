@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
+import {
+	type AnyDomainEvent,
+	outboxWriterAcceptingEventLoss,
+	type TransactionScope,
+	withCommit,
+} from "@shirudo/ddd-kit";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import type { PgQueryExecutor } from "../../src/pg-query-executor";
 import { PgTransactionScope } from "../../src/pg-transaction-scope";
 import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
 import { onExecutor } from "./pg-boss-db";
@@ -121,6 +128,51 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 
 			await expect.poll(stateOfTheJob).toEqual(["failed"]);
 			expect(await writeCount()).toBe(0);
+		});
+
+		it("discards the write of a kit commit that resolved in its handler, when the commit of pg-boss fails", async () => {
+			const checkedAtCommit = `${isolated.name}.checked_at_commit`;
+			await isolated.pool.query(
+				`CREATE TABLE ${checkedAtCommit} (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)`,
+			);
+			await running.boss.send("events", {});
+			const resolvedCommits: string[] = [];
+
+			await running.boss.work(
+				"events",
+				{ transactional: true, pollingIntervalSeconds: 0.5 },
+				async (_jobs, tx) => {
+					const transactionOfTheJob: TransactionScope<PgQueryExecutor> = {
+						transactional: (work) =>
+							work({
+								query: (text, values) =>
+									tx.executeSql(text, values && [...values]),
+							}),
+					};
+					await withCommit(
+						{
+							scope: transactionOfTheJob,
+							outbox: outboxWriterAcceptingEventLoss<AnyDomainEvent>(),
+						},
+						async (executor) => {
+							await executor.query(
+								`INSERT INTO ${checkedAtCommit} VALUES (1), (1)`,
+							);
+							return "written";
+						},
+					).then((written) => resolvedCommits.push(written));
+				},
+			);
+
+			await expect.poll(stateOfTheJob).toEqual(["failed"]);
+			expect(await running.boss.findJobs("events")).toMatchObject([
+				{ output: { code: "23505", constraint: "checked_at_commit_id_key" } },
+			]);
+			expect(resolvedCommits).toEqual(["written"]);
+			const { rows } = await isolated.pool.query(
+				`SELECT id FROM ${checkedAtCommit}`,
+			);
+			expect(rows).toEqual([]);
 		});
 	});
 
