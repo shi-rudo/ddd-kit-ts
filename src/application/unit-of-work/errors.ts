@@ -8,6 +8,7 @@ import {
 	KitWiringError,
 	rewriteErrorMessage,
 } from "../../errors/kit-errors";
+import type { CommitOutcome } from "../../persistence/repository/scope";
 import type { AggregateWriteIntent } from "./persistence-contract";
 
 /**
@@ -405,29 +406,59 @@ function trackingReasonMessage(options: AggregateTrackingErrorOptions): string {
  * class; the underlying failure is attached as `cause`.
  *
  * `InfrastructureError`: the business logic ran to completion; the
- * persistence boundary failed. The transaction rolled back (or never
- * committed), no aggregate was marked persisted, and pending events
- * survive on the aggregates; the operation left no partial state behind.
- * A `CommitError` is the **potentially transient** post-completion
- * failure (a commit-time serialization failure is the classic case), so
- * it is the one a retrying caller should consider re-running. The
- * deterministic post-completion failure, a collection-guard violation (an
+ * persistence boundary failed. No aggregate was marked persisted, and
+ * pending events survive on the aggregates. {@link commitOutcome} tells
+ * whether the writes can be durable all the same:
+ *
+ * - `"not-committed"`: the transaction rolled back, and the operation left
+ *   no partial state behind. This is the **potentially transient**
+ *   post-completion failure (a commit-time serialization failure is the
+ *   classic case), so it is the one a retrying caller should consider
+ *   re-running.
+ * - `"unknown"`: the scope rejected after its callback resolved and did not
+ *   state how the commit ended. The writes and the outbox records can be
+ *   durable, for example when the connection failed after the scope sent
+ *   the commit. Run the command again only if it is idempotent, or read
+ *   the state first.
+ *
+ * Discard the aggregate instances in both cases.
+ *
+ * The deterministic post-completion failure, a collection-guard violation (an
  * event missing `aggregateId` / `aggregateType`, or an eventful persisted
  * aggregate that did not advance its version), is a programming bug and surfaces as
  * a `KitWiringError` with the code `EVENT_COLLECTION_FAILED` instead. That
  * class does NOT extend `InfrastructureError`, so it stays out of retry paths by construction.
  */
 export class CommitError extends InfrastructureError<"COMMIT_FAILED"> {
-	constructor(cause: unknown) {
+	readonly commitOutcome: CommitOutcome;
+
+	constructor(cause: unknown, commitOutcome: CommitOutcome) {
 		super({
 			code: "COMMIT_FAILED",
-			message:
+			message: commitErrorMessage(commitOutcome),
+			cause,
+		});
+		this.commitOutcome = commitOutcome;
+	}
+}
+
+function commitErrorMessage(commitOutcome: CommitOutcome): string {
+	switch (commitOutcome) {
+		case "not-committed":
+			return (
 				"Unit of work failed after the work callback completed: the outbox " +
 				"write or the transaction commit rejected. The transaction did " +
 				"not commit; this failure may be transient, inspect the cause " +
-				"(e.g. someChainRetryable) before retrying.",
-			cause,
-		});
+				"(e.g. someChainRetryable) before retrying."
+			);
+		case "unknown":
+			return (
+				"Unit of work failed after the work callback completed: the " +
+				"transaction scope rejected and did not state how the commit " +
+				"ended. The writes of this unit of work can be durable. Run the " +
+				"command again only if it is idempotent, or read the state " +
+				"first. The cause is the rejection of the scope."
+			);
 	}
 }
 

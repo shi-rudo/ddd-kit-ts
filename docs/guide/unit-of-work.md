@@ -425,7 +425,7 @@ code of a `KitWiringError`:
 | `ExpectedVersionMismatchError` | the caller expects another version than the one that this unit of work loaded |
 | `DuplicateAggregateError` | an `add` collided with an existing identity |
 | `INVALID_REPOSITORY_ADAPTER` | a repository factory returned no adapter object, or an adapter that defines `add`, `update`, or `remove` |
-| `CommitError` | work completed, but a step after it (such as the outbox write) failed and the rollback succeeded, or the transaction commit failed |
+| `CommitError` | work completed, and the transaction scope then rejected: a step after the work (such as the outbox write) failed and the rollback succeeded, or the commit failed. `commitOutcome` says if the writes can be durable |
 | `RollbackError` | a step inside the transaction failed (the work, or a step after it such as the outbox write) and the scope reported a different rollback failure |
 | `NESTED_UNIT_OF_WORK` | one instance was entered while already running |
 | `TRANSACTION_CLOSED` | a leaked context or tracking capability was used after close |
@@ -437,6 +437,35 @@ operation with a new `UnitOfWork`, reload, and apply the command again.
 Also discard aggregate instances after rollback. Recreate even a new instance.
 A failed adapter can leave resources in an uncertain state. A background task
 can also keep a reference.
+
+### The commit outcome
+
+A `CommitError` does not always mean that nothing committed. The connection
+can fail after the scope sent the commit. The database then possibly
+committed, and only the answer got lost. Read `commitOutcome` before you run
+the command again:
+
+| `commitOutcome` | Meaning | What to do |
+| --- | --- | --- |
+| `"not-committed"` | No write of the unit of work is durable. | A new attempt is safe. `someChainRetryable` tells if the cause is transient. |
+| `"unknown"` | The scope did not state how the commit ended. The writes and the outbox records can be durable. | Run the command again only if it is idempotent, or read the state first. |
+
+```ts
+try {
+  await uow.run(work);
+} catch (error) {
+  if (error instanceof CommitError && error.commitOutcome === "unknown") {
+    // The order possibly exists. Read it before a new attempt.
+  }
+  throw error;
+}
+```
+
+`run()` takes the outcome from the rejection of the scope. A step that fails
+inside the transaction after the work, such as the outbox write, gives
+`"not-committed"`. For a failed commit, the scope states the outcome; see
+[TransactionScope](/guide/outbox#transactionscope). To make a command safe
+for a second run, see [Idempotency](/guide/idempotency).
 
 A scope that retries, such as `RetryingTransactionScope`, runs the callback
 again in a new transaction. `run()` labels a failure by the attempt that

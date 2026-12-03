@@ -95,6 +95,9 @@ immutable. Run one kit version per process during a cutover.
   `update` or `remove` without the `WriteExpectation` parameter does not
   compile against `defineRepository`. See
   [The version that the caller saw](docs/guide/concurrency.md#the-version-that-the-caller-saw).
+- The `CommitError` constructor takes the commit outcome as a required
+  second argument. Only code that constructs the error itself, for example a
+  test double, changes.
 
 #### Aggregates, entities, and events
 
@@ -711,6 +714,18 @@ immutable. Run one kit version per process during a cutover.
   failure, and the outbox failure was lost. The `RollbackError` keeps the
   failure inside the transaction as its cause and the scope's error as
   `rollbackCause`.
+- A `CommitError` no longer says that the transaction did not commit when
+  the kit cannot know it. The new field `commitOutcome` is `"not-committed"`
+  or `"unknown"`. It is `"unknown"` when the scope rejects after the work
+  completed and does not state how the commit ended, for example when the
+  connection fails after the scope sent the commit. The message then says
+  that the writes can be durable. Before, each `CommitError` said that the
+  transaction did not commit and invited a retry, which can run a command a
+  second time. A `TransactionScope` states the outcome with a
+  `commitOutcome` property on an error in the cause chain of its rejection.
+  Without it, a retryable rejection counts as `"not-committed"`. The new
+  type `CommitOutcome` names the two values. See
+  [The commit outcome](docs/guide/unit-of-work.md#the-commit-outcome).
 - An own `"__proto__"` key in an entity state, or in event metadata passed to
   `mergeMetadata` or `copyMetadata`, throws `PROTOTYPE_POLLUTION`. Before,
   the state copy replaced its prototype, and the key vanished.

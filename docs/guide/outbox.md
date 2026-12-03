@@ -124,6 +124,28 @@ raised it. `RetryingTransactionScope` calls it. A scope that opens one
 transaction per call ignores it. A scope that wraps another scope passes the
 options object on unchanged: a copy such as `{ signal }` drops the hook.
 
+A scope can reject after `fn` resolved although the commit is durable, for
+example when the connection fails after the scope sent the commit. A scope
+that knows how its commit ended states it: an error in the cause chain of the
+rejection carries a `commitOutcome` property. The type `CommitOutcome` has
+the two values. `"not-committed"` states that no write of the transaction is
+durable. `"unknown"` states that the writes can be durable.
+
+```ts
+import type { CommitOutcome } from "@shirudo/ddd-kit";
+
+class CommitWithoutAnswerError extends Error {
+  readonly commitOutcome = "unknown" satisfies CommitOutcome;
+}
+```
+
+Without that property, a retryable rejection states that nothing committed,
+and each other rejection leaves the outcome unknown. So mark a rejection as
+retryable only when the transaction did not commit:
+`RetryingTransactionScope` runs the callback again after a retryable
+rejection. `UnitOfWork.run` reports the outcome as
+[`CommitError.commitOutcome`](/guide/unit-of-work#the-commit-outcome).
+
 `TCtx` is whatever your persistence layer exposes inside a transaction:
 Drizzle `tx`, Prisma `tx`, a Mongo session, or `undefined` for a fake test
 scope. Name it explicitly. A context-free scope should be

@@ -384,6 +384,7 @@ export {
 	type RetryPolicy,
 } from "./persistence/repository/retrying-scope";
 export type {
+	CommitOutcome,
 	TransactionalOptions,
 	TransactionScope,
 } from "./persistence/repository/scope";

@@ -268,7 +268,10 @@ Each attempt receives a new transaction, new repository adapters, and a new
 identity map. By default, the scope recognizes wrapped
 `ConcurrencyConflictError` instances and uses exponential backoff with jitter.
 If a driver exposes serialization failures directly, configure `isRetryable`.
-Examples include PostgreSQL `40001` and SQLite `SQLITE_BUSY`.
+Examples include PostgreSQL `40001` and SQLite `SQLITE_BUSY`. Accept only a
+failure that proves that the transaction did not commit. A connection that
+fails at the commit does not prove it: the commit can be durable, and a new
+attempt then runs the command a second time.
 
 Keep non-transactional effects out of the callback. A rolled-back attempt must
 not already have sent email, called a webhook, or published to a broker. Put

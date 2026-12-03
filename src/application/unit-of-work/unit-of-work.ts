@@ -14,7 +14,10 @@ import type { OutboxWriter } from "../../messaging/outbox/ports";
 import type { AggregateClass } from "../../persistence/repository/identity-map";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
 import type { WriteExpectation } from "../../persistence/repository/repository";
-import type { TransactionScope } from "../../persistence/repository/scope";
+import {
+	commitOutcomeOf,
+	type TransactionScope,
+} from "../../persistence/repository/scope";
 import { withCheckedCommit } from "../cqrs/handler";
 import {
 	CommitError,
@@ -958,7 +961,7 @@ function startAttempt(): RunAttempt {
  *   {@link RollbackError} with that failure as its cause, also when it is a
  *   wiring error, as in the work phase. Every other post-completion failure
  *   (a failed step whose rollback succeeded, the commit itself) becomes a
- *   {@link CommitError}.
+ *   {@link CommitError} with the commit outcome that the rejection states.
  * - Neither flag set: `withCommit` rejected before the callback ran (the
  *   scope failed to even open a transaction); pass the error through.
  */
@@ -993,7 +996,12 @@ function classifyRunError(
 		) {
 			return new RollbackError(state.failureBeforeCommit, error);
 		}
-		return new CommitError(error);
+		return new CommitError(
+			error,
+			// The scope rethrew the failure of a step before the commit, so it
+			// did not send the commit.
+			state.failedBeforeCommit ? "not-committed" : commitOutcomeOf(error),
+		);
 	}
 	return error;
 }

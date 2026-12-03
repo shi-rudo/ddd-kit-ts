@@ -12,8 +12,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `PgTransactionScope`, a `TransactionScope` over a `pg` pool. It reports a
   serialization failure or a deadlock as a retryable
   `PgRetryableTransactionFailureError`, a `COMMIT` that rolled back as a
-  `PgCommitRolledBackError`, and a failed `ROLLBACK` as a
-  `PgRollbackFailedError` that keeps both failures. It survives a lost connection, and it closes its
+  `PgCommitRolledBackError`, a `COMMIT` without an answer as a
+  `PgCommitOutcomeUnknownError`, and a failed `ROLLBACK` as a
+  `PgRollbackFailedError` that keeps both failures. The two `COMMIT` errors
+  state the `commitOutcome` that `UnitOfWork` reports on its `CommitError`:
+  `"not-committed"` and `"unknown"`. It survives a lost connection, and it closes its
   executor when the transaction ends. Its executor runs statements that start
   together, for example from `Promise.all`, one after another, and `COMMIT` and
   `ROLLBACK` wait for them. The option `isolationLevel` begins each

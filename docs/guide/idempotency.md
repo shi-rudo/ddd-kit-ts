@@ -100,7 +100,7 @@ may not exist.
 A failure at commit time leaves the same state. If the scope rejects after the
 callback resolved, for example because the connection dropped after `COMMIT`
 was sent, the effect can exist. The wrapper does not release the staged
-result, so a retry cannot run the command a second time. The wrapper cannot
+result, so a retry cannot run the command a second time. The wrapper does not
 tell this case from a commit that surely failed, such as a serialization
 failure. Both leave the staged result.
 

@@ -20,6 +20,7 @@ import {
 } from "../test/isolated-schema";
 import { countRoundTrips } from "../test/round-trips";
 import {
+	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgRetryableTransactionFailureError,
 	PgRollbackFailedError,
@@ -42,6 +43,51 @@ function poolRejecting(statement: string, failure: Error) {
 		client,
 		pool: { connect: async () => client as unknown as PoolClient },
 	};
+}
+
+/**
+ * A pool whose connection fails after PostgreSQL ran the `COMMIT`, so the
+ * answer does not arrive.
+ */
+function poolLosingTheAnswerToCommit(
+	pool: PgClientPool,
+	failure: Error,
+): PgClientPool {
+	return {
+		connect: async () => {
+			const client = await pool.connect();
+			const query = client.query.bind(client) as (
+				...statement: unknown[]
+			) => Promise<unknown>;
+			return Object.assign(client, {
+				query: (...statement: unknown[]) =>
+					statement[0] === "COMMIT"
+						? query("COMMIT").then(() => {
+								throw failure;
+							})
+						: query(...statement),
+			});
+		},
+	};
+}
+
+/** A unit of work whose scope runs `statement` before the work. */
+function unitOfWorkAfterStatement(
+	scope: PgTransactionScope,
+	statement: string,
+) {
+	const scopeWithStatement: TransactionScope<PgQueryExecutor> = {
+		transactional: (work) =>
+			scope.transactional(async (executor) => {
+				await executor.query(statement).catch(() => {});
+				return work(executor);
+			}),
+	};
+	return new UnitOfWork({
+		scope: scopeWithStatement,
+		outbox: outboxWriterAcceptingEventLoss(),
+		repositories: {},
+	});
 }
 
 /** Counts the round trips of the one connection that `pool` gives. */
@@ -473,6 +519,97 @@ describe("PgTransactionScope", () => {
 		});
 	});
 
+	describe("a COMMIT that PostgreSQL did not answer", () => {
+		const lostAnswer = new Error("Connection terminated unexpectedly");
+
+		it("rejects with an unknown commit outcome and keeps the driver error", async () => {
+			const { pool } = poolRejecting("COMMIT", lostAnswer);
+
+			const failure = await new PgTransactionScope(pool)
+				.transactional((executor) => executor.query("SELECT 1"))
+				.catch((error: unknown) => error);
+
+			expect(failure).toBeInstanceOf(PgCommitOutcomeUnknownError);
+			expect(failure).toMatchObject({
+				code: "PG_COMMIT_OUTCOME_UNKNOWN",
+				commitOutcome: "unknown",
+				retryable: false,
+				cause: lostAnswer,
+			});
+		});
+
+		it("rejects with an unknown commit outcome when the transaction is durable", async () => {
+			const scopeWithoutAnswer = new PgTransactionScope(
+				poolLosingTheAnswerToCommit(database.pool, lostAnswer),
+			);
+
+			const failure = await scopeWithoutAnswer
+				.transactional((executor) => increment(executor, 1))
+				.catch((error: unknown) => error);
+
+			expect(failure).toMatchObject({
+				code: "PG_COMMIT_OUTCOME_UNKNOWN",
+				commitOutcome: "unknown",
+			});
+			expect(await counterValue(1)).toBe(1);
+		});
+
+		it("destroys the connection", async () => {
+			const { client, pool } = poolRejecting("COMMIT", lostAnswer);
+
+			await new PgTransactionScope(pool)
+				.transactional((executor) => executor.query("SELECT 1"))
+				.catch(() => {});
+
+			expect(client.release).toHaveBeenCalledWith(true);
+		});
+	});
+
+	describe("the commit outcome that UnitOfWork reports", () => {
+		it("is unknown after a COMMIT without an answer", async () => {
+			const lostAnswer = new Error("Connection terminated unexpectedly");
+			const { pool } = poolRejecting("COMMIT", lostAnswer);
+			const unitOfWork = unitOfWorkAfterStatement(
+				new PgTransactionScope(pool),
+				"SELECT 1",
+			);
+
+			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
+				code: "COMMIT_FAILED",
+				commitOutcome: "unknown",
+				cause: { code: "PG_COMMIT_OUTCOME_UNKNOWN", cause: lostAnswer },
+			});
+		});
+
+		it("is not-committed after a COMMIT that rolled back", async () => {
+			const unitOfWork = unitOfWorkAfterStatement(scope, "SELECT 1 / 0");
+
+			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
+				code: "COMMIT_FAILED",
+				commitOutcome: "not-committed",
+				cause: { code: "PG_COMMIT_ROLLED_BACK" },
+			});
+		});
+
+		it("is not-committed after a serialization failure at the COMMIT", async () => {
+			const serializationFailure = Object.assign(
+				new Error("could not serialize"),
+				{ code: "40001", severity: "ERROR" },
+			);
+			const { pool } = poolRejecting("COMMIT", serializationFailure);
+			const unitOfWork = unitOfWorkAfterStatement(
+				new PgTransactionScope(pool),
+				"SELECT 1",
+			);
+
+			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
+				code: "COMMIT_FAILED",
+				commitOutcome: "not-committed",
+				cause: { code: "PG_RETRYABLE_TRANSACTION_FAILURE" },
+			});
+		});
+	});
+
 	describe("a failure that a new attempt can resolve", () => {
 		/** Loses the race of a REPEATABLE READ update once, which gives SQLSTATE 40001. */
 		const loseSerializationRace = async (executor: PgQueryExecutor) => {
@@ -555,6 +692,7 @@ describe("PgTransactionScope", () => {
 		it("marks a serialization failure that the COMMIT reports as retryable", async () => {
 			const failure = Object.assign(new Error("could not serialize"), {
 				code: "40001",
+				severity: "ERROR",
 			});
 			const { pool } = poolRejecting("COMMIT", failure);
 
@@ -577,6 +715,7 @@ describe("PgTransactionScope", () => {
 		expect(failure).toBeInstanceOf(PgCommitRolledBackError);
 		expect(failure).toMatchObject({
 			code: "PG_COMMIT_ROLLED_BACK",
+			commitOutcome: "not-committed",
 			retryable: false,
 		});
 		expect(await counterValue(1)).toBe(0);

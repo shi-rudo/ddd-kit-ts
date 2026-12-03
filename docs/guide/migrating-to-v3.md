@@ -1893,3 +1893,15 @@ The root entry no longer exports `capturePersistenceBaseline`,
   declare `providesOverlappingRuns: true` on the harness. Without the
   declaration, the suite marks the test skipped, and an assertion that the
   suite skips no test fails.
+- A `CommitError` has the field `commitOutcome`. Search for handlers that
+  retry on `CommitError` or on `COMMIT_FAILED`. Let them run the command
+  again only when `commitOutcome` is `"not-committed"`, or when the command
+  is idempotent. With `"unknown"`, the writes can be durable, and the
+  message now says so. Do not match the message text: match the field.
+  A custom `TransactionScope` that knows that its failed commit left nothing
+  durable states it with a `commitOutcome: "not-committed"` property on its
+  rejection. Without the property, only a retryable rejection counts as
+  `"not-committed"`. So check each custom `isRetryable`: it must accept only
+  a failure that proves that the transaction did not commit. Code that
+  constructs a `CommitError` passes the outcome as the second argument. See
+  [The commit outcome](./unit-of-work.md#the-commit-outcome).
