@@ -7,11 +7,11 @@ import {
 	DomainError,
 	encodeIntegrationMessage,
 	type IntegrationMessage,
-	outboxWriterAcceptingEventLoss,
 	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { PgIdempotencyStore } from "../../src/pg-idempotency-store";
+import { PgOutbox } from "../../src/pg-outbox";
 import { PgTransactionScope } from "../../src/pg-transaction-scope";
 import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
 import { integrationMessageJobHandler } from "./integration-message-job-handler";
@@ -31,6 +31,7 @@ describe("integrationMessageJobHandler", () => {
 	let running: RunningPgBoss;
 	let database: IsolatedSchema;
 	let scope: PgTransactionScope;
+	let outbox: PgOutbox<AnyDomainEvent>;
 
 	beforeEach(async () => {
 		running = await startPgBoss();
@@ -41,8 +42,10 @@ describe("integrationMessageJobHandler", () => {
 		});
 		database = await openIsolatedSchema();
 		await database.applySql("idempotency.sql");
+		await database.applySql("outbox.sql");
 		await database.pool.query("CREATE TABLE digest_entry (text text NOT NULL)");
 		scope = new PgTransactionScope(database.pool);
+		outbox = new PgOutbox<AnyDomainEvent>({ pool: database.pool });
 	});
 
 	afterEach(async () => {
@@ -69,15 +72,11 @@ describe("integrationMessageJobHandler", () => {
 			}),
 		);
 
-	/** The use case of the tests. It adds the text of a note to the digest, one time for a message. */
+	// #region idempotent-use-case
+	/** Adds the text of a note to the digest, one time for a message. */
 	const addToDigest = (message: IntegrationMessage, signal: AbortSignal) =>
 		withIdempotentCommit(
-			{
-				scope,
-				outbox: outboxWriterAcceptingEventLoss<AnyDomainEvent>(),
-				idempotency: new PgIdempotencyStore(),
-				signal,
-			},
+			{ scope, outbox, idempotency: new PgIdempotencyStore(), signal },
 			{
 				key: `digest:${message.messageId}`,
 				fingerprint: createHash("sha256")
@@ -90,6 +89,7 @@ describe("integrationMessageJobHandler", () => {
 				]);
 			},
 		);
+	// #endregion idempotent-use-case
 
 	const digest = async () =>
 		(await database.pool.query("SELECT text FROM digest_entry")).rows.map(

@@ -4,6 +4,7 @@ import type { PgQueryExecutor } from "../../src/pg-query-executor";
 import { JobRefusedError } from "./job-refused-error";
 import { onExecutor } from "./pg-boss-db";
 
+// #region drain-job-on-commit
 export interface DrainJobOptions {
 	readonly boss: PgBoss;
 	/**
@@ -39,3 +40,4 @@ export function withDrainJobOnCommit<Evt extends AnyDomainEvent>(
 		endEventSources: (sources, tx) => outbox.endEventSources(sources, tx),
 	};
 }
+// #endregion drain-job-on-commit

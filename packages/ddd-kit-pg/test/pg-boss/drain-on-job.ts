@@ -1,5 +1,6 @@
 import type { Job } from "pg-boss";
 
+// #region drain-on-job
 /** The part of `OutboxDispatcher` and `DeadlineProcessor` that a job starts. */
 export interface PollLoopPass {
 	drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped">;
@@ -24,3 +25,4 @@ export function drainOnJob(loop: PollLoopPass) {
 		}
 	};
 }
+// #endregion drain-on-job

@@ -10,6 +10,7 @@ import type { PgQueryExecutor } from "../../src/pg-query-executor";
 import { JobRefusedError } from "./job-refused-error";
 import { onExecutor } from "./pg-boss-db";
 
+// #region pg-boss-sink
 /** The data of a job that carries one integration message. */
 export interface IntegrationMessageJob {
 	/** The message as `encodeIntegrationMessage` wrote it. */
@@ -75,3 +76,4 @@ export function pgBossSink<Evt extends AnyDomainEvent>({
 		},
 	};
 }
+// #endregion pg-boss-sink

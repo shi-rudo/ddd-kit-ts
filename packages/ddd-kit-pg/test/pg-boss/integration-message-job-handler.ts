@@ -6,6 +6,7 @@ import {
 import type { Job, JobResult } from "pg-boss";
 import type { IntegrationMessageJob } from "./pg-boss-sink";
 
+// #region integration-message-job-handler
 /**
  * A pg-boss handler that gives the integration message of each job to `react`.
  * Start the worker with the option `perJobResults: true`.
@@ -45,3 +46,4 @@ export function integrationMessageJobHandler(
 		return results;
 	};
 }
+// #endregion integration-message-job-handler

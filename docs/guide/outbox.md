@@ -519,7 +519,8 @@ The dispatcher has a narrow contract:
   (`FOR UPDATE SKIP LOCKED`, leases, visibility timeouts, or equivalent).
 
 For cron and serverless runtimes, call `drainOnce()` instead of running a
-permanent loop:
+permanent loop. [Job Queues](./job-queues.md) shows a job of pg-boss that
+starts the pass.
 
 ```ts
 const result = await dispatcher.drainOnce(AbortSignal.timeout(25_000));
@@ -841,6 +842,10 @@ array order of one `withCommit` call as a cross-aggregate contract.
 If another system already owns delivery, implement only `OutboxWriter`.
 `withCommit` does not care whether delivery is done by the kit dispatcher,
 Debezium, a delivery library, or a platform outbox.
+
+A job queue is a different case. It does not replace the outbox: the kit
+dispatcher stays, and the queue starts its passes or carries its messages. See
+[Job Queues](./job-queues.md).
 
 ```ts
 import type { AnyDomainEvent, OutboxWriter } from "@shirudo/ddd-kit";

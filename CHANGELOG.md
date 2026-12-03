@@ -654,6 +654,11 @@ immutable. Run one kit version per process during a cutover.
   experimental: a minor release can change them in a breaking way.
 - New guides: command idempotency, deadlines, money, sagas, and the v3
   migration guide.
+- The guide "Job Queues" states the boundary between the kit and a job queue.
+  It shows the wirings with pg-boss: a job that starts a poll loop, a sink
+  that sends each event as a job, a drain job in the write transaction, and a
+  worker that runs a use case from a message. The tests of the Postgres
+  package run each wiring against PostgreSQL and pg-boss.
 - CI runs the whole test suite in Bun and imports the packed package there.
 - CI runs the package in Cloudflare `workerd` and in the Vercel Edge Runtime,
   and it builds the documentation.

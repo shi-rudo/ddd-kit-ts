@@ -1,6 +1,7 @@
 import type { ExecutionContext } from "@shirudo/ddd-kit";
 import type { PgQueryExecutor } from "../../src/pg-query-executor";
 
+// #region on-executor
 /**
  * The `db` option of a pg-boss call. pg-boss then runs the statements of the
  * call on the executor.
@@ -20,3 +21,4 @@ export function onExecutor(
 		},
 	};
 }
+// #endregion on-executor
