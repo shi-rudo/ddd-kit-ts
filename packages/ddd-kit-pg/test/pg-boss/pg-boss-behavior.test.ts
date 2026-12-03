@@ -252,5 +252,62 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 
 			expect(await headOfTheKey()).toBe("second");
 		});
+
+		it("hands one job of each key over in a batch, and the next job of a key after the first one completed", async () => {
+			for (const [sent, singletonKey] of [
+				["first of a", "a"],
+				["second of a", "a"],
+				["first of b", "b"],
+			]) {
+				await running.boss.send("ordered", { sent }, { singletonKey });
+			}
+			const batch = () =>
+				running.boss.fetch<{ sent: string }>("ordered", { batchSize: 3 });
+
+			const first = await batch();
+			const whileTheFirstBatchIsActive = await batch();
+			await running.boss.complete(
+				"ordered",
+				first.map((job) => job.id),
+			);
+			const afterTheFirstBatch = await batch();
+
+			// pg-boss states no order between the keys of one batch.
+			expect(first.map((job) => job.data.sent).sort()).toEqual([
+				"first of a",
+				"first of b",
+			]);
+			expect(whileTheFirstBatchIsActive).toEqual([]);
+			expect(afterTheFirstBatch.map((job) => job.data.sent)).toEqual([
+				"second of a",
+			]);
+		});
+	});
+
+	describe("a queue with the policy singleton", () => {
+		beforeEach(async () => {
+			await running.boss.createQueue("one-active", { policy: "singleton" });
+		});
+
+		const batch = () =>
+			running.boss.fetch<{ sent: string }>("one-active", { batchSize: 2 });
+
+		it("accepts each job, and hands no second job over while one job is active", async () => {
+			const first = await running.boss.send("one-active", { sent: "first" });
+			const second = await running.boss.send("one-active", { sent: "second" });
+
+			const active = await batch();
+			const whileOneJobIsActive = await batch();
+			await running.boss.complete(
+				"one-active",
+				active.map((job) => job.id),
+			);
+			const afterTheFirstJob = await batch();
+
+			expect([first, second]).not.toContain(null);
+			expect(active.map((job) => job.data.sent)).toEqual(["first"]);
+			expect(whileOneJobIsActive).toEqual([]);
+			expect(afterTheFirstJob.map((job) => job.data.sent)).toEqual(["second"]);
+		});
 	});
 });
