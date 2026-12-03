@@ -162,6 +162,33 @@ describe("integrationMessageJobHandler", () => {
 		expect(await digest()).toEqual(["first"]);
 	});
 
+	it("delivers a job again after a timeout of its use case, also when the cause of the timeout is not retryable", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(async (delivered, signal) => {
+			attempts += 1;
+			if (attempts === 1) {
+				const timeout = new DOMException(
+					"the digest timed out",
+					"TimeoutError",
+				);
+				Object.defineProperty(timeout, "cause", {
+					value: new DigestClosedError(),
+				});
+				throw timeout;
+			}
+			await addToDigest(delivered, signal);
+		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(attempts).toBe(2);
+		expect(await deadLetters()).toEqual([]);
+	});
+
 	it("moves a job to the dead letter queue after a failure that is not retryable, and makes no further attempt", async () => {
 		const message = noteWritten("first");
 		let attempts = 0;
