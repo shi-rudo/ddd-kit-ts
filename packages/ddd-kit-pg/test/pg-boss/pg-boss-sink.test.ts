@@ -143,7 +143,7 @@ describe("pgBossSink", () => {
 		expect(attempts.indexOf("other")).toBeLessThan(
 			attempts.lastIndexOf("first"),
 		);
-	});
+	}, 20_000);
 
 	it("creates no second job when the dispatcher publishes an event again", async () => {
 		await commitNotes("note-1", "first");

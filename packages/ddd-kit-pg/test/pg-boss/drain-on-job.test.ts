@@ -127,7 +127,7 @@ describe("drainOnJob", () => {
 		});
 
 		await expect
-			.poll(() => delivered, { timeout: 10_000 })
+			.poll(() => delivered, { timeout: 4_000 })
 			.toEqual([{ kind: "timeout" }]);
 		expect(await store.due(new Date(), 1)).toEqual([]);
 	});
@@ -204,7 +204,7 @@ describe("drainOnJob", () => {
 		await running.boss.send("drain-outbox");
 
 		await expect
-			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 10_000 })
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
 			.toEqual(["completed"]);
 		const [job] = await running.boss.findJobs("drain-outbox");
 		expect(job?.retryCount).toBe(1);
@@ -261,7 +261,7 @@ describe("drainOnJob", () => {
 		await running.boss.send("drain-outbox");
 
 		await expect
-			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 10_000 })
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
 			.toEqual(["failed"]);
 		await expect.poll(() => abortsSeenByTheSink).toHaveLength(1);
 		const pending = await outbox.getPending();
