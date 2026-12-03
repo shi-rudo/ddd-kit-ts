@@ -9,10 +9,16 @@ import {
 	assertChainContainsKitError,
 	assertEqual,
 	assertKeptOrRejected,
+	assertRunPermitsOverlappingCalls,
 	bindContractEnvironment,
 	type ContractTest,
 	captureRejection,
+	chainContainsRetryable,
+	gatedContractTest,
+	OVERLAPPING_CALLS_BOUND_MS,
+	parkRunCall,
 	plainValuesThatJsonDoesNotKeep,
+	settleOverlappingCall,
 } from "./contract-assertions";
 
 /** One contract test; bind with `(test.skipped ? it.skip : it)(test.name, test.run)`. */
@@ -47,6 +53,24 @@ export interface IdempotencyStoreContractEnvironment<TCtx> {
 /** What a transactional adapter supplies to run the contract suite. */
 export interface IdempotencyStoreContractHarness<TCtx> {
 	createEnvironment(): Promise<IdempotencyStoreContractEnvironment<TCtx>>;
+
+	/**
+	 * Declare `true` when two `run` calls of an environment can stay open at
+	 * once, each in a transaction of its own. The suite then proves that a
+	 * claim is atomic for concurrent claimers. Without it, that proof is
+	 * marked skipped and remains an explicitly unproven adapter guarantee.
+	 * An SQL adapter with a connection pool provides it.
+	 */
+	providesOverlappingRuns?: boolean;
+
+	/**
+	 * Bound for the overlapping `run` calls of the concurrent-claim proof, in
+	 * milliseconds. An adapter whose claim waits for the open transaction
+	 * needs the full bound once. Raise it only for a second connection that
+	 * needs more time to open. Keep twice the bound, plus environment
+	 * creation and teardown, below the test timeout of the runner.
+	 */
+	overlappingCallsBoundMs?: number;
 }
 
 function claimedHandle(
@@ -72,6 +96,8 @@ export function createIdempotencyStoreContractTests<TCtx>(
 	harness: IdempotencyStoreContractHarness<TCtx>,
 ): IdempotencyStoreContractTest[] {
 	const inEnv = bindContractEnvironment(() => harness.createEnvironment());
+	const overlappingCallsBoundMs =
+		harness.overlappingCallsBoundMs ?? OVERLAPPING_CALLS_BOUND_MS;
 
 	return [
 		{
@@ -162,6 +188,67 @@ export function createIdempotencyStoreContractTests<TCtx>(
 				);
 			}),
 		},
+		gatedContractTest(
+			{
+				capability: "providesOverlappingRuns",
+				satisfiedBy: harness.providesOverlappingRuns === true,
+			},
+			{
+				name: "a claim of a key that an open transaction holds does not claim the key again",
+				run: inEnv(async (env) => {
+					await assertRunPermitsOverlappingCalls(
+						(work) => env.run(() => work()),
+						overlappingCallsBoundMs,
+					);
+					const holder = await parkRunCall((hold) =>
+						env.run(async (ctx) => {
+							const claim = claimedHandle(
+								await env.store.claim(ctx, "key-1", "fp-1"),
+								"a fresh key must be claimed",
+							);
+							await hold();
+							await env.store.complete(ctx, claim, "first");
+						}),
+					);
+
+					const concurrent = await settleOverlappingCall(
+						() => env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+						holder,
+						overlappingCallsBoundMs,
+					);
+					await holder.call;
+
+					if (concurrent.status === "rejected") {
+						assertChainContainsKitError(
+							concurrent.reason,
+							["IDEMPOTENCY_IN_FLIGHT"],
+							"a claim of a key that an open transaction holds must throw IdempotencyInFlightError, or wait for that transaction",
+						);
+						assert(
+							chainContainsRetryable(concurrent.reason),
+							"the in-flight error must be retryable (on the rejection or its cause chain)",
+						);
+					} else {
+						assert(
+							concurrent.value.status !== "claimed",
+							"claim must be atomic for concurrent claimers: a second transaction claimed a key that an open transaction holds",
+						);
+						assertEqual(
+							concurrent.value.outcome,
+							"first",
+							"a concurrent claim that does not reject must wait for the open transaction and replay its committed outcome",
+						);
+					}
+					const replay = await env.run((ctx) =>
+						env.store.claim(ctx, "key-1", "fp-1"),
+					);
+					assert(
+						replay.status === "completed" && replay.outcome === "first",
+						"the first execution must commit its outcome after a concurrent claim",
+					);
+				}),
+			},
+		),
 		...plainValuesThatJsonDoesNotKeep().map(({ name, data: outcome }) => ({
 			name: `fidelity: ${name} is stored exactly or rejected`,
 			run: inEnv(async (env) => {

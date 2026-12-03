@@ -560,7 +560,12 @@ immutable. Run one kit version per process during a cutover.
   `reconcileIdempotency`. Each port has an in-memory reference
   (`InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`) and a
   contract suite (`createIdempotencyStoreContractTests`,
-  `createLeasedIdempotencyStoreContractTests`).
+  `createLeasedIdempotencyStoreContractTests`). The leased suite calls
+  `abandon`, `confirm`, `renew`, and `reconcile` with a stale receipt while a
+  successor owns the key, and fails an adapter that finds the record by the
+  key alone. The transactional suite proves that a claim is atomic for
+  concurrent claimers when the harness declares `providesOverlappingRuns`:
+  a claim of a key that an open transaction holds never claims the key again.
 - Projections: the `ProjectionCheckpointStore` port, the `Projector` runner,
   `InMemoryProjectionCheckpointStore`, `projectionFromHandlers`, and
   `createProjectionCheckpointStoreContractTests`. The projector rejects a gap

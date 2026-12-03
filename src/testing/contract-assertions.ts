@@ -245,6 +245,37 @@ export async function awaitOverlappingCall<T>(
 }
 
 /**
+ * Starts a `run` call through `startCall` while `parked` stays open, and
+ * resolves to how the call ends. Unlike {@link awaitOverlappingCall}, the
+ * call may wait for the parked call, for example on a lock that the parked
+ * call holds. So this waits up to `boundMs`, releases the parked call, and
+ * gives the call `boundMs` more. A call that is still open after that fails
+ * with the requirement. Every path releases the parked call.
+ */
+export async function settleOverlappingCall<T>(
+	startCall: () => Promise<T>,
+	parked: ParkedRunCall<unknown>,
+	boundMs: number,
+): Promise<PromiseSettledResult<T>> {
+	const call = settle(new Promise<T>((resolve) => resolve(startCall())));
+	const endedWithinBound = (): Promise<PromiseSettledResult<T> | undefined> =>
+		runBoundedExecution(
+			"overlapping run call",
+			{ timeoutMs: boundMs },
+			() => call,
+		).catch(() => undefined);
+
+	const whileParked = await endedWithinBound();
+	parked.release();
+	const outcome = whileParked ?? (await endedWithinBound());
+	assert(
+		outcome !== undefined,
+		`a run call that overlaps an open call did not end within ${boundMs} ms after the proof released the open call`,
+	);
+	return outcome;
+}
+
+/**
  * Proves that the environment lets two `run` calls stay open at once.
  *
  * The stale-writer proofs hold one transaction open while a second one

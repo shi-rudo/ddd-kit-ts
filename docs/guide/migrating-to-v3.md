@@ -1884,3 +1884,12 @@ The root entry no longer exports `capturePersistenceBaseline`,
   The fold of a creation event builds the first state, so start the factory
   from the blank state of the replay target. A `StateStoredAggregate` needs
   no change.
+- The contract suites of the idempotency stores have new tests. The leased
+  suite calls `abandon`, `confirm`, `renew`, and `reconcile` with a stale
+  receipt while a successor owns the key. If a leased adapter fails one of
+  them, make that operation compare the token, not only the key. The
+  transactional suite has one test of concurrent claims. If two `run` calls
+  of the environment can stay open at once, each in its own transaction,
+  declare `providesOverlappingRuns: true` on the harness. Without the
+  declaration, the suite marks the test skipped, and an assertion that the
+  suite skips no test fails.
