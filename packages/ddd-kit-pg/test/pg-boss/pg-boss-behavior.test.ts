@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { PgTransactionScope } from "../../src/pg-transaction-scope";
 import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
+import { onExecutor } from "./pg-boss-db";
 import { type RunningPgBoss, startPgBoss } from "./running-pg-boss";
 
 describe("the behavior of pg-boss that the wirings rely on", () => {
@@ -119,6 +121,84 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 
 			await expect.poll(stateOfTheJob).toEqual(["failed"]);
 			expect(await writeCount()).toBe(0);
+		});
+	});
+
+	describe("a queue with the policy key_strict_fifo", () => {
+		let isolated: IsolatedSchema;
+		let scope: PgTransactionScope;
+
+		beforeEach(async () => {
+			isolated = await openIsolatedSchema();
+			scope = new PgTransactionScope(isolated.pool);
+			await running.boss.createQueue("ordered", { policy: "key_strict_fifo" });
+		});
+
+		afterEach(async () => {
+			await isolated.teardown();
+		});
+
+		const headOfTheKey = async () =>
+			(await running.boss.fetch<{ sent: string }>("ordered"))[0]?.data.sent;
+
+		it("hands the jobs of one key over in the order of the sends when each send commits alone", async () => {
+			await running.boss.send(
+				"ordered",
+				{ sent: "first" },
+				{ singletonKey: "a" },
+			);
+			await running.boss.send(
+				"ordered",
+				{ sent: "second" },
+				{ singletonKey: "a" },
+			);
+
+			expect(await headOfTheKey()).toBe("first");
+		});
+
+		it("hands the jobs of one key over in the order of the transaction starts, not of the commits", async () => {
+			await scope.transactional(async (tx) => {
+				await tx.query("SELECT 1");
+				await running.boss.send(
+					"ordered",
+					{ sent: "in the transaction that commits first" },
+					{ singletonKey: "a" },
+				);
+				await running.boss.send(
+					"ordered",
+					{ sent: "in the transaction that started first" },
+					{ singletonKey: "a", db: onExecutor(tx) },
+				);
+			});
+
+			expect(await headOfTheKey()).toBe(
+				"in the transaction that started first",
+			);
+		});
+
+		it("hands the jobs of one key and one transaction over in the order of the job ids, not of the sends", async () => {
+			await scope.transactional(async (tx) => {
+				await running.boss.send(
+					"ordered",
+					{ sent: "first" },
+					{
+						id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+						singletonKey: "a",
+						db: onExecutor(tx),
+					},
+				);
+				await running.boss.send(
+					"ordered",
+					{ sent: "second" },
+					{
+						id: "00000000-0000-4000-8000-000000000000",
+						singletonKey: "a",
+						db: onExecutor(tx),
+					},
+				);
+			});
+
+			expect(await headOfTheKey()).toBe("second");
 		});
 	});
 });
