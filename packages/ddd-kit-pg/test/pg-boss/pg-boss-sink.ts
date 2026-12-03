@@ -7,6 +7,7 @@ import {
 } from "@shirudo/ddd-kit";
 import type { PgBoss } from "pg-boss";
 import type { PgQueryExecutor } from "../../src/pg-query-executor";
+import { onExecutor } from "./pg-boss-db";
 
 /** The data of a job that carries one integration message. */
 export interface IntegrationMessageJob {
@@ -57,12 +58,7 @@ export function pgBossSink<Evt extends AnyDomainEvent>({
 	return {
 		publish: async (record, context) => {
 			const message = toMessage(record);
-			const db = {
-				executeSql: async (text: string, values?: unknown[]) => {
-					const { rows } = await executor.query(text, values, context);
-					return { rows: [...rows] };
-				},
-			};
+			const db = onExecutor(executor, context);
 			const job: IntegrationMessageJob = {
 				body: encodeIntegrationMessage(message),
 			};
