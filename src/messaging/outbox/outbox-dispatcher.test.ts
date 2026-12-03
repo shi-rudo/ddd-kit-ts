@@ -154,6 +154,51 @@ describe("OutboxDispatcher", () => {
 		]);
 	});
 
+	it("calls the observers of a class instance on that instance", async () => {
+		class RecordingObservers implements OutboxDispatcherObservers<TestEvent> {
+			readonly signals: string[] = [];
+			onDispatchError(): void {
+				this.signals.push("dispatch error");
+			}
+			onPollError(): void {
+				this.signals.push("poll error");
+			}
+			onDeadLetter(): void {
+				this.signals.push("dead letter");
+			}
+		}
+		const observers = new RecordingObservers();
+		const poisoned = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await poisoned.add([makeCommitted(1)]);
+		const unreadable = interceptOutbox(new InMemoryOutbox<TestEvent>(), {
+			getPending: async () => {
+				throw new Error("storage blip");
+			},
+		});
+		const sink: OutboxSink<TestEvent> = {
+			publish: async () => {
+				throw new Error("poison");
+			},
+		};
+
+		await new OutboxDispatcher({
+			outbox: poisoned,
+			sink,
+			observers,
+		}).drainOnce();
+		await new OutboxDispatcher({
+			outbox: unreadable,
+			sink,
+			observers,
+		}).drainOnce();
+
+		expect(observers.signals).toEqual([
+			"dispatch error",
+			"dead letter",
+			"poll error",
+		]);
+	});
+
 	it("delivers in commit order and acks the delivered batch in one call, only after publish", async () => {
 		const inner = new InMemoryOutbox<TestEvent>();
 		await inner.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);

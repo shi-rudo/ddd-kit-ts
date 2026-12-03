@@ -154,6 +154,49 @@ describe("DeadlineProcessor", () => {
 		]);
 	});
 
+	it("calls the observers of a class instance on that instance", async () => {
+		class RecordingObservers implements DeadlineProcessorObservers<Payload> {
+			readonly signals: string[] = [];
+			onDeliveryError(): void {
+				this.signals.push("delivery error");
+			}
+			onPollError(): void {
+				this.signals.push("poll error");
+			}
+			onDeadLetter(): void {
+				this.signals.push("dead letter");
+			}
+		}
+		const observers = new RecordingObservers();
+		const store = await seeded([{ key: "poison" }], {
+			maxDeliveryAttempts: 1,
+		});
+		const handler = () => {
+			throw new Error("poison");
+		};
+
+		await new DeadlineProcessor({
+			store,
+			handler,
+			observers,
+			clock: () => at(T1),
+		}).drainOnce();
+		await new DeadlineProcessor({
+			store,
+			handler,
+			observers,
+			clock: () => {
+				throw new Error("clock failure");
+			},
+		}).drainOnce();
+
+		expect(observers.signals).toEqual([
+			"delivery error",
+			"dead letter",
+			"poll error",
+		]);
+	});
+
 	it("delivers due deadlines to the handler and acknowledges them", async () => {
 		const store = await seeded([{ key: "a" }, { key: "b" }]);
 		const handled: string[] = [];

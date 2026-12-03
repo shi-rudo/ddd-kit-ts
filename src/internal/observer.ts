@@ -44,7 +44,8 @@ export function captureObserverFunctions<
 		if (typeof observer !== "function") {
 			throw new TypeError(`${context}.observers.${name} must be a function`);
 		}
-		captured[name] = observer as T[K];
+		// A bundle can be a class instance, and its methods need it as `this`.
+		captured[name] = observer.bind(observers) as T[K];
 	}
 	return Object.freeze(captured) as Readonly<Pick<T, K>>;
 }

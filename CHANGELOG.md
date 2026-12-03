@@ -539,6 +539,9 @@ immutable. Run one kit version per process during a cutover.
   handler receives its chain as `context.publishChain` and passes it on as the
   `publishChain` option of `publish`, `withCommit`, or `UnitOfWork.run`.
   `createEventBusContractTests` proves an implementation of the port.
+- An observer bundle of `OutboxDispatcher`, `DeadlineProcessor`, or
+  `InProcessEventBus` can be a class instance. The kit calls each observer
+  on its bundle, so a method can use `this`.
 - `ExecutionContext` carries a `signal` and a `deadlineAt` to delivery
   handlers, and every delivery has a default bound of 30 seconds.
 
