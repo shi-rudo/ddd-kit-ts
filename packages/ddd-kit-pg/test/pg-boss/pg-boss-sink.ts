@@ -7,6 +7,7 @@ import {
 } from "@shirudo/ddd-kit";
 import type { PgBoss } from "pg-boss";
 import type { PgQueryExecutor } from "../../src/pg-query-executor";
+import { JobRefusedError } from "./job-refused-error";
 import { onExecutor } from "./pg-boss-db";
 
 /** The data of a job that carries one integration message. */
@@ -28,18 +29,6 @@ export interface PgBossSinkOptions<Evt extends AnyDomainEvent> {
 	 */
 	readonly executor: PgQueryExecutor;
 	readonly toMessage: (record: OutboxRecord<Evt>) => IntegrationMessage;
-}
-
-/** pg-boss created no job for the message, and no job with its id exists. */
-export class JobRefusedError extends Error {
-	readonly code = "JOB_REFUSED";
-
-	constructor(queue: string, messageId: string) {
-		super(
-			`pg-boss queue "${queue}" refused the job for message ${messageId}, and no job with this id exists. Check the policy of the queue.`,
-		);
-		this.name = "JobRefusedError";
-	}
 }
 
 /**
@@ -79,7 +68,9 @@ export function pgBossSink<Evt extends AnyDomainEvent>({
 				db,
 			});
 			if (sentBefore === null) {
-				throw new JobRefusedError(queue, message.messageId);
+				throw new JobRefusedError(
+					`pg-boss queue "${queue}" refused the job for message ${message.messageId}, and no job with this id exists. Check the policy of the queue.`,
+				);
 			}
 		},
 	};
