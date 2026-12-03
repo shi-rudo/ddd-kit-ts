@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { Aggregate, Version } from "../../domain/aggregate/aggregate";
+import { EventSourcedAggregate } from "../../domain/aggregate/event-sourced-aggregate";
 import { pendingEventLifecycleReadViewFor } from "../../domain/aggregate/pending-event-lifecycle";
 import { StateStoredAggregate } from "../../domain/aggregate/state-stored-aggregate";
 import {
@@ -62,6 +63,35 @@ function createMockAggregate(
 	id?: TestId,
 ): MockAggregate {
 	return new MockAggregate(events, version, restoredVersion, id);
+}
+
+class EventSourcedOrder extends EventSourcedAggregate<
+	{ readonly orderIds: readonly string[] },
+	TestId,
+	TestEvent
+> {
+	protected readonly aggregateType = "MockOrder";
+
+	static restoredAt(version: number): EventSourcedOrder {
+		const order = new EventSourcedOrder("agg-1" as TestId, { orderIds: [] });
+		order.markReconstituted(version as Version);
+		return order;
+	}
+
+	static create(): EventSourcedOrder {
+		return new EventSourcedOrder("agg-1" as TestId, { orderIds: [] });
+	}
+
+	recordOrder(orderId: string): void {
+		this.apply(this.createEvent<TestEvent>("OrderCreated", { orderId }));
+	}
+
+	protected readonly folds = {
+		OrderCreated: (
+			state: { readonly orderIds: readonly string[] },
+			event: { readonly payload: { readonly orderId: string } },
+		) => ({ orderIds: [...state.orderIds, event.payload.orderId] }),
+	};
 }
 
 function createMockScope(): TransactionScope<undefined> {
@@ -2314,6 +2344,46 @@ describe("commit envelope positioning", () => {
 		]);
 		expect(batch?.map((message) => message.position.aggregateVersion)).toEqual([
 			7, 7,
+		]);
+	});
+
+	it("gives each event of a new event-sourced aggregate its stream position", async () => {
+		const outbox = recordingOutbox<TestEvent>();
+		const order = EventSourcedOrder.create();
+		order.recordOrder("a");
+		order.recordOrder("b");
+		order.recordOrder("c");
+
+		await withCommit(
+			{ outbox, scope: createMockScope() },
+			async (_ctx, registration) =>
+				registeredResult(registration, "r", [order]),
+		);
+
+		const [batch] = outbox.added;
+		expect(batch?.map((message) => message.position)).toEqual([
+			{ aggregateVersion: 1, commitSequence: 0, commitSize: 1 },
+			{ aggregateVersion: 2, commitSequence: 0, commitSize: 1 },
+			{ aggregateVersion: 3, commitSequence: 0, commitSize: 1 },
+		]);
+	});
+
+	it("continues the stream positions of a loaded event-sourced aggregate", async () => {
+		const outbox = recordingOutbox<TestEvent>();
+		const order = EventSourcedOrder.restoredAt(5);
+		order.recordOrder("a");
+		order.recordOrder("b");
+
+		await withCommit(
+			{ outbox, scope: createMockScope() },
+			async (_ctx, registration) =>
+				registeredResult(registration, "r", [order]),
+		);
+
+		const [batch] = outbox.added;
+		expect(batch?.map((message) => message.position)).toEqual([
+			{ aggregateVersion: 6, commitSequence: 0, commitSize: 1 },
+			{ aggregateVersion: 7, commitSequence: 0, commitSize: 1 },
 		]);
 	});
 

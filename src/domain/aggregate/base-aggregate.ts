@@ -368,14 +368,15 @@ export abstract class BaseAggregate<
 	 * two facts with distinct ids. A stamped event that is already pending
 	 * throws `DUPLICATE_EVENT_ID`, and a list at `maxPendingEvents`
 	 * throws `PENDING_EVENT_LIMIT_EXCEEDED`, before anything is
-	 * recorded. Prefer the higher-level `StateStoredAggregate.setState()`
-	 * (state-stored) or `EventSourcedAggregate.apply()` (event-sourced) call
-	 * sites, both of which wrap `addDomainEvent` in the canonical
-	 * record-AFTER-mutation order (Vernon §8). Calling `addDomainEvent`
-	 * directly is appropriate only after a version-advancing state mutation,
-	 * or while constructing a never-persisted aggregate. An event-only commit
-	 * on an already-persisted aggregate has no unique cursor and the
-	 * application shell rejects it; use `setState(currentState, event)`.
+	 * recorded. Prefer `StateStoredAggregate.setState(newState, events)`,
+	 * which keeps the canonical record-AFTER-mutation order (Vernon §8). On a
+	 * state-stored aggregate, calling `addDomainEvent` directly is appropriate
+	 * only after a version-advancing state mutation, or while constructing a
+	 * never-persisted aggregate. An event-only commit on an already-persisted
+	 * aggregate has no unique cursor and the application shell rejects it; use
+	 * `setState(currentState, event)`. An `EventSourcedAggregate` overrides
+	 * this method to throw `DIRECT_EVENT_RECORDING`: it records an event only
+	 * through `apply()`.
 	 */
 	protected addDomainEvent(event: PendingDomainEvent<TEvent>): void {
 		const stamped = this.attributeNewEvent(event);

@@ -142,10 +142,8 @@ describe("RetryingTransactionScope", () => {
 			expect(inner.attempts).toBe(1);
 		});
 
-		it("the DEFAULT classifier's circular-cause-chain throw does not mask the original error", async () => {
-			// base-error's someChainRetryable throws "Circular cause chain
-			// detected" for a self-referential cause chain, which real driver
-			// errors can carry.
+		it("an error with a circular cause chain is not retried and surfaces unchanged", async () => {
+			// Real driver errors can carry a self-referential cause chain.
 			const original = new Error("tx failed");
 			original.cause = original;
 			const inner = flakyScope(99, () => original);
@@ -214,6 +212,48 @@ describe("RetryingTransactionScope", () => {
 			.catch((e) => e);
 
 		expect(rejection).toBe(collectionError);
+		expect(inner.attempts).toBe(1);
+	});
+
+	it("retries an error without a marker that wraps a retryable cause", async () => {
+		const inner = flakyScope(
+			1,
+			() => new Error("driver wrapped the failure", { cause: conflict() }),
+		);
+		const scope = new RetryingTransactionScope(inner, { sleep: instantSleep });
+
+		const result = await scope.transactional(async () => "ok");
+
+		expect(result).toBe("ok");
+		expect(inner.attempts).toBe(2);
+	});
+
+	it("does not retry an error that states retryable false around a retryable cause", async () => {
+		const gaveUp = Object.assign(
+			new Error("rejected for good", { cause: conflict() }),
+			{ retryable: false },
+		);
+		const inner = flakyScope(1, () => gaveUp);
+		const scope = new RetryingTransactionScope(inner, { sleep: instantSleep });
+
+		const rejection = await scope
+			.transactional(async () => "unreachable")
+			.catch((e) => e);
+
+		expect(rejection).toBe(gaveUp);
+		expect(inner.attempts).toBe(1);
+	});
+
+	it("does not retry a TimeoutError without a retryable marker", async () => {
+		const timeout = new DOMException("COMMIT timed out", "TimeoutError");
+		const inner = flakyScope(1, () => timeout);
+		const scope = new RetryingTransactionScope(inner, { sleep: instantSleep });
+
+		const rejection = await scope
+			.transactional(async () => "unreachable")
+			.catch((e) => e);
+
+		expect(rejection).toBe(timeout);
 		expect(inner.attempts).toBe(1);
 	});
 

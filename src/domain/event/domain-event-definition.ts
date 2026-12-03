@@ -131,6 +131,9 @@ export function ownDefinedPayload(
 ): unknown {
 	const result = definition.payload["~standard"].validate(payload);
 	if (isThenable(result)) {
+		// Nothing awaits this Promise. Without a handler, its rejection ends a
+		// Node process.
+		Promise.resolve(result).then(undefined, () => {});
 		throw new DomainEventValidationError(
 			"EVENT_PAYLOAD_SCHEMA_ASYNC",
 			"payload",

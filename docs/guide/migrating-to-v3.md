@@ -659,6 +659,8 @@ only for state that tolerates loss under a concurrent write, for example a
 cosmetic cache. `apply()` records only new facts; replay goes through
 `replayHistory`. An event-sourced aggregate that calls `setState` throws
 `DIRECT_STATE_MUTATION`, because its state changes only through `apply()`.
+One that calls `addDomainEvent` throws `DIRECT_EVENT_RECORDING`, because it
+records an event only through `apply()`.
 
 #### The aggregate decides; the commit stamps
 
@@ -1204,7 +1206,7 @@ base-error writes the envelope itself (`name`, `message`, `code`,
 those keys from own log fields. A kit error stores its time only in
 `timestamp`. It has no `timestampIso` property; the log object still writes
 `timestampIso`. A `null` cause now ends every cause-chain walk, so
-`getRootCause` and `someChainRetryable` treat `cause: null` like a missing
+`getRootCause` and `findInCauseChain` treat `cause: null` like a missing
 cause.
 
 `@shirudo/base-error` 10 renames `matchError` to `matchErrorCode`, without an
@@ -1872,3 +1874,84 @@ The root entry no longer exports `capturePersistenceBaseline`,
   that needs them. To see the field names, print `Object.keys(repository)`.
   A read, an `in` probe, a change of a property, and a list of the own keys
   through the facade give the same results as in rc.16.
+
+**After rc.17.**
+
+- The outbox envelope of an event-sourced aggregate carries the stream
+  position of its event: `aggregateVersion` is the position in the stream,
+  `commitSequence` is 0, and `commitSize` is 1. Before, the events of one
+  commit shared the version that the commit reached, with a `commitSequence`
+  from 0. A projection that replays the event store by stream position now
+  accepts the outbox records of the same events as duplicates. Search for
+  code that reads `position` of an event-sourced aggregate: a consumer key
+  on `(aggregateVersion, commitSequence)`, a `hasProcessed` call, a replay
+  that composes envelopes. Pass the stream position there. A record that an
+  older release candidate wrote keeps the old cursor. The live dispatch
+  continues across the upgrade, because the two cursors link by the same
+  version. But a projection that you rebuild from the event store rejects
+  such a record, so drain the outbox before the first rebuild. A custom
+  outbox adapter must link the candidates of one `add` that hold successive
+  versions of one source; the outbox contract suite has a test for it. The
+  cursor of a `StateStoredAggregate` does not change.
+- An `EventSourcedAggregate` that calls `addDomainEvent` throws
+  `DIRECT_EVENT_RECORDING`. Search the event-sourced aggregates for
+  `addDomainEvent`, most likely in a factory. Replace each call with
+  `apply(event)`, and add a fold for the event if the aggregate has none.
+  The fold of a creation event builds the first state, so start the factory
+  from the blank state of the replay target. A `StateStoredAggregate` needs
+  no change.
+- The contract suites of the idempotency stores have new tests. The leased
+  suite calls `abandon`, `confirm`, `renew`, and `reconcile` with a stale
+  receipt while a successor owns the key. If a leased adapter fails one of
+  them, make that operation compare the token, not only the key. The
+  transactional suite has one test of concurrent claims. If two `run` calls
+  of the environment can stay open at once, each in its own transaction,
+  declare `providesOverlappingRuns: true` on the harness. Without the
+  declaration, the suite marks the test skipped, and an assertion that the
+  suite skips no test fails.
+- A `CommitError` has the field `commitOutcome`. Search for handlers that
+  retry on `CommitError` or on `COMMIT_FAILED`. Let them run the command
+  again only when `commitOutcome` is `"not-committed"`, or when the command
+  is idempotent. With `"unknown"`, the writes can be durable, and the
+  message now says so. Do not match the message text: match the field.
+  A custom `TransactionScope` that knows that its failed commit left nothing
+  durable states it with a `commitOutcome: "not-committed"` property on its
+  rejection. Without the property, only a rejection whose nearest
+  `retryable` marker is `true` counts as `"not-committed"`. So check each
+  custom `isRetryable`: it must accept only a failure that proves that the
+  transaction did not commit. Code that constructs a `CommitError` passes
+  the outcome as the second argument. See
+  [The commit outcome](./unit-of-work.md#the-commit-outcome).
+- The default classifier of `RetryingTransactionScope` lets the nearest
+  `retryable` marker in the cause chain decide. In 2.2.0, one retryable
+  error anywhere in the chain was sufficient. Search for errors of your
+  own that wrap a retryable cause. If the wrapper states `retryable: false`,
+  or extends a kit error and passes no `retryable`, the scope no longer runs
+  the work again. Pass `retryable: true` where a retry is correct, or keep
+  the wrapper free of a marker. Replace `someChainRetryable` in your own
+  retry loops with `nearestRetryableMarker(error) === true`, so they follow
+  the same rule. See
+  [Retry classification](./result-vs-throw.md#retry-classification).
+- `CommitError` and `RollbackError` take `retryable` from their cause. A
+  `CommitError` is retryable only when its `commitOutcome` is
+  `"not-committed"` and the cause is retryable. A sink of the outbox or a
+  deadline handler that runs a unit of work needs no classifier for them:
+  a commit that failed with a retryable conflict is transient and counts no
+  attempt. Remove a custom `classifyFailure` that existed only to read the
+  cause of these two errors.
+- `DeadlineStore` has the required operation
+  `postpone(deliveryId, until, context?)`. A custom adapter must implement
+  it: `due` does not return the incarnation before `until`, the call counts
+  no attempt, and `dueAt` stays. `due` now orders by the time at which each
+  deadline became deliverable: its `dueAt`, or the end of its postponement
+  when that is later. The deadline contract suite has eight tests for the
+  rule. A SQL adapter needs a column for that time and an index on it.
+- `DeadlineProcessor` postpones each deadline whose delivery failed and that
+  stays pending, by the new option `redeliveryDelayMs` (default 1 second).
+  A handler failure no longer ends the pass, and it no longer starts the
+  failure backoff of `run`. So `drainOnce` returns `"drained"` after a pass
+  in which a handler failed. Search for code that reads `"stopped"` as "a
+  handler failed": use `onDeliveryError` for that. A failed `markFailed` now
+  ends the pass at once, as a failed acknowledgement does. A deadline that
+  fails as transient each time stays pending for good, so let
+  `classifyFailure` report a failure that cannot heal as `"permanent"`.

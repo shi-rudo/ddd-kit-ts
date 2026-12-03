@@ -40,6 +40,7 @@ describe("PgIdempotencyStore contract suite", () => {
 				teardown: database.teardown,
 			};
 		},
+		providesOverlappingRuns: true,
 	});
 
 	for (const test of tests) {

@@ -30,9 +30,11 @@ interface StoredDeadline<TPayload> {
 	processName: string;
 	key: string;
 	dueAt: Date;
+	/** `dueAt`, or the end of the postponement when that is later. */
+	deliverableAt: Date;
 	payload: TPayload;
 	attempts: number;
-	/** Monotonic tie-breaker: scheduling order for equal due times. */
+	/** Monotonic tie-breaker: scheduling order for equal deliverable times. */
 	sequence: number;
 	lastError?: string;
 }
@@ -54,9 +56,10 @@ interface StoredDeadline<TPayload> {
  * the transaction rescheduled or cancelled, it returns the committed
  * deadline as it was at the first write of the transaction. A failure report
  * against that deadline counts its attempts. At the ceiling, `due` stops
- * returning it until the transaction ends. A rollback also undoes an acknowledgement or a failure report
- * that a processor made while the transaction was open. The processor then
- * delivers that deadline again. For production, prove the transactional half
+ * returning it until the transaction ends. A rollback also undoes an
+ * acknowledgement, a failure report, or a postponement that a processor made
+ * while the transaction was open. The processor then delivers that deadline
+ * again. For production, prove the transactional half
  * of the contract with `createDeadlineStoreContractTests` and its rollback
  * capability.
  *
@@ -164,6 +167,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 			processName,
 			key,
 			dueAt,
+			deliverableAt: dueAt,
 			payload,
 			attempts: 0,
 			sequence,
@@ -191,10 +195,11 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		// (a loop computing capacity - inFlight may legitimately pass it).
 		if (limit === 0) return [];
 		return this.committedPending()
-			.filter((deadline) => deadline.dueAt.getTime() <= now.getTime())
+			.filter((deadline) => deadline.deliverableAt.getTime() <= now.getTime())
 			.sort(
 				(a, b) =>
-					a.dueAt.getTime() - b.dueAt.getTime() || a.sequence - b.sequence,
+					a.deliverableAt.getTime() - b.deliverableAt.getTime() ||
+					a.sequence - b.sequence,
 			)
 			.slice(0, limit)
 			.map((deadline) => toRecord(deadline));
@@ -286,6 +291,35 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		// Unknown, delivered, replaced, or already dead-lettered: a late
 		// report must not resurrect or advance anything.
 		return undefined;
+	}
+
+	async postpone(deliveryId: string, until: Date): Promise<void> {
+		const deadline =
+			this.pendingByDeliveryId(deliveryId) ??
+			this.committedVersionByDeliveryId(deliveryId);
+		if (deadline === undefined) return;
+		deadline.deliverableAt = new Date(
+			Math.max(deadline.dueAt.getTime(), until.getTime()),
+		);
+	}
+
+	private pendingByDeliveryId(
+		deliveryId: string,
+	): StoredDeadline<TPayload> | undefined {
+		for (const deadline of this.pending.values()) {
+			if (deadline.deliveryId === deliveryId) return deadline;
+		}
+		return undefined;
+	}
+
+	/** The committed deadline with this delivery id that the open transaction wrote over. */
+	private committedVersionByDeliveryId(
+		deliveryId: string,
+	): StoredDeadline<TPayload> | undefined {
+		const committedAddress = this.committedVersionAddress(deliveryId);
+		return committedAddress === undefined
+			? undefined
+			: this.committedVersions?.get(committedAddress);
 	}
 
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterDeadline<TPayload>>> {

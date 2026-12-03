@@ -8,10 +8,10 @@ import {
 	filterCauseChain,
 	findInCauseChain,
 	someCauseChain,
-	someChainRetryable,
 } from "@shirudo/base-error";
 import type { AggregateWriteIntent } from "../application/unit-of-work/persistence-contract";
 import { isStampedDomainEvent } from "../domain/event/domain-event";
+import { nearestRetryableMarker } from "../errors/retryable-marker";
 import { runBoundedExecution } from "../internal/async/execution";
 import { deepEqual } from "../internal/structural/deep-equal";
 
@@ -242,6 +242,37 @@ export async function awaitOverlappingCall<T>(
 	await settledWithin([parked.call, call], boundMs);
 	assert(outcome !== undefined, overlappingCallsViolation(boundMs));
 	throw outcome.reason;
+}
+
+/**
+ * Starts a `run` call through `startCall` while `parked` stays open, and
+ * resolves to how the call ends. Unlike {@link awaitOverlappingCall}, the
+ * call may wait for the parked call, for example on a lock that the parked
+ * call holds. So this waits up to `boundMs`, releases the parked call, and
+ * gives the call `boundMs` more. A call that is still open after that fails
+ * with the requirement. Every path releases the parked call.
+ */
+export async function settleOverlappingCall<T>(
+	startCall: () => Promise<T>,
+	parked: ParkedRunCall<unknown>,
+	boundMs: number,
+): Promise<PromiseSettledResult<T>> {
+	const call = settle(new Promise<T>((resolve) => resolve(startCall())));
+	const endedWithinBound = (): Promise<PromiseSettledResult<T> | undefined> =>
+		runBoundedExecution(
+			"overlapping run call",
+			{ timeoutMs: boundMs },
+			() => call,
+		).catch(() => undefined);
+
+	const whileParked = await endedWithinBound();
+	parked.release();
+	const outcome = whileParked ?? (await endedWithinBound());
+	assert(
+		outcome !== undefined,
+		`a run call that overlaps an open call did not end within ${boundMs} ms after the proof released the open call`,
+	);
+	return outcome;
 }
 
 /**
@@ -496,15 +527,15 @@ export function assertChainConflictNamesIntent(
 }
 
 /**
- * Whether the rejection or its `cause` chain is retryable, by the
- * classifier the kit's retry loop uses (`someChainRetryable`). Suites
+ * Whether the rejection is retryable, by the rule the kit's retry loop
+ * uses: the nearest `retryable` marker in the cause chain decides. Suites
  * assert retryability with this instead of reading the top-level
  * rejection, so an adapter that wraps a kit error in its own error chain,
  * which {@link assertChainContainsKitError} deliberately tolerates, is
  * judged exactly the way a consumer's retry loop will judge it.
  */
 export function chainContainsRetryable(error: unknown): boolean {
-	return someChainRetryable(error);
+	return nearestRetryableMarker(error) === true;
 }
 
 function nameOf(node: unknown): unknown {

@@ -95,6 +95,19 @@ immutable. Run one kit version per process during a cutover.
   `update` or `remove` without the `WriteExpectation` parameter does not
   compile against `defineRepository`. See
   [The version that the caller saw](docs/guide/concurrency.md#the-version-that-the-caller-saw).
+- The `CommitError` constructor takes the commit outcome as a required
+  second argument. Only code that constructs the error itself, for example a
+  test double, changes.
+- The default classifier of `RetryingTransactionScope` lets the nearest
+  `retryable` marker in the cause chain decide. Before, one retryable error
+  anywhere in the chain started a new attempt. So the scope ran the work
+  again for a wiring error with a retryable cause, for example
+  `REPOSITORY_ERROR_MAPPING_FAILED` around a `ConcurrencyConflictError`, and
+  the defect reached nobody when the second attempt had no conflict. An
+  error that states `retryable: false` is no longer retried, whatever its
+  cause states. An error without a marker that wraps a retryable cause is
+  retried as before. See
+  [Retry classification](docs/guide/result-vs-throw.md#retry-classification).
 
 #### Aggregates, entities, and events
 
@@ -111,8 +124,10 @@ immutable. Run one kit version per process during a cutover.
   `setStateWithoutVersionBump(state)` is the named exception, and the
   `autoVersionBump` option is gone. `apply(event)` loses its `isNew` flag. An
   event-sourced aggregate that calls `setState` throws
-  `DIRECT_STATE_MUTATION`. The compiler does not flag a one-argument
-  `setState` that now bumps; the guide says how to audit the call sites.
+  `DIRECT_STATE_MUTATION`, and one that calls `addDomainEvent` throws
+  `DIRECT_EVENT_RECORDING`: it records an event only through `apply()`. The
+  compiler does not flag a one-argument `setState` that now bumps; the guide
+  says how to audit the call sites.
 - The aggregate decides, and the commit stamps. A domain method creates an
   unstamped event with `createEvent`. When a repository write registers the
   aggregate, the commit stamps the event id, the time, and the metadata.
@@ -424,6 +439,10 @@ immutable. Run one kit version per process during a cutover.
   `RollbackError` keeps its error when the rollback fails too. A custom
   retrying scope passes the options on unchanged, or `run()` cannot see its
   attempts.
+- `nearestRetryableMarker(error)` returns the `retryable` marker of the
+  nearest error in the cause chain that states one, or `undefined`. It is
+  the rule of `RetryingTransactionScope`. A custom `isRetryable` calls it to
+  keep the default and add driver codes.
 - A violated port constraint or wiring constraint is one compiler error that
   names it. A port whose `add`, `update`, or `remove` returns a value, for
   example a promise, is such a violation, and so is an adapter type that
@@ -481,7 +500,8 @@ immutable. Run one kit version per process during a cutover.
   `DomainEventValidationError` with the code `EVENT_PAYLOAD_INVALID` and the
   issues. Its message names only the paths of the issues, because a validator
   message can embed the rejected value. A schema that returns a Promise
-  throws `EVENT_PAYLOAD_SCHEMA_ASYNC`.
+  throws `EVENT_PAYLOAD_SCHEMA_ASYNC`. If that Promise rejects, the
+  rejection has a handler and does not end the process.
   Use strict object schemas: a plain `z.object` drops unknown keys without an
   error. The kit copies the Standard Schema types and adds no dependency.
 - The root entry exports the types `Fold` and `CreateEventOptions`. A
@@ -517,6 +537,13 @@ immutable. Run one kit version per process during a cutover.
   reliability. `createOutboxContractTests` proves an outbox adapter.
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
+  The events of one commit of a state-stored aggregate share the version of
+  the commit and differ in `commitSequence`. Each event of an event-sourced
+  aggregate carries its stream position, with `commitSequence: 0` and
+  `commitSize: 1`. A replay from the event store composes the same position,
+  so a projection that was rebuilt from the event store skips the outbox
+  records that were pending at the rebuild. The outbox and the
+  event-sourced repository contract suites prove it.
   `withCommit` ends the event source of every removed aggregate through
   `endEventSources`, and the outbox then rejects a new event of that
   source. With an outbox that keeps source heads, an aggregate created
@@ -539,6 +566,9 @@ immutable. Run one kit version per process during a cutover.
   handler receives its chain as `context.publishChain` and passes it on as the
   `publishChain` option of `publish`, `withCommit`, or `UnitOfWork.run`.
   `createEventBusContractTests` proves an implementation of the port.
+- An observer bundle of `OutboxDispatcher`, `DeadlineProcessor`, or
+  `InProcessEventBus` can be a class instance. The kit calls each observer
+  on its bundle, so a method can use `this`.
 - `ExecutionContext` carries a `signal` and a `deadlineAt` to delivery
   handlers, and every delivery has a default bound of 30 seconds.
 
@@ -554,7 +584,12 @@ immutable. Run one kit version per process during a cutover.
   `reconcileIdempotency`. Each port has an in-memory reference
   (`InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`) and a
   contract suite (`createIdempotencyStoreContractTests`,
-  `createLeasedIdempotencyStoreContractTests`).
+  `createLeasedIdempotencyStoreContractTests`). The leased suite calls
+  `abandon`, `confirm`, `renew`, and `reconcile` with a stale receipt while a
+  successor owns the key, and fails an adapter that finds the record by the
+  key alone. The transactional suite proves that a claim is atomic for
+  concurrent claimers when the harness declares `providesOverlappingRuns`:
+  a claim of a key that an open transaction holds never claims the key again.
 - Projections: the `ProjectionCheckpointStore` port, the `Projector` runner,
   `InMemoryProjectionCheckpointStore`, `projectionFromHandlers`, and
   `createProjectionCheckpointStoreContractTests`. The projector rejects a gap
@@ -562,7 +597,11 @@ immutable. Run one kit version per process during a cutover.
 - Durable deadlines: the `DeadlineStore` port, `DeadlineProcessor`,
   `InMemoryDeadlineStore`, and `createDeadlineStoreContractTests`. A deadline
   has the address `(processName, key)`: the name of the waiting process and
-  the instance.
+  the instance. A deadline whose delivery failed delays only itself. The
+  processor postpones it with `DeadlineStore.postpone` by `redeliveryDelayMs`
+  (default 1 second), delivers the other due deadlines in the same pass, and
+  keeps its poll interval. The failure backoff of the processor reacts to a
+  failure of the store or of the clock, not to a handler failure.
 - `domainErrorToResult` turns the listed `DomainError` classes into `Err` and
   rethrows everything else.
 - `DUPLICATE_HANDLER_REGISTRATION` names a second handler for one message
@@ -700,6 +739,26 @@ immutable. Run one kit version per process during a cutover.
   failure, and the outbox failure was lost. The `RollbackError` keeps the
   failure inside the transaction as its cause and the scope's error as
   `rollbackCause`.
+- A `CommitError` no longer says that the transaction did not commit when
+  the kit cannot know it. The new field `commitOutcome` is `"not-committed"`
+  or `"unknown"`. It is `"unknown"` when the scope rejects after the work
+  completed and does not state how the commit ended, for example when the
+  connection fails after the scope sent the commit. The message then says
+  that the writes can be durable. Before, each `CommitError` said that the
+  transaction did not commit and invited a retry, which can run a command a
+  second time. A `TransactionScope` states the outcome with a
+  `commitOutcome` property on an error in the cause chain of its rejection.
+  Without it, a rejection whose nearest `retryable` marker is `true` counts
+  as `"not-committed"`. The new type `CommitOutcome` names the two values.
+  See [The commit outcome](docs/guide/unit-of-work.md#the-commit-outcome).
+- `CommitError` and `RollbackError` take `retryable` from their cause.
+  Before, each stated `retryable: false`. So the `OutboxDispatcher` and the
+  `DeadlineProcessor` counted an attempt when a sink or a handler ran a unit
+  of work that lost a retryable conflict, and such a delivery could reach
+  the dead letter. A `CommitError` is retryable only when its
+  `commitOutcome` is `"not-committed"` and the nearest `retryable` marker
+  of its cause is `true`. A `RollbackError` is retryable when the nearest
+  marker of the failure inside the transaction is `true`.
 - An own `"__proto__"` key in an entity state, or in event metadata passed to
   `mergeMetadata` or `copyMetadata`, throws `PROTOTYPE_POLLUTION`. Before,
   the state copy replaced its prototype, and the key vanished.

@@ -328,6 +328,46 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 			}),
 		},
 		{
+			name: "links the candidates of one add that hold successive versions of one source",
+			run: inEnv(async (env) => {
+				// The commit of an event-sourced aggregate: each event holds its
+				// own stream position.
+				await env.addCommitted([
+					...commit([harness.createEvent(1)], 1),
+					...commit([harness.createEvent(2)], 2),
+					...commit([harness.createEvent(3)], 3),
+				]);
+				const records = await takeAndAck(env, 3);
+
+				assert(
+					deepEqual(
+						records.map(({ position }) => position),
+						[
+							{
+								aggregateVersion: 1,
+								commitSequence: 0,
+								commitSize: 1,
+								previousEventfulAggregateVersion: null,
+							},
+							{
+								aggregateVersion: 2,
+								commitSequence: 0,
+								commitSize: 1,
+								previousEventfulAggregateVersion: 1,
+							},
+							{
+								aggregateVersion: 3,
+								commitSequence: 0,
+								commitSize: 1,
+								previousEventfulAggregateVersion: 2,
+							},
+						],
+					),
+					"each candidate must link to the candidate before it in the same add",
+				);
+			}),
+		},
+		{
 			name: "rejects different event identities at one qualified source position",
 			run: inEnv(async (env) => {
 				const original = commit([harness.createEvent(1)], 1);

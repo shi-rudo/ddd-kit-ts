@@ -32,6 +32,39 @@ class DeadlineStoreLeavingRollbackOpen extends InMemoryDeadlineStore<DeadlineSto
 	}
 }
 
+/** A store that drops each postponement: the postponement tests must reject it. */
+class DeadlineStoreIgnoringPostponements extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override async postpone(): Promise<void> {}
+}
+
+/** A store that keeps the later of two postponements: the replacement test must reject it. */
+class DeadlineStoreKeepingTheLaterPostponement extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	private readonly postponedUntil = new Map<string, Date>();
+
+	override async postpone(deliveryId: string, until: Date): Promise<void> {
+		const earlier = this.postponedUntil.get(deliveryId);
+		const later =
+			earlier !== undefined && earlier.getTime() > until.getTime()
+				? earlier
+				: until;
+		this.postponedUntil.set(deliveryId, later);
+		await super.postpone(deliveryId, later);
+	}
+}
+
+/** A store whose `due` orders by `dueAt` alone: the rejoin test must reject it. */
+class DeadlineStoreOrderingByDueTime extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override async due(
+		now: Date,
+		limit: number,
+	): Promise<ReadonlyArray<DueDeadline<DeadlineStoreContractPayload>>> {
+		const deliverable = await super.due(now, Number.MAX_SAFE_INTEGER);
+		return [...deliverable]
+			.sort((a, b) => a.dueAt.getTime() - b.dueAt.getTime())
+			.slice(0, limit);
+	}
+}
+
 /**
  * A claiming reference: `due` hides each deadline that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends.
@@ -143,6 +176,7 @@ function onOneConnection(
 					markDelivered: (ids) => exclusive(() => store.markDelivered(ids)),
 					markFailed: (id, error) =>
 						exclusive(() => store.markFailed(id, error)),
+					postpone: (id, until) => exclusive(() => store.postpone(id, until)),
 					deadLetters: () => exclusive(() => store.deadLetters()),
 				},
 				run: (work) => exclusive(() => environment.run(work)),
@@ -156,6 +190,28 @@ function onOneConnection(
 			};
 		},
 	};
+}
+
+/** Runs the postponement tests against the store and names those that reject it. */
+async function runPostponementTests(
+	createStore: () => InMemoryDeadlineStore<DeadlineStoreContractPayload>,
+): Promise<{ rejected: string[] }> {
+	const postponementTests = createDeadlineStoreContractTests(
+		createInMemoryHarness(createStore),
+	).filter((test) => test.name.includes("postpone"));
+	const rejected: string[] = [];
+	for (const test of postponementTests) {
+		const violation = await test.run().then(
+			() => undefined,
+			(error: unknown) => error,
+		);
+		if (violation === undefined) continue;
+		expect(violation).toMatchObject({
+			message: expect.stringMatching(/Contract violated/),
+		});
+		rejected.push(test.name);
+	}
+	return { rejected };
 }
 
 describe("deadline-store contract suite against the in-memory reference", () => {
@@ -218,16 +274,67 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 		}
 	});
 
+	it("the postponement tests reject a store that drops each postponement", async () => {
+		const results = await runPostponementTests(
+			() =>
+				new DeadlineStoreIgnoringPostponements({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
+			"a postponed deadline rejoins behind a deadline that became due during the postponement",
+			"a failure report keeps the postponement",
+		]);
+	});
+
+	it("the postponement tests reject a store that keeps the later of two postponements", async () => {
+		const results = await runPostponementTests(
+			() =>
+				new DeadlineStoreKeepingTheLaterPostponement({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"a later postponement replaces the earlier one",
+		]);
+	});
+
+	it("the postponement tests reject a store whose due orders by the due time alone", async () => {
+		const results = await runPostponementTests(
+			() =>
+				new DeadlineStoreOrderingByDueTime({ maxDeliveryAttempts: CEILING }),
+		);
+
+		expect(results.rejected).toEqual([
+			"a postponed deadline rejoins behind a deadline that became due during the postponement",
+		]);
+	});
+
 	it("a claiming harness without claim expiry skips every un-acked re-poll test", () => {
 		const claiming = createInMemoryHarness();
 		claiming.claimsOnDue = true;
 		const claimingTests = createDeadlineStoreContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
-		// Reschedule-race successor visibility and attempts/neighbor flow.
-		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
-			"providesClaimExpiry",
-			"providesClaimExpiry",
+
+		expect(skipped.map((test) => test.name)).toEqual([
+			"schedule on an occupied address replaces it, and a stale ack cannot consume the successor",
+			"attempts surface on redelivery, and a poison deadline does not block its neighbors",
+			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
+			"a postponed deadline rejoins behind a deadline that became due during the postponement",
+			"a later postponement replaces the earlier one",
+			"a postponement cannot make a deadline due before its due time",
+			"a postponement of a replaced incarnation does not hide its successor",
+			"a reschedule ends the postponement",
+			"a failure report keeps the postponement",
 		]);
+		expect(
+			skipped.every(
+				(test) => test.skipped?.capability === "providesClaimExpiry",
+			),
+		).toBe(true);
 	});
 
 	it("a claiming harness with claim expiry runs every un-acked re-poll test", () => {

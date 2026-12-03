@@ -8,6 +8,8 @@ import {
 	KitWiringError,
 	rewriteErrorMessage,
 } from "../../errors/kit-errors";
+import { nearestRetryableMarker } from "../../errors/retryable-marker";
+import type { CommitOutcome } from "../../persistence/repository/scope";
 import type { AggregateWriteIntent } from "./persistence-contract";
 
 /**
@@ -405,29 +407,66 @@ function trackingReasonMessage(options: AggregateTrackingErrorOptions): string {
  * class; the underlying failure is attached as `cause`.
  *
  * `InfrastructureError`: the business logic ran to completion; the
- * persistence boundary failed. The transaction rolled back (or never
- * committed), no aggregate was marked persisted, and pending events
- * survive on the aggregates; the operation left no partial state behind.
- * A `CommitError` is the **potentially transient** post-completion
- * failure (a commit-time serialization failure is the classic case), so
- * it is the one a retrying caller should consider re-running. The
- * deterministic post-completion failure, a collection-guard violation (an
+ * persistence boundary failed. No aggregate was marked persisted, and
+ * pending events survive on the aggregates. {@link commitOutcome} tells
+ * whether the writes can be durable all the same:
+ *
+ * - `"not-committed"`: the transaction rolled back, and the operation left
+ *   no partial state behind. This is the **potentially transient**
+ *   post-completion failure (a commit-time serialization failure is the
+ *   classic case), so it is the one a retrying caller should consider
+ *   re-running. Read `retryable` to decide.
+ * - `"unknown"`: the scope rejected after its callback resolved and did not
+ *   state how the commit ended. The writes and the outbox records can be
+ *   durable, for example when the connection failed after the scope sent
+ *   the commit. Run the command again only if it is idempotent, or read
+ *   the state first.
+ *
+ * Discard the aggregate instances in both cases.
+ *
+ * `retryable` is `true` only when the commit outcome is `"not-committed"`
+ * and the nearest `retryable` marker in the cause chain is `true`. An
+ * unknown commit outcome is never retryable, whatever the cause states.
+ *
+ * The deterministic post-completion failure, a collection-guard violation (an
  * event missing `aggregateId` / `aggregateType`, or an eventful persisted
  * aggregate that did not advance its version), is a programming bug and surfaces as
  * a `KitWiringError` with the code `EVENT_COLLECTION_FAILED` instead. That
  * class does NOT extend `InfrastructureError`, so it stays out of retry paths by construction.
  */
 export class CommitError extends InfrastructureError<"COMMIT_FAILED"> {
-	constructor(cause: unknown) {
+	readonly commitOutcome: CommitOutcome;
+
+	constructor(cause: unknown, commitOutcome: CommitOutcome) {
 		super({
 			code: "COMMIT_FAILED",
-			message:
+			message: commitErrorMessage(commitOutcome),
+			cause,
+			retryable:
+				commitOutcome === "not-committed" &&
+				nearestRetryableMarker(cause) === true,
+		});
+		this.commitOutcome = commitOutcome;
+	}
+}
+
+function commitErrorMessage(commitOutcome: CommitOutcome): string {
+	switch (commitOutcome) {
+		case "not-committed":
+			return (
 				"Unit of work failed after the work callback completed: the outbox " +
 				"write or the transaction commit rejected. The transaction did " +
-				"not commit; this failure may be transient, inspect the cause " +
-				"(e.g. someChainRetryable) before retrying.",
-			cause,
-		});
+				"not commit. This failure can be transient: read retryable " +
+				"before a retry."
+			);
+		case "unknown":
+			return (
+				"Unit of work failed after the work callback completed: the " +
+				"transaction scope rejected and did not state how the commit " +
+				"ended. The writes of this unit of work can be durable. Run the " +
+				"command again only if it is idempotent, or read the state " +
+				"first. The cause is the rejection of the scope."
+			);
 	}
 }
 
@@ -437,10 +476,15 @@ export class CommitError extends InfrastructureError<"COMMIT_FAILED"> {
  * This is the strongest available signal that the rollback itself failed.
  * The step is the work callback, or a step after it and before the commit,
  * for example the outbox write. The failure inside the transaction is the
- * `cause`, so cause-chain helpers (`someChainRetryable`, `findInCauseChain`)
- * still see a wrapped `ConcurrencyConflictError` & co. The scope's error is
- * in {@link rollbackCause}. A wiring error as that failure is the cause too,
+ * `cause`, so cause-chain helpers (`findInCauseChain`) still see a wrapped
+ * `ConcurrencyConflictError` & co. The scope's error is in
+ * {@link rollbackCause}. A wiring error as that failure is the cause too,
  * so both facts stay visible.
+ *
+ * `retryable` follows the failure inside the transaction: it is `true` only
+ * when the nearest `retryable` marker in the cause chain is `true`. The
+ * transaction did not reach its commit, so a retry in a fresh transaction
+ * cannot apply the writes twice.
  *
  * A scope that rethrows the failure (Drizzle and Prisma do) never produces
  * this. A scope that wraps the failure is detected through the cause chain.
@@ -461,6 +505,7 @@ export class RollbackError extends InfrastructureError<"ROLLBACK_FAILED"> {
 				"failure inside the transaction is the cause; the scope's error is " +
 				"in rollbackCause.",
 			cause,
+			retryable: nearestRetryableMarker(cause) === true,
 		});
 	}
 }

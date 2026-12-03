@@ -1606,6 +1606,49 @@ describe("state changes only through events", () => {
 		expect(agg.pendingEvents).toHaveLength(0);
 	});
 
+	it("rejects addDomainEvent on an event-sourced aggregate before it records the event", () => {
+		class RecordingWithoutFoldAggregate extends TestEventSourcedAggregate {
+			recordWithoutFold(newValue: number): void {
+				this.addDomainEvent(
+					createDomainEvent("TestEventUpdated", {
+						newValue,
+					}) as TestEventUpdated,
+				);
+			}
+		}
+		const agg = new RecordingWithoutFoldAggregate("test-1" as TestId, {
+			value: 1,
+			status: "inactive",
+		});
+
+		expect(() => agg.recordWithoutFold(2)).toThrow(
+			expect.objectContaining({
+				code: "DIRECT_EVENT_RECORDING",
+				details: { identity: agg.aggregateIdentity },
+			}),
+		);
+
+		expect(agg.state).toEqual({ value: 1, status: "inactive" });
+		expect(agg.version).toBe(0);
+		expect(agg.pendingEvents).toHaveLength(0);
+	});
+
+	it("builds the same state and version in a factory with apply as a replay of its events", () => {
+		const created = TestEventSourcedAggregate.create("test-1" as TestId, 7);
+		const replayed = new TestEventSourcedAggregate("test-1" as TestId, {
+			value: 0,
+			status: "inactive",
+		});
+		// The factory of the fixture applies a stamped event.
+		const history = created.pendingEvents as readonly TestEvent[];
+
+		replayed.replayHistory(history);
+
+		expect(created.state).toEqual(replayed.state);
+		expect(created.version).toBe(replayed.version);
+		expect(created.version).toBe(created.pendingEvents.length);
+	});
+
 	it("names the aggregate and carries the wiring code", () => {
 		const agg = new BypassingAggregate("test-1" as TestId, {
 			value: 1,

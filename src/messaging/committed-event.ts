@@ -7,11 +7,20 @@ import type { AnyDomainEvent } from "../domain/event/domain-event";
  * describe a stored commit, not the business fact itself.
  */
 export interface CommitPosition {
-	/** Aggregate OCC version reached by this eventful commit. */
+	/**
+	 * Aggregate OCC version reached by this eventful commit. For an
+	 * event-sourced aggregate, this is the stream position of the event.
+	 */
 	readonly aggregateVersion: number;
-	/** Zero-based event index inside this aggregate commit. */
+	/**
+	 * Zero-based event index inside this aggregate commit. Always 0 for an
+	 * event-sourced aggregate, because each event holds its own version.
+	 */
 	readonly commitSequence: number;
-	/** Total number of events emitted by this aggregate commit. */
+	/**
+	 * Total number of events emitted by this aggregate commit. Always 1 for an
+	 * event-sourced aggregate.
+	 */
 	readonly commitSize: number;
 	/**
 	 * Aggregate version of the immediately preceding EVENTFUL commit for this

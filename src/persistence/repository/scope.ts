@@ -1,3 +1,6 @@
+import { findInCauseChain } from "@shirudo/base-error";
+import { nearestRetryableMarker } from "../../errors/retryable-marker";
+
 /** Options passed to {@link TransactionScope.transactional}. */
 export interface TransactionalOptions {
 	/**
@@ -75,10 +78,47 @@ export interface TransactionalOptions {
  * through every call. Different ORMs have different idioms for that
  * (constructor injection, factory functions, `withTx` chains); pick one
  * and keep it consistent.
+ *
+ * **A rejection after `fn` resolved.** The commit can be durable although
+ * the scope rejects, for example when the connection fails after the scope
+ * sent the commit. A scope that knows how its commit ended states it: an
+ * error in the cause chain of the rejection carries a `commitOutcome`
+ * property with a {@link CommitOutcome}. Without that property, the nearest
+ * `retryable` marker in the cause chain decides: `retryable: true` states
+ * that nothing committed, and every other rejection leaves the outcome
+ * unknown. So mark a rejection as retryable only when the transaction did
+ * not commit.
  */
 export interface TransactionScope<TCtx> {
 	transactional<T>(
 		fn: (ctx: TCtx) => Promise<T>,
 		options?: TransactionalOptions,
 	): Promise<T>;
+}
+
+/**
+ * How the commit of a transaction ended when its scope rejects after the
+ * callback resolved. `"not-committed"`: no write of the transaction is
+ * durable. `"unknown"`: the writes can be durable.
+ */
+export type CommitOutcome = "not-committed" | "unknown";
+
+/**
+ * The commit outcome that a rejection of a {@link TransactionScope} states.
+ * Only a rejection after the callback resolved has a commit outcome.
+ */
+export function commitOutcomeOf(rejection: unknown): CommitOutcome {
+	const report = findInCauseChain(rejection, statesCommitOutcome);
+	if (report !== undefined) return report.commitOutcome;
+	return nearestRetryableMarker(rejection) === true
+		? "not-committed"
+		: "unknown";
+}
+
+function statesCommitOutcome(
+	error: unknown,
+): error is { readonly commitOutcome: CommitOutcome } {
+	const stated = (error as { commitOutcome?: unknown } | null | undefined)
+		?.commitOutcome;
+	return stated === "not-committed" || stated === "unknown";
 }

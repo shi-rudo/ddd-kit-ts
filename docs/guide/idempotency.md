@@ -100,7 +100,7 @@ may not exist.
 A failure at commit time leaves the same state. If the scope rejects after the
 callback resolved, for example because the connection dropped after `COMMIT`
 was sent, the effect can exist. The wrapper does not release the staged
-result, so a retry cannot run the command a second time. The wrapper cannot
+result, so a retry cannot run the command a second time. The wrapper does not
 tell this case from a commit that surely failed, such as a serialization
 failure. Both leave the staged result.
 
@@ -189,11 +189,20 @@ adapter:
   environment supplies `run` and `runRolledBack`. The suite proves replay of a
   committed outcome, the fingerprint check, and the release of a rolled-back
   claim. Run it against a real database: the rollback test is the core proof.
+  Declare `providesOverlappingRuns` on the harness when two `run` calls can
+  stay open at once, each in its own transaction. The suite then holds one
+  transaction open on a claimed key and claims the key from a second
+  transaction. The second claim must throw `IdempotencyInFlightError`, or
+  wait and replay the committed outcome. It must never claim the key.
+  Without the declaration, the suite marks that test skipped.
 - `createLeasedIdempotencyStoreContractTests` for a leased adapter. Its
   environment supplies deterministic `expireLease` and `advanceTimeTo`
   controls. The suite proves lease takeover, renewal past the old expiry,
   stale-owner fencing, staged reconciliation, and the replay and fingerprint
-  laws without wall-clock sleeps.
+  laws without wall-clock sleeps. The fencing proofs use a stale receipt
+  against a successor that owns the key: `complete` and `renew` reject it,
+  `confirm` and `abandon` ignore it, and `reconcile` leaves the staged
+  outcome of the successor unchanged.
 
 ## In-memory references
 

@@ -486,12 +486,17 @@ interface CommittedDomainEvent<Evt extends AnyDomainEvent> {
 }
 ```
 
-All finalized envelopes produced by one aggregate in one commit share
-`position.aggregateVersion`, `position.commitSize`, and
+All finalized envelopes that a state-stored aggregate produces in one commit
+share `position.aggregateVersion`, `position.commitSize`, and
 `position.previousEventfulAggregateVersion`. `position.commitSequence` is the
 zero-based position inside that collection batch. The predecessor is the aggregate
 version of the immediately preceding EVENTFUL commit. State-only saves do not
-advance it. Only the event source at the persistence boundary can construct the
+advance it.
+
+Each event of an event-sourced aggregate holds its own stream position:
+`aggregateVersion` is the position of the event in the stream,
+`commitSequence` is 0, and `commitSize` is 1. See
+[The cursor of an event-sourced aggregate](./projections.md#the-cursor-of-an-event-sourced-aggregate). Only the event source at the persistence boundary can construct the
 complete cursor. Neither `createDomainEvent` nor `withCommit` can infer it from
 the aggregate's OCC baseline.
 
@@ -570,7 +575,8 @@ this.addDomainEvent(
 ```
 
 On an `EventSourcedAggregate` there is no such path: `setState` throws
-`DIRECT_STATE_MUTATION`, and `apply(...)` is the only way to change state.
+`DIRECT_STATE_MUTATION`, `addDomainEvent` throws `DIRECT_EVENT_RECORDING`,
+and `apply(...)` is the only way to change state or to record an event.
 
 Do not record first and mutate second. If the mutation throws, the aggregate would carry an event for a fact that never happened.
 The mutation must also advance the version before an already-persisted

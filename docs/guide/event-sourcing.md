@@ -173,8 +173,10 @@ If validation, fold lookup, state computation, or the state check throws,
 the aggregate does not record the event. This behavior is the event-sourcing safety rule. The
 aggregate must not publish a fact that did not change state.
 
-There is no `setState(...)` helper on `EventSourcedAggregate`. `apply(...)`
-already ties the event and the state transition together.
+There is no `setState(...)` helper and no `addDomainEvent(...)` helper on
+`EventSourcedAggregate`. `apply(...)` already ties the event and the state
+transition together. `setState` throws `DIRECT_STATE_MUTATION`, and
+`addDomainEvent` throws `DIRECT_EVENT_RECORDING`.
 
 A fold must derive state from `type` and `payload` only. A live `apply(...)`
 folds the event before the commit stamps it, so `eventId` and
@@ -241,11 +243,17 @@ retried attempt registers again keeps its stamps.
 
 The outbox source finalizes those envelopes with the full cursor under `position`:
 `aggregateVersion`, `commitSequence`, `commitSize`, and
-`previousEventfulAggregateVersion`. The stream originals do not. State-only
-saves (where applicable outside the event stream) do not advance that eventful
-predecessor. A projection rebuilt from the event stream therefore composes each
-event with the store's own gap-proof stream source and position before calling
-`projector.project(...)`.
+`previousEventfulAggregateVersion`. The stream originals do not. The cursor of
+an event is its stream position: `aggregateVersion` is the position of the
+event in the stream, `commitSequence` is 0, and `commitSize` is 1. A commit
+of three events on a new aggregate writes the versions 1, 2, and 3 to the
+outbox.
+
+A projection rebuilt from the event stream composes each event with the same
+cursor before it calls `projector.project(...)`. The outbox records of those
+events can still be pending at that time. The projector skips them as
+duplicates. See
+[The cursor of an event-sourced aggregate](./projections.md#the-cursor-of-an-event-sourced-aggregate).
 
 Projection handlers remain independent of cursor provenance. In event-sourced
 systems, the event store's own stream position is the replay ordering authority.

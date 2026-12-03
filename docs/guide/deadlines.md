@@ -13,8 +13,8 @@ input. The store never runs your code. Firing a deadline means handing you a
 record, nothing more.
 
 This page shows the wiring. The port itself is small: `schedule` and `cancel`
-on the write side, `due`, `markDelivered`, `markFailed`, and `deadLetters`
-on the poll side.
+on the write side, `due`, `markDelivered`, `markFailed`, `postpone`, and
+`deadLetters` on the poll side.
 
 ## Scheduling belongs in the write transaction
 
@@ -141,12 +141,18 @@ classifier cannot break the worker: the original handler error is preserved,
 the assessment falls back to unknown, and `onDeliveryError` receives the
 classifier failure in its optional third argument.
 
-The default `storageTimeoutMs` is also 30 seconds. `due`, `markDelivered`, and
-`markFailed` receive an `ExecutionContext`; adapters must honor its signal or a
-native deadline. A timeout only bounds the processor's wait, so the outcome of
-a store write is unknown. `markDelivered` must remain idempotent when a late
-completion arrives. A late `markFailed` may count its original handler attempt;
-it must no-op if the incarnation was delivered or replaced in the meantime.
+A transient failure consumes no attempt. So a deadline that fails as transient
+each time stays pending and never reaches the dead letters. If a failure can
+stay with one deadline for good, let `classifyFailure` report it as
+`"permanent"` or `"unknown"`.
+
+The default `storageTimeoutMs` is also 30 seconds. `due`, `markDelivered`,
+`markFailed`, and `postpone` receive an `ExecutionContext`; adapters must honor
+its signal or a native deadline. A timeout only bounds the processor's wait, so
+the outcome of a store write is unknown. `markDelivered` must remain idempotent
+when a late completion arrives. A late `markFailed` may count its original
+handler attempt; it must no-op if the incarnation was delivered or replaced in
+the meantime. The same holds for a late `postpone`.
 The processor never resubmits the same timed-out store call.
 
 For cron triggers and serverless runtimes, call `processor.drainOnce()` per
@@ -160,20 +166,35 @@ acknowledged work stays done, the rest waits for the next tick.
 
 The delivery semantics are simpler than the outbox dispatcher's, on purpose.
 Deadlines carry no ordering obligation between addresses, so a handler that
-throws does not stop the batch: the failing deadline is reported via
-`markFailed` (bounded retries, then the dead-letter set) and its neighbors
-keep flowing in the same pass, acknowledged together in one `markDelivered`
-call. An acknowledgement failure is different: it signals the store's write
-path, not a poison record, so it ends the cycle instead of re-running every
-remaining handler against a dead write path, and the handled-but-unacked
-deadlines redeliver later as the documented duplicates.
+throws does not stop the pass. The processor reports a failure that counts via
+`markFailed` (bounded retries, then the dead-letter set). If the deadline
+stays pending, the processor then calls `postpone`: `due` does not return the
+deadline again before `redeliveryDelayMs` passes. The default is 1 second, and
+the delay does not grow. The neighbors keep flowing in the same pass,
+acknowledged together in one `markDelivered` call. So a deadline that keeps
+failing delays only itself, also when a full batch of such deadlines is due.
+A pass delivers each deadline at most one time.
 
-Under `run(signal)`, a cycle that contained any failure sleeps a jittered,
-growing backoff before the next poll, so a persistent fault degrades to a
-slow, observable retry cadence rather than a hot loop. A bare `drainOnce`
+A failure that counts needs two store writes. If the process stops between
+them, the attempt is counted and the deadline is due again at once.
+
+A store write failure is different. A failed `markDelivered`, `markFailed`, or
+`postpone` signals the store's write path, not a poison record. It ends the
+pass instead of re-running every remaining handler against a dead write path,
+and the handled-but-unacked deadlines redeliver later as the documented
+duplicates.
+
+Under `run(signal)`, a cycle in which the store or the clock failed sleeps a
+jittered, growing backoff before the next poll, so a persistent fault degrades
+to a slow, observable retry cadence rather than a hot loop. A handler failure
+does not start that backoff: the postponement paces the failed deadline, and
+the loop keeps its poll interval for the others. A bare `drainOnce`
 returns immediately by design; there the tick cadence is the pacing, so do
-not wrap it in a tight `while` loop without your own delay, and let the
-`"stopped"` return value tell you the cycle hit a failure.
+not wrap it in a tight `while` loop without your own delay. The `"stopped"`
+return value tells you that the pass ended before the backlog was empty: the
+store failed, the signal aborted, or a postponement ended while the pass ran.
+`"drained"` does not tell you that each handler succeeded; `onDeliveryError`
+reports a handler failure.
 
 The clock is injectable (`clock` option, handed to `due` on every poll), which
 keeps adapters deterministic and lets tests fire deadlines without waiting for
@@ -203,7 +224,7 @@ cannot change delivery state.
 Run one logical processor per store unless your adapter's `due` claims
 records for competing pollers; the same rule as the outbox dispatcher. And
 the port stays open: if your runtime already has a delivery loop, poll
-`due`/`markDelivered`/`markFailed` yourself; the processor is convenience,
+`due`/`markDelivered`/`markFailed`/`postpone` yourself; the processor is convenience,
 not a requirement.
 
 ## What this deliberately is not
@@ -221,7 +242,8 @@ see [In-memory transactions](./unit-of-work.md#in-memory-transactions).
 While a transaction is open, `due` returns only committed deadlines. An
 adapter proves itself with `createDeadlineStoreContractTests` from
 `@shirudo/ddd-kit/testing`; a Postgres implementation is a single table with
-an index on `(due_at)` and the usual `ON CONFLICT` upsert for the
+an index on the time at which each deadline becomes deliverable (its due time,
+or the end of its postponement) and the usual `ON CONFLICT` upsert for the
 one-per-address rule.
 
 Without `maxRecords`, pending and dead-letter records are unbounded for the

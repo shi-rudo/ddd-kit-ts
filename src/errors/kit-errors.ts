@@ -151,6 +151,7 @@ export abstract class DomainError<
 export type KitWiringErrorCode =
 	| "AGGREGATE_DELETED"
 	| "AGGREGATE_TRACKING"
+	| "DIRECT_EVENT_RECORDING"
 	| "DIRECT_STATE_MUTATION"
 	| "DUPLICATE_EVENT_ID"
 	| "DUPLICATE_HANDLER_REGISTRATION"
@@ -454,6 +455,34 @@ export function foldReturnedNoStateError(
 			"A fold must return the next state; check for a missing " +
 			"return statement.",
 		details: { eventType },
+	});
+}
+
+/** Options of the `DIRECT_EVENT_RECORDING` error. */
+export interface DirectEventRecordingErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+}
+
+/**
+ * Thrown by `EventSourcedAggregate.addDomainEvent`: on an event-sourced
+ * aggregate a new event is recorded only through `apply()`, where the fold
+ * changes the state and the version advances with the event. A direct
+ * recording would leave the stream ahead of the instance: the next load
+ * replays an event that the instance never folded. A wiring error: a
+ * deterministic bug in the aggregate's own code, the remedy is `apply()`.
+ */
+export function directEventRecordingError(
+	options: DirectEventRecordingErrorOptions,
+): KitWiringError<"DIRECT_EVENT_RECORDING"> {
+	return new KitWiringError({
+		code: "DIRECT_EVENT_RECORDING",
+		message:
+			`Aggregate ${describeAggregateIdentity(options.identity)} is event-sourced: it records an event only ` +
+			"through apply(), which folds the event into the state and " +
+			"advances the version. Call apply(event) instead of " +
+			"addDomainEvent(event).",
+		details: { identity: copyAggregateIdentity(options.identity) },
 	});
 }
 
@@ -1915,9 +1944,9 @@ export class ConcurrencyConflictError extends InfrastructureError<"CONCURRENCY_C
 			cause: options.cause,
 			// The canonical OCC pattern: reload the aggregate, re-apply the
 			// use case, retry in a FRESH unit of work. The structured field
-			// is what the retry classifier (someChainRetryable) reads. A
-			// version_unchanged names a defect of the adapter, and a retry
-			// repeats it, so that one reason is not retryable.
+			// is what the retry classifier reads. A version_unchanged names
+			// a defect of the adapter, and a retry repeats it, so that one
+			// reason is not retryable.
 			retryable: options.reason !== "version_unchanged",
 		});
 		this.identity = copyAggregateIdentity(options.identity);
@@ -2234,6 +2263,7 @@ export type KitErrorCode =
 	| "AGGREGATE_TRACKING"
 	| "COMMIT_FAILED"
 	| "CONCURRENCY_CONFLICT"
+	| "DIRECT_EVENT_RECORDING"
 	| "DIRECT_STATE_MUTATION"
 	| "DOMAIN_TRANSITION_GUARD_REJECTED"
 	| "DUPLICATE_AGGREGATE"
