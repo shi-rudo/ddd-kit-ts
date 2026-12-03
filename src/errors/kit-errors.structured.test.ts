@@ -25,6 +25,7 @@ import {
 	DuplicateAggregateError,
 	type DuplicateAggregateErrorOptions,
 	type DuplicateEventIdErrorOptions,
+	directEventRecordingError,
 	directStateMutationError,
 	duplicateKitCopyError,
 	ExpectedVersionMismatchError,
@@ -186,6 +187,15 @@ const concreteCases: ReadonlyArray<{
 	{
 		error: () => foldReturnedNoStateError("OrderConfirmed"),
 		code: "FOLD_RETURNED_NO_STATE",
+		category: "WIRING",
+		retryable: false,
+	},
+	{
+		error: () =>
+			directEventRecordingError({
+				identity: { aggregateType: "Order", aggregateId: "order-1" },
+			}),
+		code: "DIRECT_EVENT_RECORDING",
 		category: "WIRING",
 		retryable: false,
 	},
@@ -717,6 +727,7 @@ describe("KitErrorCode stays in sync with the classes", () => {
 			AssertKitCode<AggregateNotFoundError["code"]>,
 			AssertKitCode<KitWiringError<"DUPLICATE_KIT_COPY">["code"]>,
 			AssertKitCode<ConcurrencyConflictError["code"]>,
+			AssertKitCode<KitWiringError<"DIRECT_EVENT_RECORDING">["code"]>,
 			AssertKitCode<KitWiringError<"DIRECT_STATE_MUTATION">["code"]>,
 			AssertKitCode<DuplicateAggregateError["code"]>,
 			AssertKitCode<KitWiringError<"ERROR_MAPPER_FAILED">["code"]>,

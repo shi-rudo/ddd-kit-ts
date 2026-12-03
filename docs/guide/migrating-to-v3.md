@@ -659,6 +659,8 @@ only for state that tolerates loss under a concurrent write, for example a
 cosmetic cache. `apply()` records only new facts; replay goes through
 `replayHistory`. An event-sourced aggregate that calls `setState` throws
 `DIRECT_STATE_MUTATION`, because its state changes only through `apply()`.
+One that calls `addDomainEvent` throws `DIRECT_EVENT_RECORDING`, because it
+records an event only through `apply()`.
 
 #### The aggregate decides; the commit stamps
 
@@ -1872,3 +1874,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
   that needs them. To see the field names, print `Object.keys(repository)`.
   A read, an `in` probe, a change of a property, and a list of the own keys
   through the facade give the same results as in rc.16.
+
+**After rc.17.**
+
+- An `EventSourcedAggregate` that calls `addDomainEvent` throws
+  `DIRECT_EVENT_RECORDING`. Search the event-sourced aggregates for
+  `addDomainEvent`, most likely in a factory. Replace each call with
+  `apply(event)`, and add a fold for the event if the aggregate has none.
+  The fold of a creation event builds the first state, so start the factory
+  from the blank state of the replay target. A `StateStoredAggregate` needs
+  no change.

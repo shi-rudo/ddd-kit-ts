@@ -570,7 +570,8 @@ this.addDomainEvent(
 ```
 
 On an `EventSourcedAggregate` there is no such path: `setState` throws
-`DIRECT_STATE_MUTATION`, and `apply(...)` is the only way to change state.
+`DIRECT_STATE_MUTATION`, `addDomainEvent` throws `DIRECT_EVENT_RECORDING`,
+and `apply(...)` is the only way to change state or to record an event.
 
 Do not record first and mutate second. If the mutation throws, the aggregate would carry an event for a fact that never happened.
 The mutation must also advance the version before an already-persisted

@@ -111,8 +111,10 @@ immutable. Run one kit version per process during a cutover.
   `setStateWithoutVersionBump(state)` is the named exception, and the
   `autoVersionBump` option is gone. `apply(event)` loses its `isNew` flag. An
   event-sourced aggregate that calls `setState` throws
-  `DIRECT_STATE_MUTATION`. The compiler does not flag a one-argument
-  `setState` that now bumps; the guide says how to audit the call sites.
+  `DIRECT_STATE_MUTATION`, and one that calls `addDomainEvent` throws
+  `DIRECT_EVENT_RECORDING`: it records an event only through `apply()`. The
+  compiler does not flag a one-argument `setState` that now bumps; the guide
+  says how to audit the call sites.
 - The aggregate decides, and the commit stamps. A domain method creates an
   unstamped event with `createEvent`. When a repository write registers the
   aggregate, the commit stamps the event id, the time, and the metadata.

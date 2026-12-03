@@ -173,8 +173,10 @@ If validation, fold lookup, state computation, or the state check throws,
 the aggregate does not record the event. This behavior is the event-sourcing safety rule. The
 aggregate must not publish a fact that did not change state.
 
-There is no `setState(...)` helper on `EventSourcedAggregate`. `apply(...)`
-already ties the event and the state transition together.
+There is no `setState(...)` helper and no `addDomainEvent(...)` helper on
+`EventSourcedAggregate`. `apply(...)` already ties the event and the state
+transition together. `setState` throws `DIRECT_STATE_MUTATION`, and
+`addDomainEvent` throws `DIRECT_EVENT_RECORDING`.
 
 A fold must derive state from `type` and `payload` only. A live `apply(...)`
 folds the event before the commit stamps it, so `eventId` and
