@@ -1877,6 +1877,22 @@ The root entry no longer exports `capturePersistenceBaseline`,
 
 **After rc.17.**
 
+- The outbox envelope of an event-sourced aggregate carries the stream
+  position of its event: `aggregateVersion` is the position in the stream,
+  `commitSequence` is 0, and `commitSize` is 1. Before, the events of one
+  commit shared the version that the commit reached, with a `commitSequence`
+  from 0. A projection that replays the event store by stream position now
+  accepts the outbox records of the same events as duplicates. Search for
+  code that reads `position` of an event-sourced aggregate: a consumer key
+  on `(aggregateVersion, commitSequence)`, a `hasProcessed` call, a replay
+  that composes envelopes. Pass the stream position there. A record that an
+  older release candidate wrote keeps the old cursor. The live dispatch
+  continues across the upgrade, because the two cursors link by the same
+  version. But a projection that you rebuild from the event store rejects
+  such a record, so drain the outbox before the first rebuild. A custom
+  outbox adapter must link the candidates of one `add` that hold successive
+  versions of one source; the outbox contract suite has a test for it. The
+  cursor of a `StateStoredAggregate` does not change.
 - An `EventSourcedAggregate` that calls `addDomainEvent` throws
   `DIRECT_EVENT_RECORDING`. Search the event-sourced aggregates for
   `addDomainEvent`, most likely in a factory. Replace each call with

@@ -537,6 +537,13 @@ immutable. Run one kit version per process during a cutover.
   reliability. `createOutboxContractTests` proves an outbox adapter.
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
+  The events of one commit of a state-stored aggregate share the version of
+  the commit and differ in `commitSequence`. Each event of an event-sourced
+  aggregate carries its stream position, with `commitSequence: 0` and
+  `commitSize: 1`. A replay from the event store composes the same position,
+  so a projection that was rebuilt from the event store skips the outbox
+  records that were pending at the rebuild. The outbox and the
+  event-sourced repository contract suites prove it.
   `withCommit` ends the event source of every removed aggregate through
   `endEventSources`, and the outbox then rejects a new event of that
   source. With an outbox that keeps source heads, an aggregate created

@@ -334,10 +334,13 @@ The envelope fields have a specific meaning:
 
 - `envelope.event.schemaVersion` is the event payload schema version used for upcasting.
 - `envelope.position.aggregateVersion` is the producing aggregate's state version at
-  commit time.
+  commit time. For an event-sourced aggregate, it is the stream position of
+  the event.
 - `envelope.position.commitSequence` is the zero-based order of that event within the
-  aggregate's commit batch.
+  aggregate's commit batch. It is always 0 for an event-sourced aggregate.
 - `envelope.position.commitSize` is the total number of events in that commit.
+  It is always 1 for an event-sourced aggregate: each event holds its own
+  version, so one `add` can carry successive versions of one source.
 - `envelope.position.previousEventfulAggregateVersion` links to the aggregate
   version of the immediately preceding eventful commit (`null` for the
   source's first eventful commit). State-only saves do not appear in this
