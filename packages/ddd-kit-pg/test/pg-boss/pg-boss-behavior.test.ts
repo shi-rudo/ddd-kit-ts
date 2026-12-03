@@ -1,0 +1,124 @@
+import { randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
+import { type RunningPgBoss, startPgBoss } from "./running-pg-boss";
+
+describe("the behavior of pg-boss that the wirings rely on", () => {
+	let running: RunningPgBoss;
+
+	beforeEach(async () => {
+		running = await startPgBoss();
+		await running.boss.createQueue("events", { retryLimit: 0 });
+	});
+
+	afterEach(async () => {
+		await running.teardown();
+	});
+
+	describe("a job id that the sender supplies", () => {
+		it("send with the id of a queued job creates no second job and resolves with null", async () => {
+			const id = randomUUID();
+			await running.boss.send("events", { attempt: 1 }, { id });
+
+			const second = await running.boss.send("events", { attempt: 2 }, { id });
+
+			expect(second).toBeNull();
+			const jobs = await running.boss.findJobs<{ attempt: number }>("events");
+			expect(jobs.map((job) => job.data)).toEqual([{ attempt: 1 }]);
+		});
+
+		it("send with the id of a completed job creates no second job", async () => {
+			const id = randomUUID();
+			await running.boss.send("events", { attempt: 1 }, { id });
+			const [job] = await running.boss.fetch("events");
+			await running.boss.complete("events", job?.id ?? "");
+
+			const second = await running.boss.send("events", { attempt: 2 }, { id });
+
+			expect(second).toBeNull();
+			const jobs = await running.boss.findJobs("events");
+			expect(jobs.map((job) => job.state)).toEqual(["completed"]);
+		});
+
+		it("send rejects a job id that is not a UUID", async () => {
+			const send = running.boss.send("events", {}, { id: "order-1:3" });
+
+			await expect(send).rejects.toMatchObject({ code: "22P02" });
+		});
+	});
+
+	describe("a worker with the option transactional", () => {
+		let isolated: IsolatedSchema;
+		let writes: string;
+
+		beforeEach(async () => {
+			isolated = await openIsolatedSchema();
+			writes = `${isolated.name}.handler_write`;
+			await isolated.pool.query(`CREATE TABLE ${writes} (job_id uuid)`);
+		});
+
+		afterEach(async () => {
+			await isolated.teardown();
+		});
+
+		const writeCount = async () =>
+			(
+				await isolated.pool.query(
+					`SELECT count(*)::int AS count FROM ${writes}`,
+				)
+			).rows[0].count;
+
+		const stateOfTheJob = async () =>
+			(await running.boss.findJobs("events")).map((job) => job.state);
+
+		it("gives its handler an executor and no control of the transaction", async () => {
+			await running.boss.send("events", {});
+			const members: string[][] = [];
+
+			await running.boss.work(
+				"events",
+				{ transactional: true, pollingIntervalSeconds: 0.5 },
+				async (_jobs, tx) => {
+					members.push(Object.keys(tx));
+				},
+			);
+
+			await expect.poll(stateOfTheJob).toEqual(["completed"]);
+			expect(members).toEqual([["executeSql"]]);
+		});
+
+		it("commits a write of its handler when the handler resolves, and not before", async () => {
+			await running.boss.send("events", {});
+			const countsInsideTheHandler: number[] = [];
+
+			await running.boss.work(
+				"events",
+				{ transactional: true, pollingIntervalSeconds: 0.5 },
+				async ([job], tx) => {
+					await tx.executeSql(`INSERT INTO ${writes} VALUES ($1)`, [job?.id]);
+					countsInsideTheHandler.push(await writeCount());
+				},
+			);
+
+			await expect.poll(stateOfTheJob).toEqual(["completed"]);
+			expect(countsInsideTheHandler).toEqual([0]);
+			expect(await writeCount()).toBe(1);
+		});
+
+		it("rolls a write of its handler back when the handler rejects", async () => {
+			await running.boss.send("events", {});
+
+			await running.boss.work(
+				"events",
+				{ transactional: true, pollingIntervalSeconds: 0.5 },
+				async ([job], tx) => {
+					await tx.executeSql(`INSERT INTO ${writes} VALUES ($1)`, [job?.id]);
+					throw new Error("the handler failed");
+				},
+			);
+
+			await expect.poll(stateOfTheJob).toEqual(["failed"]);
+			expect(await writeCount()).toBe(0);
+		});
+	});
+});
