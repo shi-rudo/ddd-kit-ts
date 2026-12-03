@@ -228,6 +228,7 @@ const INDEX_SURFACE = [
 	"assertJsonSafe",
 	"captureAggregateSnapshot",
 	"classifyConcurrencyConflict",
+	"classifyDeliveryFailure",
 	"copyMetadata",
 	"copyPlainData",
 	"createDomainEvent",

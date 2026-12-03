@@ -136,7 +136,9 @@ deadline pending, and does not consume the poison-message ceiling.
 `"transient"`, `"permanent"`, or `"unknown"`; permanent and unknown failures
 consume attempts. Without a custom classifier, the nearest marker in the
 cause chain decides: native `TimeoutError` and `retryable: true` are
-transient, `retryable: false` is permanent, and unmapped errors are unknown. A broken
+transient, `retryable: false` is permanent, and unmapped errors are unknown.
+`classifyDeliveryFailure` is this default rule. A custom classifier calls it
+for each error that it does not name. A broken
 classifier cannot break the worker: the original handler error is preserved,
 the assessment falls back to unknown, and `onDeliveryError` receives the
 classifier failure in its optional third argument.

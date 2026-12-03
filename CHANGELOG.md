@@ -535,6 +535,10 @@ immutable. Run one kit version per process during a cutover.
   `classifyFailure` policy. `eventBusSink` delivers to the in-process bus.
   `outboxWriterAcceptingEventLoss()` names a setup without delivery
   reliability. `createOutboxContractTests` proves an outbox adapter.
+- `classifyDeliveryFailure` is the default rule of the `classifyFailure`
+  policy. A custom classifier calls it for each error that it does not name,
+  and a worker of an external job queue uses it to decide between a retry and
+  a dead letter.
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
   The events of one commit of a state-stored aggregate share the version of

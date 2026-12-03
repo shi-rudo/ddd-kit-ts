@@ -596,13 +596,15 @@ const dispatcher = new OutboxDispatcher({
   classifyFailure: (error) => {
     if (isTransportOutage(error)) return "transient";
     if (isPermanentDeliveryError(error)) return "permanent";
-    return "unknown";
+    return classifyDeliveryFailure(error);
   },
 });
 ```
 
 `transient` failures back off but do not consume the poison-message budget.
-`permanent` and safely conservative `unknown` failures do. The shared default
+`permanent` and safely conservative `unknown` failures do. A custom
+classifier replaces the default rule. So give each error that it does not
+name to `classifyDeliveryFailure`, which is the default rule. It
 walks the error cause chain, and the nearest marker decides: native
 `TimeoutError` and `retryable: true` are transient, while `retryable: false`
 is permanent. Unmapped errors remain unknown. A sink that runs a unit of work
