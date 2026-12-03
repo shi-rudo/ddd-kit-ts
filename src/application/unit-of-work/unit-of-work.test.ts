@@ -3301,7 +3301,7 @@ describe("UnitOfWork", () => {
 					Object.assign(new Error("COMMIT answered with an error"), {
 						commitOutcome: "not-committed",
 					}),
-					"not-committed",
+					{ commitOutcome: "not-committed", retryable: false },
 				],
 				[
 					"wraps an error that reports not-committed",
@@ -3310,14 +3310,36 @@ describe("UnitOfWork", () => {
 							commitOutcome: "not-committed",
 						}),
 					}),
-					"not-committed",
+					{ commitOutcome: "not-committed", retryable: false },
 				],
 				[
 					"is retryable",
 					Object.assign(new Error("serialization failure at COMMIT"), {
 						retryable: true,
 					}),
-					"not-committed",
+					{ commitOutcome: "not-committed", retryable: true },
+				],
+				[
+					"wraps a retryable error",
+					new Error("scope failed", {
+						cause: Object.assign(new Error("serialization failure at COMMIT"), {
+							retryable: true,
+						}),
+					}),
+					{ commitOutcome: "not-committed", retryable: true },
+				],
+				[
+					"states retryable false around a retryable cause",
+					Object.assign(
+						new Error("scope gave up", {
+							cause: Object.assign(
+								new Error("serialization failure at COMMIT"),
+								{ retryable: true },
+							),
+						}),
+						{ retryable: false },
+					),
+					{ commitOutcome: "unknown", retryable: false },
 				],
 				[
 					"is retryable and reports unknown",
@@ -3325,25 +3347,26 @@ describe("UnitOfWork", () => {
 						retryable: true,
 						commitOutcome: "unknown",
 					}),
-					"unknown",
+					{ commitOutcome: "unknown", retryable: false },
 				],
 				[
 					"reports a value that is no commit outcome",
 					Object.assign(new Error("COMMIT failed"), {
 						commitOutcome: "rolled back",
 					}),
-					"unknown",
+					{ commitOutcome: "unknown", retryable: false },
 				],
 			] as const)(
 				"follows a rejection of the scope that %s",
-				async (_case, rejection, commitOutcome) => {
+				async (_case, rejection, expected) => {
 					const { uow } = createUow({
 						scope: scopeRejectingAfterTheWork(rejection),
 					});
 
 					const commitError = await commitErrorOf(uow);
 
-					expect(commitError.commitOutcome).toBe(commitOutcome);
+					expect(commitError.commitOutcome).toBe(expected.commitOutcome);
+					expect(commitError.retryable).toBe(expected.retryable);
 				},
 			);
 		});
@@ -3502,6 +3525,47 @@ describe("UnitOfWork", () => {
 			expect(rejection).toBeInstanceOf(RollbackError);
 			expect((rejection as RollbackError).cause).toBe(original);
 			expect((rejection as RollbackError).rollbackCause).toBe(hostile);
+		});
+
+		it.each([
+			[
+				"is retryable when the work failed with a retryable error",
+				Object.assign(new Error("serialization failure"), { retryable: true }),
+				true,
+			],
+			[
+				"is not retryable when the work failed with a non-retryable error",
+				Object.assign(new Error("constraint violated"), { retryable: false }),
+				false,
+			],
+			[
+				"is not retryable when the error of the work carries no marker",
+				new Error("driver error"),
+				false,
+			],
+		] as const)("a RollbackError %s", async (_case, workError, retryable) => {
+			const scope: TransactionScope<undefined> = {
+				transactional: async <T>(fn: (_ctx: undefined) => Promise<T>) => {
+					try {
+						return await fn(undefined);
+					} catch {
+						throw new Error("ROLLBACK failed");
+					}
+				},
+			};
+			const { uow } = createUow({ scope });
+
+			const rejection = await uow
+				.run(async () => {
+					throw workError;
+				})
+				.then(
+					() => undefined,
+					(e: unknown) => e,
+				);
+
+			expect(rejection).toBeInstanceOf(RollbackError);
+			expect((rejection as RollbackError).retryable).toBe(retryable);
 		});
 
 		it("an outbox failure, then a failed rollback: RollbackError keeps the outbox failure", async () => {

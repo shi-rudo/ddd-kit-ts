@@ -265,9 +265,11 @@ const uow = new UnitOfWork({
 ```
 
 Each attempt receives a new transaction, new repository adapters, and a new
-identity map. By default, the scope recognizes wrapped
-`ConcurrencyConflictError` instances and uses exponential backoff with jitter.
-If a driver exposes serialization failures directly, configure `isRetryable`.
+identity map. By default, the nearest `retryable` marker in the cause chain
+decides, so the scope recognizes a `ConcurrencyConflictError` that an adapter
+wrapped in an error without a marker. An error that states `retryable: false`
+is not retried, whatever its cause states. The scope uses exponential backoff
+with jitter. If a driver exposes serialization failures directly, configure `isRetryable`.
 Examples include PostgreSQL `40001` and SQLite `SQLITE_BUSY`. Accept only a
 failure that proves that the transaction did not commit. A connection that
 fails at the commit does not prove it: the commit can be durable, and a new

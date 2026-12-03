@@ -1,4 +1,5 @@
-import { findInCauseChain, someChainRetryable } from "@shirudo/base-error";
+import { findInCauseChain } from "@shirudo/base-error";
+import { nearestRetryableMarker } from "../../errors/retryable-marker";
 
 /** Options passed to {@link TransactionScope.transactional}. */
 export interface TransactionalOptions {
@@ -82,10 +83,11 @@ export interface TransactionalOptions {
  * the scope rejects, for example when the connection fails after the scope
  * sent the commit. A scope that knows how its commit ended states it: an
  * error in the cause chain of the rejection carries a `commitOutcome`
- * property with a {@link CommitOutcome}. Without that property, a retryable
- * rejection states that nothing committed, and every other rejection leaves
- * the outcome unknown. So mark a rejection as retryable only when the
- * transaction did not commit.
+ * property with a {@link CommitOutcome}. Without that property, the nearest
+ * `retryable` marker in the cause chain decides: `retryable: true` states
+ * that nothing committed, and every other rejection leaves the outcome
+ * unknown. So mark a rejection as retryable only when the transaction did
+ * not commit.
  */
 export interface TransactionScope<TCtx> {
 	transactional<T>(
@@ -108,7 +110,9 @@ export type CommitOutcome = "not-committed" | "unknown";
 export function commitOutcomeOf(rejection: unknown): CommitOutcome {
 	const report = findInCauseChain(rejection, statesCommitOutcome);
 	if (report !== undefined) return report.commitOutcome;
-	return someChainRetryable(rejection) ? "not-committed" : "unknown";
+	return nearestRetryableMarker(rejection) === true
+		? "not-committed"
+		: "unknown";
 }
 
 function statesCommitOutcome(

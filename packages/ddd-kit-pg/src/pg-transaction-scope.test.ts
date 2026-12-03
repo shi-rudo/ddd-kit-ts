@@ -1,5 +1,5 @@
-import { someChainRetryable } from "@shirudo/base-error";
 import {
+	nearestRetryableMarker,
 	outboxWriterAcceptingEventLoss,
 	RetryingTransactionScope,
 	type TransactionScope,
@@ -633,7 +633,7 @@ describe("PgTransactionScope", () => {
 				retryable: true,
 				cause: { code: "40001" },
 			});
-			expect(someChainRetryable(failure)).toBe(true);
+			expect(nearestRetryableMarker(failure)).toBe(true);
 		});
 
 		it("marks a deadlock as retryable", async () => {

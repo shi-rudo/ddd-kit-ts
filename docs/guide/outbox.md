@@ -139,8 +139,9 @@ class CommitWithoutAnswerError extends Error {
 }
 ```
 
-Without that property, a retryable rejection states that nothing committed,
-and each other rejection leaves the outcome unknown. So mark a rejection as
+Without that property, the nearest `retryable` marker in the cause chain of
+the rejection decides. `retryable: true` states that nothing committed, and
+each other rejection leaves the outcome unknown. So mark a rejection as
 retryable only when the transaction did not commit:
 `RetryingTransactionScope` runs the callback again after a retryable
 rejection. `UnitOfWork.run` reports the outcome as
@@ -601,7 +602,10 @@ const dispatcher = new OutboxDispatcher({
 `permanent` and safely conservative `unknown` failures do. The shared default
 walks the error cause chain, and the nearest marker decides: native
 `TimeoutError` and `retryable: true` are transient, while `retryable: false`
-is permanent. Unmapped errors remain unknown. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
+is permanent. Unmapped errors remain unknown. A sink that runs a unit of work
+can reject with a `CommitError` or a `RollbackError`. Each takes its marker
+from its cause, so a commit that failed with a retryable conflict is
+transient. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid value, the
 original delivery error remains the primary error, the failure counts as

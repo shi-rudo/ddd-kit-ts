@@ -1206,7 +1206,7 @@ base-error writes the envelope itself (`name`, `message`, `code`,
 those keys from own log fields. A kit error stores its time only in
 `timestamp`. It has no `timestampIso` property; the log object still writes
 `timestampIso`. A `null` cause now ends every cause-chain walk, so
-`getRootCause` and `someChainRetryable` treat `cause: null` like a missing
+`getRootCause` and `findInCauseChain` treat `cause: null` like a missing
 cause.
 
 `@shirudo/base-error` 10 renames `matchError` to `matchErrorCode`, without an
@@ -1900,8 +1900,26 @@ The root entry no longer exports `capturePersistenceBaseline`,
   message now says so. Do not match the message text: match the field.
   A custom `TransactionScope` that knows that its failed commit left nothing
   durable states it with a `commitOutcome: "not-committed"` property on its
-  rejection. Without the property, only a retryable rejection counts as
-  `"not-committed"`. So check each custom `isRetryable`: it must accept only
-  a failure that proves that the transaction did not commit. Code that
-  constructs a `CommitError` passes the outcome as the second argument. See
+  rejection. Without the property, only a rejection whose nearest
+  `retryable` marker is `true` counts as `"not-committed"`. So check each
+  custom `isRetryable`: it must accept only a failure that proves that the
+  transaction did not commit. Code that constructs a `CommitError` passes
+  the outcome as the second argument. See
   [The commit outcome](./unit-of-work.md#the-commit-outcome).
+- The default classifier of `RetryingTransactionScope` lets the nearest
+  `retryable` marker in the cause chain decide. In 2.2.0, one retryable
+  error anywhere in the chain was sufficient. Search for errors of your
+  own that wrap a retryable cause. If the wrapper states `retryable: false`,
+  or extends a kit error and passes no `retryable`, the scope no longer runs
+  the work again. Pass `retryable: true` where a retry is correct, or keep
+  the wrapper free of a marker. Replace `someChainRetryable` in your own
+  retry loops with `nearestRetryableMarker(error) === true`, so they follow
+  the same rule. See
+  [Retry classification](./result-vs-throw.md#retry-classification).
+- `CommitError` and `RollbackError` take `retryable` from their cause. A
+  `CommitError` is retryable only when its `commitOutcome` is
+  `"not-committed"` and the cause is retryable. A sink of the outbox or a
+  deadline handler that runs a unit of work needs no classifier for them:
+  a commit that failed with a retryable conflict is transient and counts no
+  attempt. Remove a custom `classifyFailure` that existed only to read the
+  cause of these two errors.

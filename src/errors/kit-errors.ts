@@ -1944,9 +1944,9 @@ export class ConcurrencyConflictError extends InfrastructureError<"CONCURRENCY_C
 			cause: options.cause,
 			// The canonical OCC pattern: reload the aggregate, re-apply the
 			// use case, retry in a FRESH unit of work. The structured field
-			// is what the retry classifier (someChainRetryable) reads. A
-			// version_unchanged names a defect of the adapter, and a retry
-			// repeats it, so that one reason is not retryable.
+			// is what the retry classifier reads. A version_unchanged names
+			// a defect of the adapter, and a retry repeats it, so that one
+			// reason is not retryable.
 			retryable: options.reason !== "version_unchanged",
 		});
 		this.identity = copyAggregateIdentity(options.identity);

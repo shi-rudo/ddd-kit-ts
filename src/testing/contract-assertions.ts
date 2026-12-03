@@ -8,10 +8,10 @@ import {
 	filterCauseChain,
 	findInCauseChain,
 	someCauseChain,
-	someChainRetryable,
 } from "@shirudo/base-error";
 import type { AggregateWriteIntent } from "../application/unit-of-work/persistence-contract";
 import { isStampedDomainEvent } from "../domain/event/domain-event";
+import { nearestRetryableMarker } from "../errors/retryable-marker";
 import { runBoundedExecution } from "../internal/async/execution";
 import { deepEqual } from "../internal/structural/deep-equal";
 
@@ -527,15 +527,15 @@ export function assertChainConflictNamesIntent(
 }
 
 /**
- * Whether the rejection or its `cause` chain is retryable, by the
- * classifier the kit's retry loop uses (`someChainRetryable`). Suites
+ * Whether the rejection is retryable, by the rule the kit's retry loop
+ * uses: the nearest `retryable` marker in the cause chain decides. Suites
  * assert retryability with this instead of reading the top-level
  * rejection, so an adapter that wraps a kit error in its own error chain,
  * which {@link assertChainContainsKitError} deliberately tolerates, is
  * judged exactly the way a consumer's retry loop will judge it.
  */
 export function chainContainsRetryable(error: unknown): boolean {
-	return someChainRetryable(error);
+	return nearestRetryableMarker(error) === true;
 }
 
 function nameOf(node: unknown): unknown {

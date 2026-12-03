@@ -447,7 +447,7 @@ the command again:
 
 | `commitOutcome` | Meaning | What to do |
 | --- | --- | --- |
-| `"not-committed"` | No write of the unit of work is durable. | A new attempt is safe. `someChainRetryable` tells if the cause is transient. |
+| `"not-committed"` | No write of the unit of work is durable. | A new attempt is safe. `retryable` tells if a new attempt can succeed. |
 | `"unknown"` | The scope did not state how the commit ended. The writes and the outbox records can be durable. | Run the command again only if it is idempotent, or read the state first. |
 
 ```ts
@@ -460,6 +460,13 @@ try {
   throw error;
 }
 ```
+
+A `CommitError` is retryable only when its `commitOutcome` is
+`"not-committed"` and its cause is retryable. With `"unknown"`, it is never
+retryable. A `RollbackError` is retryable when the failure inside the
+transaction is retryable. So a retry loop or a delivery worker that reads
+`retryable` gets the correct answer for both errors. See
+[Retry classification](./result-vs-throw.md#retry-classification).
 
 `run()` takes the outcome from the rejection of the scope. A step that fails
 inside the transaction after the work, such as the outbox write, gives

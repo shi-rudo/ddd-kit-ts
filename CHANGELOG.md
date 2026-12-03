@@ -98,6 +98,16 @@ immutable. Run one kit version per process during a cutover.
 - The `CommitError` constructor takes the commit outcome as a required
   second argument. Only code that constructs the error itself, for example a
   test double, changes.
+- The default classifier of `RetryingTransactionScope` lets the nearest
+  `retryable` marker in the cause chain decide. Before, one retryable error
+  anywhere in the chain started a new attempt. So the scope ran the work
+  again for a wiring error with a retryable cause, for example
+  `REPOSITORY_ERROR_MAPPING_FAILED` around a `ConcurrencyConflictError`, and
+  the defect reached nobody when the second attempt had no conflict. An
+  error that states `retryable: false` is no longer retried, whatever its
+  cause states. An error without a marker that wraps a retryable cause is
+  retried as before. See
+  [Retry classification](docs/guide/result-vs-throw.md#retry-classification).
 
 #### Aggregates, entities, and events
 
@@ -429,6 +439,10 @@ immutable. Run one kit version per process during a cutover.
   `RollbackError` keeps its error when the rollback fails too. A custom
   retrying scope passes the options on unchanged, or `run()` cannot see its
   attempts.
+- `nearestRetryableMarker(error)` returns the `retryable` marker of the
+  nearest error in the cause chain that states one, or `undefined`. It is
+  the rule of `RetryingTransactionScope`. A custom `isRetryable` calls it to
+  keep the default and add driver codes.
 - A violated port constraint or wiring constraint is one compiler error that
   names it. A port whose `add`, `update`, or `remove` returns a value, for
   example a promise, is such a violation, and so is an adapter type that
@@ -723,9 +737,17 @@ immutable. Run one kit version per process during a cutover.
   transaction did not commit and invited a retry, which can run a command a
   second time. A `TransactionScope` states the outcome with a
   `commitOutcome` property on an error in the cause chain of its rejection.
-  Without it, a retryable rejection counts as `"not-committed"`. The new
-  type `CommitOutcome` names the two values. See
-  [The commit outcome](docs/guide/unit-of-work.md#the-commit-outcome).
+  Without it, a rejection whose nearest `retryable` marker is `true` counts
+  as `"not-committed"`. The new type `CommitOutcome` names the two values.
+  See [The commit outcome](docs/guide/unit-of-work.md#the-commit-outcome).
+- `CommitError` and `RollbackError` take `retryable` from their cause.
+  Before, each stated `retryable: false`. So the `OutboxDispatcher` and the
+  `DeadlineProcessor` counted an attempt when a sink or a handler ran a unit
+  of work that lost a retryable conflict, and such a delivery could reach
+  the dead letter. A `CommitError` is retryable only when its
+  `commitOutcome` is `"not-committed"` and the nearest `retryable` marker
+  of its cause is `true`. A `RollbackError` is retryable when the nearest
+  marker of the failure inside the transaction is `true`.
 - An own `"__proto__"` key in an entity state, or in event metadata passed to
   `mergeMetadata` or `copyMetadata`, throws `PROTOTYPE_POLLUTION`. Before,
   the state copy replaced its prototype, and the key vanished.

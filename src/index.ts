@@ -275,6 +275,7 @@ export {
 	SnapshotSchemaMismatchError,
 	type SnapshotSchemaMismatchErrorOptions,
 } from "./errors/kit-errors";
+export { nearestRetryableMarker } from "./errors/retryable-marker";
 export type { ExecutionContext } from "./internal/async/execution";
 export type {
 	DeliveryFailureAssessment,
