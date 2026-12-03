@@ -284,6 +284,58 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 		});
 	});
 
+	describe("a queue with the policy key_strict_fifo and no retry", () => {
+		beforeEach(async () => {
+			await running.boss.createQueue("ordered-dead");
+			await running.boss.createQueue("ordered", {
+				policy: "key_strict_fifo",
+				retryLimit: 0,
+				deadLetter: "ordered-dead",
+			});
+			for (const sent of ["first", "second"]) {
+				await running.boss.send("ordered", { sent }, { singletonKey: "a" });
+			}
+		});
+
+		const next = async () =>
+			(await running.boss.fetch<{ sent: string }>("ordered")).map(
+				(job) => job.data.sent,
+			);
+
+		async function failTheFirstJob(): Promise<string> {
+			const [first] = await running.boss.fetch("ordered");
+			if (first === undefined) throw new Error("the queue has no job");
+			await running.boss.fail("ordered", first.id);
+			return first.id;
+		}
+
+		it("holds the later jobs of a key back after a job failed, also when the job has a copy in the dead letter queue", async () => {
+			await failTheFirstJob();
+
+			const afterTheFailure = await next();
+
+			expect(afterTheFailure).toEqual([]);
+			expect(await running.boss.getBlockedKeys("ordered")).toEqual(["a"]);
+			expect(await running.boss.findJobs("ordered-dead")).toHaveLength(1);
+		});
+
+		it("hands the next job of a key over after the failed job was deleted", async () => {
+			const failed = await failTheFirstJob();
+
+			await running.boss.deleteJob("ordered", failed);
+
+			expect(await next()).toEqual(["second"]);
+		});
+
+		it("hands the failed job over again, before the next job of its key, after a retry of the failed job", async () => {
+			const failed = await failTheFirstJob();
+
+			await running.boss.retry("ordered", failed);
+
+			expect(await next()).toEqual(["first"]);
+		});
+	});
+
 	describe("a queue with the policy singleton", () => {
 		beforeEach(async () => {
 			await running.boss.createQueue("one-active", { policy: "singleton" });
