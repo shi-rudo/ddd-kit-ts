@@ -417,102 +417,75 @@ async function runSealedWork<Evt extends AnyDomainEvent, R, TCtx>(
 	}
 }
 
+/** The answer of {@link IdempotentCommitSteps.claim} for one attempt. */
+export type IdempotentCommitClaim =
+	| { readonly status: "completed"; readonly outcome: unknown }
+	| {
+			readonly status: "claimed";
+			readonly execution: IdempotentExecution;
+			/** Stores the outcome of the attempt, before its commit. */
+			complete(outcome: unknown): Promise<void>;
+	  };
+
 /**
- * {@link withCommit} with command idempotency: the duplicate-safe write
- * path for retryable deliveries (client retries, at-least-once
- * messages, scheduler re-runs).
- *
- * **Transactional store.** Inside the transaction, `store.claim(ctx, key,
- * fingerprint)` runs FIRST. A completed execution short-circuits without
- * touching the domain. A fresh claim runs `fn(ctx, registration,
- * execution)`, and `store.complete(ctx, claim, result)` stores its result in
- * the same transaction as the aggregate writes and the outbox. A rollback
- * releases the claim, and the commit makes the outcome replayable.
- *
- * **Leased store.** The order is the same, with these additions:
- *  1. An expired staged outcome invokes `reconcileIdempotency`; `committed`
- *     replays it, `not-committed` releases and claims fresh, and `unknown`
- *     throws `IdempotencyReconciliationRequiredError` without changing the
- *     store.
- *  2. The wrapper renews the lease at `renewAfterMs` until the transaction
- *     callback is ready to commit. A renewal failure rejects before commit
- *     and releases the claim.
- *  3. `store.complete` stages the outcome, and after the commit
- *     `store.confirm(claim)` finalizes it. A confirm failure cannot reject
- *     an already committed write, so it is sent to `onIdempotencyError`, and
- *     the record later enters reconciliation after lease expiry.
- *  4. Any failure before the commit releases that exact token through
- *     `store.abandon(claim)` before leaving the transactional region. A stale
- *     abandon cannot release a successor. Secondary abandon/renew failures
- *     are observable but never mask the primary error.
- *  5. A failure at commit time has an unknown outcome. The wrapper does not
- *     release the staged outcome, so a retry cannot run the command a second
- *     time. The key answers `IdempotencyInFlightError` until the lease
- *     expires, and then `reconciliation-required`.
- *
- * In both families the registration capability is sealed when `fn` settles,
- * so a late registration fails loudly. `fn` receives the claim token, so a
- * source-side marker can make a later reconciliation conclusive.
- *
- * Composes with `RetryingTransactionScope`: a retryable failure inside one
- * attempt releases that attempt's claim, and the retry either executes fresh
- * or, when a concurrent execution completed meanwhile, replays its outcome. A
- * concurrent duplicate while the first execution is still running surfaces as
- * `IdempotencyInFlightError` (retryable); unwrapped, map it to a
- * conflict/retry-later application outcome.
- *
- * The stored outcome is the value that `fn` returns; it must be plain,
- * serialisable data (see {@link IdempotencyStore}).
+ * The idempotency steps of one commit, for a caller that owns the callback of
+ * the transaction. {@link withIdempotentCommit} states the rules that the
+ * steps keep.
  */
-export async function withIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
-	deps:
-		| WithIdempotentCommitDeps<Evt, TCtx>
-		| WithLeasedIdempotentCommitDeps<Evt, TCtx>,
-	request: IdempotentCommitRequest,
-	fn: (
-		ctx: TCtx,
-		registration: CommitRegistration<Evt>,
-		execution: IdempotentExecution,
-	) => Promise<R>,
-): Promise<IdempotentCommitResult<R>> {
-	if (isLeasedDeps(deps)) return withLeasedIdempotentCommit(deps, request, fn);
-	const store = deps.idempotency;
-	return withCommit<Evt, IdempotentCommitResult<R>, TCtx>(
-		deps,
-		async (ctx, registration) => {
-			const claim = await store.claim(ctx, request.key, request.fingerprint);
-			if (claim.status === "completed") {
-				return { replayed: true, result: claim.outcome as R };
-			}
-			const result = await runSealedWork(
-				ctx,
-				registration,
-				{ ...request, claimToken: claim.claim.token },
-				fn,
-			);
-			await store.complete(ctx, claim.claim, result);
-			return { replayed: false, result };
-		},
-	);
+export interface IdempotentCommitSteps<TCtx> {
+	/** The scope in which the commit must run. */
+	readonly scope: TransactionScope<TCtx>;
+	/** Claims the key. Each attempt calls it first, inside the transaction. */
+	claim(ctx: TCtx): Promise<IdempotentCommitClaim>;
+	/** Makes a fresh outcome replayable. Call it after the commit of a claimed attempt. */
+	confirm(): Promise<void>;
 }
 
-function isLeasedDeps<Evt extends AnyDomainEvent, TCtx>(
-	deps:
-		| WithIdempotentCommitDeps<Evt, TCtx>
-		| WithLeasedIdempotentCommitDeps<Evt, TCtx>,
-): deps is WithLeasedIdempotentCommitDeps<Evt, TCtx> {
+type IdempotencyDeps<TCtx> = { readonly scope: TransactionScope<TCtx> } & (
+	| Pick<WithIdempotentCommitDeps<AnyDomainEvent, TCtx>, "idempotency">
+	| LeasedIdempotencyDeps<TCtx>
+);
+
+type LeasedIdempotencyDeps<TCtx> = {
+	readonly scope: TransactionScope<TCtx>;
+} & Pick<
+	WithLeasedIdempotentCommitDeps<AnyDomainEvent, TCtx>,
+	"idempotency" | "reconcileIdempotency" | "onIdempotencyError"
+>;
+
+function isLeasedDeps<TCtx>(
+	deps: IdempotencyDeps<TCtx>,
+): deps is LeasedIdempotencyDeps<TCtx> {
 	return deps.idempotency.family === "leased";
 }
 
-async function withLeasedIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
-	deps: WithLeasedIdempotentCommitDeps<Evt, TCtx>,
+export function idempotentCommitSteps<TCtx>(
+	deps: IdempotencyDeps<TCtx>,
 	request: IdempotentCommitRequest,
-	fn: (
-		ctx: TCtx,
-		registration: CommitRegistration<Evt>,
-		execution: IdempotentExecution,
-	) => Promise<R>,
-): Promise<IdempotentCommitResult<R>> {
+): IdempotentCommitSteps<TCtx> {
+	if (isLeasedDeps(deps)) return leasedCommitSteps(deps, request);
+	const store = deps.idempotency;
+	return {
+		scope: deps.scope,
+		claim: async (ctx) => {
+			const claim = await store.claim(ctx, request.key, request.fingerprint);
+			if (claim.status === "completed") {
+				return { status: "completed", outcome: claim.outcome };
+			}
+			return {
+				status: "claimed",
+				execution: { ...request, claimToken: claim.claim.token },
+				complete: (outcome) => store.complete(ctx, claim.claim, outcome),
+			};
+		},
+		confirm: async () => {},
+	};
+}
+
+function leasedCommitSteps<TCtx>(
+	deps: LeasedIdempotencyDeps<TCtx>,
+	request: IdempotentCommitRequest,
+): IdempotentCommitSteps<TCtx> {
 	const store = deps.idempotency;
 	const attempt: {
 		claim: LeasedIdempotencyClaimHandle | undefined;
@@ -523,7 +496,7 @@ async function withLeasedIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
 	// attempt's claim before an error leaves the transactional region.
 	// This is the only place that sees EVERY failure point of one
 	// attempt (the work, withCommit's collection guards, the outbox write),
-	// including the ones outside this module's own callback, and it runs
+	// including the ones outside the callback of the caller, and it runs
 	// INSIDE a retrying scope's loop, so the next attempt starts clean.
 	//
 	// A failure after the callback resolved is a failure at commit time,
@@ -590,9 +563,9 @@ async function withLeasedIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
 			}, options),
 	};
 
-	const outcome = await withCommit<Evt, IdempotentCommitResult<R>, TCtx>(
-		{ ...deps, scope },
-		async (ctx, registration) => {
+	return {
+		scope,
+		claim: async (ctx) => {
 			let claim = await store.claim(ctx, request.key, request.fingerprint);
 			if (claim.status === "reconciliation-required") {
 				const decision = await deps.reconcileIdempotency(
@@ -618,49 +591,120 @@ async function withLeasedIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
 				}
 			}
 			if (claim.status === "completed") {
+				return { status: "completed", outcome: claim.outcome };
+			}
+			const leasedClaim = claim.claim;
+			attempt.claim = leasedClaim;
+			attempt.heartbeat = startLeaseHeartbeat(store, leasedClaim);
+			return {
+				status: "claimed",
+				execution: { ...request, claimToken: leasedClaim.token },
+				complete: (outcome) => store.complete(ctx, leasedClaim, outcome),
+			};
+		},
+		// Runs after the commit, so a failure here must not reject the
+		// committed write. The staged record remains in flight until lease
+		// expiry and then requires an authoritative reconciliation decision.
+		confirm: async () => {
+			const committedClaim = attempt.claim;
+			if (!committedClaim) {
+				throw eventCollectionError(
+					"withIdempotentCommit: a fresh result committed without its claim receipt.",
+				);
+			}
+			try {
+				await store.confirm(committedClaim);
+			} catch (confirmError) {
+				// Report it so the staged record enters the reconciliation path
+				// visibly instead of becoming a silent permanent blockage.
+				reportToObserver(() =>
+					deps.onIdempotencyError?.(confirmError, {
+						operation: "confirm",
+						key: committedClaim.key,
+						token: committedClaim.token,
+					}),
+				);
+			}
+		},
+	};
+}
+
+/**
+ * {@link withCommit} with command idempotency: the duplicate-safe write
+ * path for retryable deliveries (client retries, at-least-once
+ * messages, scheduler re-runs).
+ *
+ * **Transactional store.** Inside the transaction, `store.claim(ctx, key,
+ * fingerprint)` runs FIRST. A completed execution short-circuits without
+ * touching the domain. A fresh claim runs `fn(ctx, registration,
+ * execution)`, and `store.complete(ctx, claim, result)` stores its result in
+ * the same transaction as the aggregate writes and the outbox. A rollback
+ * releases the claim, and the commit makes the outcome replayable.
+ *
+ * **Leased store.** The order is the same, with these additions:
+ *  1. An expired staged outcome invokes `reconcileIdempotency`; `committed`
+ *     replays it, `not-committed` releases and claims fresh, and `unknown`
+ *     throws `IdempotencyReconciliationRequiredError` without changing the
+ *     store.
+ *  2. The wrapper renews the lease at `renewAfterMs` until the transaction
+ *     callback is ready to commit. A renewal failure rejects before commit
+ *     and releases the claim.
+ *  3. `store.complete` stages the outcome, and after the commit
+ *     `store.confirm(claim)` finalizes it. A confirm failure cannot reject
+ *     an already committed write, so it is sent to `onIdempotencyError`, and
+ *     the record later enters reconciliation after lease expiry.
+ *  4. Any failure before the commit releases that exact token through
+ *     `store.abandon(claim)` before leaving the transactional region. A stale
+ *     abandon cannot release a successor. Secondary abandon/renew failures
+ *     are observable but never mask the primary error.
+ *  5. A failure at commit time has an unknown outcome. The wrapper does not
+ *     release the staged outcome, so a retry cannot run the command a second
+ *     time. The key answers `IdempotencyInFlightError` until the lease
+ *     expires, and then `reconciliation-required`.
+ *
+ * In both families the registration capability is sealed when `fn` settles,
+ * so a late registration fails loudly. `fn` receives the claim token, so a
+ * source-side marker can make a later reconciliation conclusive.
+ *
+ * Composes with `RetryingTransactionScope`: a retryable failure inside one
+ * attempt releases that attempt's claim, and the retry either executes fresh
+ * or, when a concurrent execution completed meanwhile, replays its outcome. A
+ * concurrent duplicate while the first execution is still running surfaces as
+ * `IdempotencyInFlightError` (retryable); unwrapped, map it to a
+ * conflict/retry-later application outcome.
+ *
+ * The stored outcome is the value that `fn` returns; it must be plain,
+ * serialisable data (see {@link IdempotencyStore}).
+ */
+export async function withIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
+	deps:
+		| WithIdempotentCommitDeps<Evt, TCtx>
+		| WithLeasedIdempotentCommitDeps<Evt, TCtx>,
+	request: IdempotentCommitRequest,
+	fn: (
+		ctx: TCtx,
+		registration: CommitRegistration<Evt>,
+		execution: IdempotentExecution,
+	) => Promise<R>,
+): Promise<IdempotentCommitResult<R>> {
+	const steps = idempotentCommitSteps(deps, request);
+	const outcome = await withCommit<Evt, IdempotentCommitResult<R>, TCtx>(
+		{ ...deps, scope: steps.scope },
+		async (ctx, registration) => {
+			const claim = await steps.claim(ctx);
+			if (claim.status === "completed") {
 				return { replayed: true, result: claim.outcome as R };
 			}
-			attempt.claim = claim.claim;
-			attempt.heartbeat = startLeaseHeartbeat(store, claim.claim);
 			const result = await runSealedWork(
 				ctx,
 				registration,
-				{ ...request, claimToken: claim.claim.token },
+				claim.execution,
 				fn,
 			);
-			await store.complete(ctx, claim.claim, result);
+			await claim.complete(result);
 			return { replayed: false, result };
 		},
 	);
-
-	if (!outcome.replayed) {
-		// Post-commit finalize: flips the staged outcome to confirmed so only
-		// committed outcomes ever replay. Runs after the commit, so a throw
-		// here must not reject the committed write. The staged record remains
-		// in flight until lease expiry and then requires an authoritative
-		// reconciliation decision.
-		const committedClaim = attempt.claim as
-			| LeasedIdempotencyClaimHandle
-			| undefined;
-		if (!committedClaim) {
-			throw eventCollectionError(
-				"withIdempotentCommit: a fresh result committed without its claim receipt.",
-			);
-		}
-		try {
-			await store.confirm(committedClaim);
-		} catch (confirmError) {
-			// Swallowed by the post-commit invariant: the write has committed.
-			// Report it so the staged record enters the reconciliation path
-			// visibly instead of becoming a silent permanent blockage.
-			reportToObserver(() =>
-				deps.onIdempotencyError?.(confirmError, {
-					operation: "confirm",
-					key: committedClaim.key,
-					token: committedClaim.token,
-				}),
-			);
-		}
-	}
+	if (!outcome.replayed) await steps.confirm();
 	return outcome;
 }
