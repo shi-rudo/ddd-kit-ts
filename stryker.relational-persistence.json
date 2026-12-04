@@ -2,7 +2,8 @@
 	"$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
 	"mutate": [
 		"src/persistence/repository/child-row-*.ts",
-		"!src/persistence/repository/child-row-*.test.ts"
+		"!src/persistence/repository/child-row-*.test.ts",
+		"src/application/unit-of-work/relational-persistence.ts"
 	],
 	"testRunner": "vitest",
 	"reporters": ["clear-text", "progress"],
