@@ -365,6 +365,15 @@ export {
 	reconstituteAggregateFromStreamPages,
 } from "./persistence/event-store/reconstitute-from-stream-pages";
 export {
+	type ChildRowChanges,
+	type ChildRowChangesOptions,
+	childRowChanges,
+} from "./persistence/repository/child-row-changes";
+export type {
+	ChildRowKey,
+	ChildRowKeyPart,
+} from "./persistence/repository/child-row-key";
+export {
 	type AggregateClass,
 	IdentityMap,
 } from "./persistence/repository/identity-map";

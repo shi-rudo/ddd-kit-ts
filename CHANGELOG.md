@@ -468,6 +468,16 @@ immutable. Run one kit version per process during a cutover.
   store undoes the writes of `claim` and `complete`; the lease operations of
   the leased store keep their writes on every other key. The in-memory references pass the rollback tests of the outbox, deadline, and
   checkpoint contract suites.
+- `childRowChanges` compares the baseline rows of one child table with its
+  current rows. It returns the rows to insert, to update, and to remove. A
+  row has a key of the type `ChildRowKey`: one string, number, or bigint, or
+  a tuple of these. The type of each part belongs to the key, so `1`, `"1"`,
+  and `1n` are three keys. The default row equality is the structural
+  equality of the package, and the `equals` option replaces it. Two rows of
+  one row list with the same key throw the wiring error
+  `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`, an object, or
+  an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name the table.
+  `KitErrorCode` and `KitWiringErrorCode` list the two codes.
 
 #### Aggregates and events
 
