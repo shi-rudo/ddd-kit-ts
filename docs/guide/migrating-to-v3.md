@@ -1944,10 +1944,21 @@ The root entry no longer exports `capturePersistenceBaseline`,
   it: `due` does not return the incarnation before `until`, the call counts
   no attempt, and `dueAt` stays. `due` now orders by the time at which each
   deadline became deliverable: its `dueAt`, or the end of its postponement
-  when that is later. The deadline contract suite has eight tests for the
-  rule. A SQL adapter needs a column for that time and an index on it.
+  when that is later. A SQL adapter needs a column for that time and an index
+  on it.
+- `DueDeadline` has the required field `postponements`. A custom adapter
+  must count each `postpone` call for an incarnation, and `due` and
+  `deadLetters` must return the count. A reschedule starts the count at 0,
+  and a failure report keeps it. A SQL adapter needs a column for the count.
+  The deadline contract suite has eleven tests for the postponement rules.
+  `DeadlineProcessor` stops the pass with a `TypeError` when the store
+  returns no count.
 - `DeadlineProcessor` postpones each deadline whose delivery failed and that
-  stays pending, by the new option `redeliveryDelayMs` (default 1 second).
+  stays pending. The new option `redeliveryDelayMs` (default 1 second) is the
+  delay after the first failed delivery. The delay doubles for each later
+  failed delivery of the same deadline, up to the new option
+  `maxRedeliveryDelayMs` (default 1 hour). The constructor throws a
+  `RangeError` when `redeliveryDelayMs` is above `maxRedeliveryDelayMs`.
   A handler failure no longer ends the pass, and it no longer starts the
   failure backoff of `run`. So `drainOnce` returns `"drained"` after a pass
   in which a handler failed. Search for code that reads `"stopped"` as "a

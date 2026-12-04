@@ -23,12 +23,13 @@ interface DeadlineRow {
 	/** `jsonb` as text, because `pg` parses SQL NULL and JSON null to the same value. */
 	readonly payload: string | null;
 	readonly attempts: number;
+	readonly postponements: number;
 	readonly last_error: string | null;
 }
 
 const DEADLINE_COLUMNS = `
 	delivery_id, process_name, key, due_at, payload::text AS payload, attempts,
-	last_error`;
+	postponements, last_error`;
 
 /**
  * Durable deadlines. The store runs every statement on its executor. So build one
@@ -85,6 +86,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				deliverable_at = EXCLUDED.deliverable_at,
 				payload = EXCLUDED.payload,
 				attempts = 0,
+				postponements = 0,
 				last_error = NULL`,
 			[
 				deadline.processName,
@@ -170,9 +172,12 @@ export class PgDeadlineStore<TPayload = unknown>
 		context?: ExecutionContext,
 	): Promise<void> {
 		context?.signal.throwIfAborted();
+		// The count stops at the largest integer. A statement that fails there
+		// would keep the deadline at the head of each poll.
 		await this.executor.query(
 			`UPDATE ddd_kit_deadline
-			SET deliverable_at = GREATEST(due_at, $2::timestamptz)
+			SET deliverable_at = GREATEST(due_at, $2::timestamptz),
+				postponements = LEAST(postponements, 2147483646) + 1
 			WHERE delivery_id = $1 AND status = 'pending'`,
 			[deliveryId, until.toISOString()],
 			context,
@@ -200,6 +205,7 @@ function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {
 			? undefined
 			: JSON.parse(row.payload)) as TPayload,
 		attempts: row.attempts,
+		postponements: row.postponements,
 	};
 }
 

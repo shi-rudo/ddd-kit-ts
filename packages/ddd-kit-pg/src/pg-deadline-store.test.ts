@@ -114,6 +114,29 @@ describe("PgDeadlineStore", () => {
 		await database.teardown();
 	});
 
+	it("postpones a deadline whose count of postponements is at the largest integer of the column", async () => {
+		const { database, store } = await openStore();
+		await store.schedule({
+			processName: "saga",
+			key: "order-1",
+			dueAt: at,
+			payload: null,
+		});
+		await database.pool.query(
+			"UPDATE ddd_kit_deadline SET postponements = 2147483647",
+		);
+		const [due] = await store.due(at, 1);
+		const later = new Date(at.getTime() + 60_000);
+
+		await store.postpone(due?.deliveryId ?? "", later);
+
+		expect(await store.due(at, 1)).toEqual([]);
+		expect(await store.due(later, 1)).toMatchObject([
+			{ postponements: 2_147_483_647 },
+		]);
+		await database.teardown();
+	});
+
 	it("counts a failure whose message holds a NUL byte", async () => {
 		const { database, store } = await openStore();
 		await store.schedule({
@@ -252,6 +275,7 @@ describe("PgDeadlineStore", () => {
 			baseDelayMs: 2_000,
 			maxDelayMs: 2_000,
 			redeliveryDelayMs: 20,
+			maxRedeliveryDelayMs: 20,
 			deliveryTimeoutMs: 5_000,
 			storageTimeoutMs: 5_000,
 			classifyFailure: () => "transient",

@@ -611,11 +611,16 @@ immutable. Run one kit version per process during a cutover.
   `InMemoryDeadlineStore`, and `createDeadlineStoreContractTests`. A deadline
   has the address `(processName, key)`: the name of the waiting process and
   the instance. A deadline whose delivery failed delays only itself. The
-  processor postpones it with `DeadlineStore.postpone` by `redeliveryDelayMs`
-  (default 1 second), delivers the other due deadlines in the same pass, and
-  keeps its poll interval. The loop keeps the poll interval also when a
-  postponement ends while a pass runs. The failure backoff of the processor
-  reacts to a failure of the store or of the clock, not to a handler failure.
+  processor postpones it with `DeadlineStore.postpone`, delivers the other due
+  deadlines in the same pass, and keeps its poll interval. The postponement
+  starts at `redeliveryDelayMs` (default 1 second). It doubles for each failed
+  delivery of the same deadline, with jitter, up to `maxRedeliveryDelayMs`
+  (default 1 hour). The store counts the postponements of each incarnation, and
+  `DueDeadline.postponements` returns the count. So deadlines that fail slowly
+  take the processor less often after each failure. The loop keeps the poll
+  interval also when a postponement ends while a pass runs. The failure
+  backoff of the processor reacts to a failure of the store or of the clock,
+  not to a handler failure.
 - `domainErrorToResult` turns the listed `DomainError` classes into `Err` and
   rethrows everything else.
 - `DUPLICATE_HANDLER_REGISTRATION` names a second handler for one message

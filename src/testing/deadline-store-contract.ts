@@ -653,6 +653,112 @@ export function createDeadlineStoreContractTests(
 			}),
 		}),
 		gatedContractTest(claimExpiryGate, {
+			name: "each postponement counts, and due returns the count",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				assertEqual(
+					polled.postponements,
+					0,
+					"a scheduled deadline must start with a count of 0 postponements",
+				);
+
+				await env.store.postpone(polled.deliveryId, at(T1));
+				await expireClaims(env);
+				const [afterOne] = await env.store.due(at(T1), 10);
+				await env.store.postpone(polled.deliveryId, at(T2));
+				await expireClaims(env);
+				const [afterTwo] = await env.store.due(at(T2), 10);
+
+				assertEqual(
+					afterOne?.postponements,
+					1,
+					"due must return the count after the first postponement",
+				);
+				assertEqual(
+					afterTwo?.postponements,
+					2,
+					"each later postponement must count",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a reschedule starts the count of postponements at 0",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "first", step: 1 },
+					}),
+				);
+				const [first] = await env.store.due(at(T0), 10);
+				assert(first !== undefined, "expected the first incarnation");
+				await env.store.postpone(first.deliveryId, at(T1));
+
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "second", step: 2 },
+					}),
+				);
+				await expireClaims(env);
+
+				const [successor] = await env.store.due(at(T1), 10);
+				assertEqual(
+					successor?.postponements,
+					0,
+					"a reschedule must create an incarnation with a count of 0 postponements",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a failure report keeps the count of postponements, also in the dead letter",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.postpone(polled.deliveryId, at(T1));
+
+				await env.store.markFailed(polled.deliveryId, new Error("boom"));
+				await expireClaims(env);
+				const [redelivered] = await env.store.due(at(T1), 10);
+				for (let i = 1; i < ceiling; i++) {
+					await env.store.markFailed(polled.deliveryId, new Error("boom"));
+				}
+				const [deadLetter] = await env.store.deadLetters();
+
+				assertEqual(
+					redelivered?.postponements,
+					1,
+					"a failure report must not change the count of postponements",
+				);
+				assertEqual(
+					deadLetter?.postponements,
+					1,
+					"the dead letter must keep the count of postponements",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
 			name: "a postponed deadline rejoins behind a deadline that became due during the postponement",
 			run: inEnv(async (env) => {
 				await env.run(async () => {
