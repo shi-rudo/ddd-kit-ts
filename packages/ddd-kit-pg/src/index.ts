@@ -1,6 +1,11 @@
 /** @module @shirudo/ddd-kit-pg */
 
 export {
+	PgCommandOutbox,
+	type PgCommandOutboxOptions,
+	type PgCommandTransport,
+} from "./pg-command-outbox";
+export {
 	PgDeadlineStore,
 	type PgDeadlineStoreOptions,
 } from "./pg-deadline-store";
