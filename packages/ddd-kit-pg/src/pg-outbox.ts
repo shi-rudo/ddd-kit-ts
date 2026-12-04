@@ -9,6 +9,10 @@ import {
 	type OutboxRecord,
 } from "@shirudo/ddd-kit";
 import { advisoryLockKey } from "./advisory-lock-key";
+import {
+	admitToEventSource,
+	type EventSourceTables,
+} from "./event-source-head";
 import { replaceNulBytes } from "./nul-byte";
 import type { PgEventCodec } from "./pg-event-codec";
 import {
@@ -397,137 +401,25 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 }
 
-/** Writes one candidate. The lock on the source head serializes its writers. */
+const OUTBOX_TABLES: EventSourceTables = {
+	heads: "ddd_kit_outbox_source_head",
+	records: "ddd_kit_outbox",
+	eventId: "event_id",
+};
+
 async function addOne<Evt extends AnyDomainEvent>(
 	candidate: EventCommitCandidate<Evt>,
 	event: AnyDomainEvent,
 	tx: PgQueryExecutor,
 ): Promise<void> {
 	const { source, position } = candidate;
-	await tx.query(
-		`INSERT INTO ddd_kit_outbox_source_head (aggregate_type, aggregate_id)
-		VALUES ($1, $2)
-		ON CONFLICT DO NOTHING`,
-		[source.aggregateType, source.aggregateId],
+	const admission = await admitToEventSource(
+		OUTBOX_TABLES,
+		{ eventId: event.eventId, source, position },
+		tx,
+		(reason) => rejected(event, reason),
 	);
-	const { rows: heads } = await tx.query<{
-		readonly head: string | null;
-		readonly last_commit_event_ids: ReadonlyArray<string>;
-		readonly ended: boolean;
-	}>(
-		`SELECT
-			last_eventful_aggregate_version::text AS head,
-			last_commit_event_ids,
-			ended
-		FROM ddd_kit_outbox_source_head
-		WHERE aggregate_type = $1 AND aggregate_id = $2
-		FOR UPDATE`,
-		[source.aggregateType, source.aggregateId],
-	);
-	const headRow = heads[0];
-	const head = headRow?.head == null ? null : Number(headRow.head);
-
-	const { rows: existing } = await tx.query<{
-		readonly aggregate_type: string;
-		readonly aggregate_id: string;
-		readonly aggregate_version: string;
-		readonly commit_sequence: number;
-		readonly commit_size: number;
-	}>(
-		`SELECT
-			aggregate_type,
-			aggregate_id,
-			aggregate_version::text AS aggregate_version,
-			commit_sequence,
-			commit_size
-		FROM ddd_kit_outbox
-		WHERE event_id = $1`,
-		[event.eventId],
-	);
-	const stored = existing[0];
-	if (stored !== undefined) {
-		const isExactRetry =
-			stored.aggregate_type === source.aggregateType &&
-			stored.aggregate_id === source.aggregateId &&
-			Number(stored.aggregate_version) === position.aggregateVersion &&
-			stored.commit_sequence === position.commitSequence &&
-			stored.commit_size === position.commitSize;
-		if (isExactRetry) return;
-		throw rejected(
-			event,
-			"its id already identifies another event, at another source or position",
-		);
-	}
-
-	// The record of the head commit can be gone after a purge. The head still
-	// names its events, so a retry of one stays a retry.
-	if (
-		position.aggregateVersion === head &&
-		headRow?.last_commit_event_ids.includes(event.eventId)
-	) {
-		return;
-	}
-
-	if (headRow?.ended === true) {
-		throw rejected(
-			event,
-			"the aggregate was removed, so its event source ended. Give a new " +
-				"aggregate a new id",
-		);
-	}
-	if (head !== null && position.aggregateVersion < head) {
-		throw rejected(
-			event,
-			`its aggregate version ${position.aggregateVersion} is below the head ` +
-				`${head} of the event source`,
-		);
-	}
-
-	let predecessor = head;
-	if (position.aggregateVersion === head) {
-		const { rows: commit } = await tx.query<{
-			readonly event_id: string;
-			readonly commit_sequence: number;
-			readonly commit_size: number;
-			readonly previous: string | null;
-		}>(
-			`SELECT
-				event_id,
-				commit_sequence,
-				commit_size,
-				previous_eventful_aggregate_version::text AS previous
-			FROM ddd_kit_outbox
-			WHERE aggregate_type = $1 AND aggregate_id = $2 AND aggregate_version = $3`,
-			[source.aggregateType, source.aggregateId, position.aggregateVersion],
-		);
-		const sibling = commit[0];
-		if (sibling !== undefined) {
-			if (sibling.commit_size !== position.commitSize) {
-				throw rejected(
-					event,
-					`aggregate version ${position.aggregateVersion} has commit size ` +
-						`${sibling.commit_size}, not ${position.commitSize}`,
-				);
-			}
-			const owner = commit.find(
-				(row) => row.commit_sequence === position.commitSequence,
-			);
-			if (owner !== undefined) {
-				throw rejected(
-					event,
-					`event "${owner.event_id}" already owns its source position`,
-				);
-			}
-			predecessor = sibling.previous === null ? null : Number(sibling.previous);
-		} else {
-			throw rejected(
-				event,
-				`aggregate version ${position.aggregateVersion} is the head of its ` +
-					"event source, and the head names other events",
-			);
-		}
-	}
-
+	if (admission.kind !== "new") return;
 	await tx.query(
 		`INSERT INTO ddd_kit_outbox (
 			event_id, aggregate_type, aggregate_id, aggregate_version, commit_sequence,
@@ -542,29 +434,12 @@ async function addOne<Evt extends AnyDomainEvent>(
 			position.aggregateVersion,
 			position.commitSequence,
 			position.commitSize,
-			predecessor,
+			admission.previousEventfulAggregateVersion,
 			event.type,
 			event.schemaVersion,
 			event.occurredAt.toISOString(),
 			JSON.stringify(event.payload),
 			JSON.stringify(event.metadata),
-		],
-	);
-	await tx.query(
-		`UPDATE ddd_kit_outbox_source_head
-		SET
-			last_commit_event_ids = CASE
-				WHEN last_eventful_aggregate_version = $3
-					THEN array_append(last_commit_event_ids, $4::text)
-				ELSE ARRAY[$4::text]
-			END,
-			last_eventful_aggregate_version = $3
-		WHERE aggregate_type = $1 AND aggregate_id = $2`,
-		[
-			source.aggregateType,
-			source.aggregateId,
-			position.aggregateVersion,
-			event.eventId,
 		],
 	);
 }
