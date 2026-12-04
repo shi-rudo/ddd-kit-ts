@@ -1,6 +1,8 @@
 import {
 	type AggregateIdentity,
 	type AnyDomainEvent,
+	type CommitPosition,
+	type CommittedDomainEvent,
 	type DeadLetterRecord,
 	type DispatchTrackingOutbox,
 	type EventCommitCandidate,
@@ -96,6 +98,9 @@ const OUTBOX_COLUMNS = `
  * exception: `endEventSources` deletes its delivered records, and
  * `markDispatched` deletes each later record of it. Never delete a row of
  * `ddd_kit_outbox_source_head` whose `ended` is true.
+ *
+ * `addForDeliveryByCaller` is for a caller that delivers the events itself, in
+ * the transaction of the commit. No dispatcher reads its records.
  */
 export class PgOutbox<Evt extends AnyDomainEvent>
 	implements DispatchTrackingOutbox<Evt, PgQueryExecutor>
@@ -125,17 +130,58 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		candidates: ReadonlyArray<EventCommitCandidate<Evt>>,
 		tx: PgQueryExecutor,
 	): Promise<void> {
-		const stored = candidates.map((candidate, index) => ({
+		for (const { candidate, event } of this.encoded("add", candidates)) {
+			await addOne(candidate, event, tx, "dispatcher");
+		}
+	}
+
+	/**
+	 * Stores the events of a commit that the caller delivers. The call applies
+	 * the rules of `add`. It returns each record that it stored, with the
+	 * predecessor link of its commit. No dispatcher reads these records.
+	 *
+	 * Deliver the returned records on the same `tx`, so that the delivery commits
+	 * together with the records. A retry of a stored event returns no record,
+	 * because the first call returned it.
+	 *
+	 * Use `add` or this call for one source, not the two. A pending record of
+	 * `add` does not hold back a record of this call. The receiver then sees the
+	 * order of the source in the predecessor links only.
+	 */
+	async addForDeliveryByCaller(
+		candidates: ReadonlyArray<EventCommitCandidate<Evt>>,
+		tx: PgQueryExecutor,
+	): Promise<ReadonlyArray<CommittedDomainEvent<Evt>>> {
+		const committed: CommittedDomainEvent<Evt>[] = [];
+		for (const { candidate, event } of this.encoded(
+			"addForDeliveryByCaller",
+			candidates,
+		)) {
+			const position = await addOne(candidate, event, tx, "caller");
+			if (position !== undefined) {
+				committed.push({
+					event: candidate.event,
+					source: candidate.source,
+					position,
+				});
+			}
+		}
+		return committed;
+	}
+
+	/** Encodes each event before the first write, so a bad event writes nothing. */
+	private encoded(
+		call: string,
+		candidates: ReadonlyArray<EventCommitCandidate<Evt>>,
+	) {
+		return candidates.map((candidate, index) => ({
 			candidate,
 			event: encodeStoredEvent(
 				candidate.event,
 				this.codec,
-				`PgOutbox.add candidates[${index}]`,
+				`PgOutbox.${call} candidates[${index}]`,
 			),
 		}));
-		for (const { candidate, event } of stored) {
-			await addOne(candidate, event, tx);
-		}
 	}
 
 	/**
@@ -407,11 +453,19 @@ const OUTBOX_TABLES: EventSourceTables = {
 	eventId: "event_id",
 };
 
+/** The status and the delivery time of a new record, by the party that delivers it. */
+const STATUS_OF_A_NEW_RECORD = {
+	dispatcher: "'pending', NULL",
+	caller: "'dispatched', now()",
+} as const;
+
+/** Stores one candidate. Returns its position, or nothing for a retry. */
 async function addOne<Evt extends AnyDomainEvent>(
 	candidate: EventCommitCandidate<Evt>,
 	event: AnyDomainEvent,
 	tx: PgQueryExecutor,
-): Promise<void> {
+	deliveredBy: keyof typeof STATUS_OF_A_NEW_RECORD,
+): Promise<CommitPosition | undefined> {
 	const { source, position } = candidate;
 	const admission = await admitToEventSource(
 		OUTBOX_TABLES,
@@ -419,14 +473,17 @@ async function addOne<Evt extends AnyDomainEvent>(
 		tx,
 		(reason) => rejected(event, reason),
 	);
-	if (admission.kind !== "new") return;
+	if (admission.kind !== "new") return undefined;
 	await tx.query(
 		`INSERT INTO ddd_kit_outbox (
 			event_id, aggregate_type, aggregate_id, aggregate_version, commit_sequence,
 			commit_size, previous_eventful_aggregate_version, event_type,
-			schema_version, occurred_at, payload, metadata
+			schema_version, occurred_at, payload, metadata, status, dispatched_at
 		)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb)`,
+		VALUES (
+			$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb, $12::jsonb,
+			${STATUS_OF_A_NEW_RECORD[deliveredBy]}
+		)`,
 		[
 			event.eventId,
 			source.aggregateType,
@@ -442,6 +499,11 @@ async function addOne<Evt extends AnyDomainEvent>(
 			JSON.stringify(event.metadata),
 		],
 	);
+	return {
+		...position,
+		previousEventfulAggregateVersion:
+			admission.previousEventfulAggregateVersion,
+	};
 }
 
 function positiveInteger(name: string, value: number): number {

@@ -204,6 +204,34 @@ isolation level, a record that a dispatcher acknowledges during the removal can
 stay. The source head keeps the aggregate id for ever, so keep personal data out
 of aggregate ids.
 
+### A writer that delivers the events itself
+
+An `OutboxWriter` can write the events to a delivery store of your own, in the
+transaction of the commit. `addForDeliveryByCaller` gives such a writer the rules
+of `add`. It returns each record that it stored, with the predecessor link of its
+commit.
+
+```ts
+const writer: OutboxWriter<OrderEvent, PgQueryExecutor> = {
+	add: async (candidates, tx) => {
+		const records = await outbox.addForDeliveryByCaller(candidates, tx);
+		await writeToYourStore(records, tx);
+	},
+	endEventSources: (sources, tx) => outbox.endEventSources(sources, tx),
+};
+```
+
+Deliver the returned records on the same `tx`. A retry of a stored event returns
+no record, because the first call returned it. If the delivery runs outside the
+transaction, a failure after the commit loses the events.
+
+No dispatcher reads these records. The table keeps them as delivered records, so
+the rules for old records and for a removed aggregate apply to them.
+
+Use `add` or this call for one aggregate, not the two. A pending record of
+`add` does not hold back a record of this call. The receiver then sees the order
+of an aggregate in the predecessor links only.
+
 ## Deadlines
 
 `PgDeadlineStore` runs every statement on its executor. Build one on the

@@ -54,6 +54,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an attempt. A partial index supports the order check of the claim. A
   dispatcher deadline cancels a poll in the database, and a claim that its
   caller aborted before the `COMMIT` rolls back.
+- `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
+  itself in the transaction of the commit. It applies the rules of `add` and
+  returns each record that it stored, with the predecessor link of its commit.
+  A retry of a stored event returns no record. No dispatcher reads these
+  records, and the end of their source deletes them.
 - `PgDeadlineStore`, `PgProjectionCheckpointStore`, and `PgSnapshotStore`, with
   their tables in `sql/`, and `fromPgPool` for the statements that need no
   transaction. The checkpoint locks name their table, like the other locks. One

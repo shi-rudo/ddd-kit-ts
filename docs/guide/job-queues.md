@@ -232,7 +232,9 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-job-on-commit.test.ts`.
 - **An event store of your own needs more.** `withDrainJobOnCommit` wraps an
   `OutboxWriter` that keeps the rules of the outbox contract. An application
   that writes its events to another table must keep those rules itself. See
-  [External Dispatchers](./outbox.md#external-dispatchers).
+  [External Dispatchers](./outbox.md#external-dispatchers). On PostgreSQL,
+  `PgOutbox.addForDeliveryByCaller` keeps the rules for such a writer, and
+  returns the records for its own delivery.
 
 ## A pg-boss worker runs a use case
 
