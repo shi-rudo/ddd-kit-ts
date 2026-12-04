@@ -30,14 +30,16 @@ import type { AggregateWriteIntent } from "./persistence-contract";
  * construct one `UnitOfWork` per operation (construction is trivially
  * cheap; the dependency object is the thing you share).
  */
-export function nestedUnitOfWorkError(): KitWiringError<"NESTED_UNIT_OF_WORK"> {
+export function nestedUnitOfWorkError(
+	className: string,
+): KitWiringError<"NESTED_UNIT_OF_WORK"> {
 	return new KitWiringError({
 		code: "NESTED_UNIT_OF_WORK",
 		message:
-			"UnitOfWork.run() was called while this instance is already running. " +
+			`${className}.run() was called while this instance is already running. ` +
 			"A nested run() would open an independent transaction, not join the " +
 			"outer one - merge the work into a single run() callback. For " +
-			"concurrent operations, construct one UnitOfWork per operation.",
+			`concurrent operations, construct one ${className} per operation.`,
 	});
 }
 

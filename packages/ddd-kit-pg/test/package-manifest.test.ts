@@ -10,4 +10,10 @@ describe("the package manifest", () => {
 		expect(manifest.peerDependencies["@shirudo/ddd-kit"]).toBeDefined();
 		expect(manifest.dependencies?.["@shirudo/ddd-kit"]).toBeUndefined();
 	});
+
+	it("needs pg-boss only for its tests, so a consumer installs no job queue", () => {
+		expect(manifest.devDependencies["pg-boss"]).toMatch(/^\d+\.\d+\.\d+$/);
+		expect(manifest.dependencies?.["pg-boss"]).toBeUndefined();
+		expect(manifest.peerDependencies["pg-boss"]).toBeUndefined();
+	});
 });

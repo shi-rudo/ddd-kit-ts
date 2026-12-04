@@ -1,0 +1,230 @@
+import { createHash } from "node:crypto";
+import {
+	type AnyDomainEvent,
+	ConcurrencyConflictError,
+	createDomainEvent,
+	createIntegrationMessage,
+	DomainError,
+	encodeIntegrationMessage,
+	type IntegrationMessage,
+	withIdempotentCommit,
+} from "@shirudo/ddd-kit";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { PgIdempotencyStore } from "../../src/pg-idempotency-store";
+import { PgOutbox } from "../../src/pg-outbox";
+import { PgTransactionScope } from "../../src/pg-transaction-scope";
+import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
+import { integrationMessageJobHandler } from "./integration-message-job-handler";
+import type { IntegrationMessageJob } from "./pg-boss-sink";
+import { type RunningPgBoss, startPgBoss } from "./running-pg-boss";
+
+class DigestClosedError extends DomainError<"DIGEST_CLOSED"> {
+	constructor() {
+		super({
+			code: "DIGEST_CLOSED",
+			message: "The digest is closed and takes no further entry",
+		});
+	}
+}
+
+describe("integrationMessageJobHandler", () => {
+	let running: RunningPgBoss;
+	let database: IsolatedSchema;
+	let scope: PgTransactionScope;
+	let outbox: PgOutbox<AnyDomainEvent>;
+
+	beforeEach(async () => {
+		running = await startPgBoss();
+		await running.boss.createQueue("notes-dead");
+		await running.boss.createQueue("notes", {
+			deadLetter: "notes-dead",
+			retryLimit: 2,
+		});
+		database = await openIsolatedSchema();
+		await database.applySql("idempotency.sql");
+		await database.applySql("outbox.sql");
+		await database.pool.query("CREATE TABLE digest_entry (text text NOT NULL)");
+		scope = new PgTransactionScope(database.pool);
+		outbox = new PgOutbox<AnyDomainEvent>({ pool: database.pool });
+	});
+
+	afterEach(async () => {
+		await running.teardown();
+		await database.teardown();
+	});
+
+	const noteWritten = (text: string) =>
+		createIntegrationMessage(
+			{
+				event: createDomainEvent("NoteWritten", { text }),
+				source: { aggregateType: "Note", aggregateId: "note-1" },
+				position: {
+					aggregateVersion: 1,
+					commitSequence: 0,
+					commitSize: 1,
+					previousEventfulAggregateVersion: null,
+				},
+			},
+			(event) => ({
+				type: "note.written",
+				version: 1,
+				payload: event.payload,
+			}),
+		);
+
+	// #region idempotent-use-case
+	/** Adds the text of a note to the digest, one time for a message. */
+	const addToDigest = (message: IntegrationMessage, signal: AbortSignal) =>
+		withIdempotentCommit(
+			{ scope, outbox, idempotency: new PgIdempotencyStore(), signal },
+			{
+				key: `digest:${message.messageId}`,
+				fingerprint: createHash("sha256")
+					.update(JSON.stringify(message.payload))
+					.digest("hex"),
+			},
+			async (tx) => {
+				await tx.query("INSERT INTO digest_entry (text) VALUES ($1)", [
+					(message.payload as { text: string }).text,
+				]);
+			},
+		);
+	// #endregion idempotent-use-case
+
+	const digest = async () =>
+		(await database.pool.query("SELECT text FROM digest_entry")).rows.map(
+			(row) => row.text,
+		);
+
+	const startWorker = (
+		react: (message: IntegrationMessage, signal: AbortSignal) => Promise<void>,
+	) =>
+		running.boss.work<IntegrationMessageJob>(
+			"notes",
+			{ perJobResults: true, pollingIntervalSeconds: 0.5 },
+			integrationMessageJobHandler(react),
+		);
+
+	const send = (message: IntegrationMessage) =>
+		running.boss.send(
+			"notes",
+			{ body: encodeIntegrationMessage(message) },
+			{ id: message.messageId },
+		);
+
+	const jobWithId = (id: string) => running.boss.getJobById("notes", id);
+	const stateOfJob = async (id: string) => (await jobWithId(id))?.state;
+	const deadLetters = () =>
+		running.boss.findJobs<IntegrationMessageJob>("notes-dead");
+
+	it("commits the write of a use case one time when pg-boss delivers its job two times", async () => {
+		const message = noteWritten("first");
+		const replays: boolean[] = [];
+		await startWorker(async (delivered, signal) => {
+			const { replayed } = await addToDigest(delivered, signal);
+			replays.push(replayed);
+			if (!replayed) {
+				throw new Error("the worker failed after the commit of the use case");
+			}
+		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(replays).toEqual([false, true]);
+		expect(await digest()).toEqual(["first"]);
+	});
+
+	it("delivers a job again after its use case failed with a retryable conflict", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(async (delivered, signal) => {
+			attempts += 1;
+			if (attempts === 1) {
+				throw new ConcurrencyConflictError({
+					identity: { aggregateType: "Digest", aggregateId: "digest-1" },
+					expectedVersion: 0,
+					reason: "stale_version",
+					actualVersion: 1,
+				});
+			}
+			await addToDigest(delivered, signal);
+		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(attempts).toBe(2);
+		expect(await digest()).toEqual(["first"]);
+	});
+
+	it("delivers a job again after a timeout of its use case, also when the cause of the timeout is not retryable", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(async (delivered, signal) => {
+			attempts += 1;
+			if (attempts === 1) {
+				const timeout = new DOMException(
+					"the digest timed out",
+					"TimeoutError",
+				);
+				Object.defineProperty(timeout, "cause", {
+					value: new DigestClosedError(),
+				});
+				throw timeout;
+			}
+			await addToDigest(delivered, signal);
+		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(attempts).toBe(2);
+		expect(await deadLetters()).toEqual([]);
+	});
+
+	it("moves a job to the dead letter queue after a failure that is not retryable, and makes no further attempt", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(async () => {
+			attempts += 1;
+			throw new DigestClosedError();
+		});
+
+		await send(message);
+
+		await expect.poll(deadLetters, { timeout: 4_000 }).toHaveLength(1);
+		expect(await deadLetters()).toMatchObject([
+			{ data: { body: encodeIntegrationMessage(message) } },
+		]);
+		expect(await jobWithId(message.messageId)).toMatchObject({
+			state: "failed",
+			retryCount: 0,
+			output: { code: "DIGEST_CLOSED" },
+		});
+		expect(attempts).toBe(1);
+	});
+
+	it("moves a job that holds no valid integration message to the dead letter queue, and does not run the use case", async () => {
+		let attempts = 0;
+		await startWorker(async () => {
+			attempts += 1;
+		});
+
+		const jobId = await running.boss.send("notes", { body: "{" });
+
+		await expect.poll(deadLetters, { timeout: 4_000 }).toHaveLength(1);
+		expect(await jobWithId(jobId ?? "")).toMatchObject({
+			state: "failed",
+			retryCount: 0,
+			output: { code: "INVALID_INTEGRATION_MESSAGE" },
+		});
+		expect(attempts).toBe(0);
+	});
+});

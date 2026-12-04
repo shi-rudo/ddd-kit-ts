@@ -472,7 +472,8 @@ transaction is retryable. So a retry loop or a delivery worker that reads
 inside the transaction after the work, such as the outbox write, gives
 `"not-committed"`. For a failed commit, the scope states the outcome; see
 [TransactionScope](/guide/outbox#transactionscope). To make a command safe
-for a second run, see [Idempotency](/guide/idempotency).
+for a second run, use `IdempotentUnitOfWork`; see
+[Idempotency](/guide/idempotency#with-a-unit-of-work).
 
 A scope that retries, such as `RetryingTransactionScope`, runs the callback
 again in a new transaction. `run()` labels a failure by the attempt that

@@ -519,7 +519,8 @@ The dispatcher has a narrow contract:
   (`FOR UPDATE SKIP LOCKED`, leases, visibility timeouts, or equivalent).
 
 For cron and serverless runtimes, call `drainOnce()` instead of running a
-permanent loop:
+permanent loop. [Job Queues](./job-queues.md) shows a job of pg-boss that
+starts the pass.
 
 ```ts
 const result = await dispatcher.drainOnce(AbortSignal.timeout(25_000));
@@ -596,13 +597,15 @@ const dispatcher = new OutboxDispatcher({
   classifyFailure: (error) => {
     if (isTransportOutage(error)) return "transient";
     if (isPermanentDeliveryError(error)) return "permanent";
-    return "unknown";
+    return classifyDeliveryFailure(error);
   },
 });
 ```
 
 `transient` failures back off but do not consume the poison-message budget.
-`permanent` and safely conservative `unknown` failures do. The shared default
+`permanent` and safely conservative `unknown` failures do. A custom
+classifier replaces the default rule. So give each error that it does not
+name to `classifyDeliveryFailure`, which is the default rule. It
 walks the error cause chain, and the nearest marker decides: native
 `TimeoutError` and `retryable: true` are transient, while `retryable: false`
 is permanent. Unmapped errors remain unknown. A sink that runs a unit of work
@@ -839,6 +842,10 @@ array order of one `withCommit` call as a cross-aggregate contract.
 If another system already owns delivery, implement only `OutboxWriter`.
 `withCommit` does not care whether delivery is done by the kit dispatcher,
 Debezium, a delivery library, or a platform outbox.
+
+A job queue is a different case. It does not replace the outbox: the kit
+dispatcher stays, and the queue starts its passes or carries its messages. See
+[Job Queues](./job-queues.md).
 
 ```ts
 import type { AnyDomainEvent, OutboxWriter } from "@shirudo/ddd-kit";

@@ -535,6 +535,10 @@ immutable. Run one kit version per process during a cutover.
   `classifyFailure` policy. `eventBusSink` delivers to the in-process bus.
   `outboxWriterAcceptingEventLoss()` names a setup without delivery
   reliability. `createOutboxContractTests` proves an outbox adapter.
+- `classifyDeliveryFailure` is the default rule of the `classifyFailure`
+  policy. A custom classifier calls it for each error that it does not name,
+  and a worker of an external job queue uses it to decide between a retry and
+  a dead letter.
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
   The events of one commit of a state-stored aggregate share the version of
@@ -590,6 +594,15 @@ immutable. Run one kit version per process during a cutover.
   key alone. The transactional suite proves that a claim is atomic for
   concurrent claimers when the harness declares `providesOverlappingRuns`:
   a claim of a key that an open transaction holds never claims the key again.
+- `IdempotentUnitOfWork` runs a use case with repositories at most one time
+  for each idempotency key. `run(request, work, options)` claims the key,
+  runs the work, and stores its outcome in the transaction of the write. A
+  run of a completed key returns the stored outcome and calls neither the
+  work nor a repository factory. The deps type is `IdempotentUnitOfWorkDeps`
+  for a transactional store and `LeasedIdempotentUnitOfWorkDeps` for a leased
+  store. If a leased store loses its lease before the commit, the run rejects
+  with a `CommitError` whose `commitOutcome` is `"not-committed"`. See
+  [With a unit of work](docs/guide/idempotency.md#with-a-unit-of-work).
 - Projections: the `ProjectionCheckpointStore` port, the `Projector` runner,
   `InMemoryProjectionCheckpointStore`, `projectionFromHandlers`, and
   `createProjectionCheckpointStoreContractTests`. The projector rejects a gap
@@ -650,6 +663,12 @@ immutable. Run one kit version per process during a cutover.
   experimental: a minor release can change them in a breaking way.
 - New guides: command idempotency, deadlines, money, sagas, and the v3
   migration guide.
+- The guide "Job Queues" states the boundary between the kit and a job queue.
+  It shows the wirings with pg-boss: a job that starts a poll loop, a sink
+  that sends each event as a job, a drain job in the write transaction, a
+  worker that runs a use case from a message, and a transport that sends each
+  command of a saga as a job. The tests of the Postgres package run each
+  wiring against PostgreSQL and pg-boss.
 - CI runs the whole test suite in Bun and imports the packed package there.
 - CI runs the package in Cloudflare `workerd` and in the Vercel Edge Runtime,
   and it builds the documentation.

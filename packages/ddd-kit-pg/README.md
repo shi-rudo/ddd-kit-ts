@@ -91,6 +91,7 @@ schemas with tables of their own do not.
 | `PgIdempotencyStore` | `sql/idempotency.sql` |
 | `PgEventStore` | `sql/event-stream.sql` |
 | `PgOutbox` | `sql/outbox.sql` |
+| `PgCommandOutbox` | `sql/command-outbox.sql` |
 | `PgDeadlineStore` | `sql/deadline.sql` |
 | `PgProjectionCheckpointStore` | `sql/projection-checkpoint.sql` |
 | `PgSnapshotStore` | `sql/snapshot.sql` |
@@ -203,6 +204,72 @@ record of the aggregate stays. Run the removal at READ COMMITTED. At a snapshot
 isolation level, a record that a dispatcher acknowledges during the removal can
 stay. The source head keeps the aggregate id for ever, so keep personal data out
 of aggregate ids.
+
+### A writer that delivers the events itself
+
+An `OutboxWriter` can write the events to a delivery store of your own, in the
+transaction of the commit. `addForDeliveryByCaller` gives such a writer the rules
+of `add`. It returns each record that it stored, with the predecessor link of its
+commit.
+
+```ts
+const writer: OutboxWriter<OrderEvent, PgQueryExecutor> = {
+	add: async (candidates, tx) => {
+		const records = await outbox.addForDeliveryByCaller(candidates, tx);
+		await writeToYourStore(records, tx);
+	},
+	endEventSources: (sources, tx) => outbox.endEventSources(sources, tx),
+};
+```
+
+Deliver the returned records on the same `tx`. A retry of a stored event returns
+no record, because the first call returned it. If the delivery runs outside the
+transaction, a failure after the commit loses the events.
+
+No dispatcher reads these records. The table keeps them as delivered records, so
+the rules for old records and for a removed aggregate apply to them.
+
+Use `add` or this call for one aggregate, not the two. A pending record of
+`add` does not hold back a record of this call. The receiver then sees the order
+of an aggregate in the predecessor links only.
+
+## Command outbox
+
+`PgCommandOutbox` is the `CommandOutboxWriter` of the package. It has no
+dispatcher. A transport of yours stores the commands for their delivery, for
+example as jobs of a queue that keeps its jobs in the same database.
+
+```ts
+import { PgCommandOutbox } from "@shirudo/ddd-kit-pg";
+
+const commandOutbox = new PgCommandOutbox<PaymentCommand>({
+	transport: {
+		send: async (commits, tx) => {
+			for (const { messages } of commits) {
+				await writeToYourQueue(messages, tx);
+			}
+		},
+	},
+});
+const outbox = routeEventsToCommandOutbox(commandOutbox, commandsOfEvent);
+```
+
+For each commit, the outbox stores a receipt: the origin of the commit and a
+fingerprint of its command messages. The receipt holds no command. The outbox
+then calls `send` one time with the new commits of the call, in input order.
+Write on the `tx` of `send`, so that the commands commit or roll back with their
+receipts. If the transport writes outside the transaction, a failure after the
+commit loses the commands.
+
+A retry of a stored commit sends nothing. A stored origin that comes with other
+command messages, another source, or another position is rejected. The key order
+inside a command does not change its fingerprint.
+
+The table keeps each receipt, also after `endEventSources`. Delete old receipts
+with your own job, by `created_at`. `add` then rejects a late retry of such a
+commit, unless the commit is the head of its source. Never delete a row of
+`ddd_kit_command_outbox_source_head` whose `ended` is true: the removed aggregate
+could then come back under its old id.
 
 ## Deadlines
 

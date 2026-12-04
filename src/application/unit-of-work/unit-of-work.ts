@@ -695,8 +695,8 @@ export interface UnitOfWorkDeps<
  * `NESTED_UNIT_OF_WORK` - that covers genuine nesting AND two
  * concurrent requests sharing one instance, which is the same bug in
  * different clothes. Construct one `UnitOfWork` per operation
- * (construction stores one reference; the shareable singleton is the
- * deps object). Sequential reuse of an instance is fine.
+ * (construction is cheap; the shareable singleton is the deps object).
+ * Sequential reuse of an instance is fine.
  *
  * **Error pass-through:** an error thrown by the work callback (a
  * repository's `ConcurrencyConflictError`, a `DomainError`, anything)
@@ -732,9 +732,11 @@ export class UnitOfWork<
 	TCtx,
 	TDefinitions extends Record<string, unknown>,
 > {
-	private _active = false;
+	private readonly runner: UnitOfWorkRunner<Evt, TCtx, TDefinitions>;
 
-	constructor(private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>) {}
+	constructor(private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>) {
+		this.runner = new UnitOfWorkRunner(deps, "UnitOfWork");
+	}
 
 	/**
 	 * Execute one unit of work: open the transaction, hand the callback
@@ -748,6 +750,58 @@ export class UnitOfWork<
 		) => Promise<R>,
 		options?: RunOptions,
 	): Promise<R> {
+		return this.runner.run(
+			this.deps.scope,
+			(_tx, tracked) => tracked(work),
+			options,
+			undefined,
+		);
+	}
+}
+
+/**
+ * Runs a work callback with the repositories of one attempt, then validates
+ * the tracking and flushes the registered writes. An attempt calls it at most
+ * one time.
+ */
+export type TrackedWork<TRepos> = <R>(
+	work: (context: UnitOfWorkContext<TRepos>) => Promise<R>,
+) => Promise<R>;
+
+/**
+ * The run path of a unit of work. One runner owns the rule that its instance
+ * runs one operation at a time.
+ */
+export class UnitOfWorkRunner<
+	Evt extends AnyDomainEvent,
+	TCtx,
+	TDefinitions extends Record<string, unknown>,
+> {
+	private active = false;
+
+	/** `className` is the class that the errors of a run name. */
+	constructor(
+		private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>,
+		private readonly className: string,
+	) {}
+
+	/**
+	 * Runs `attemptWork` for each attempt of `scope`, inside its transaction.
+	 * The result of `attemptWork` is the result of the run.
+	 *
+	 * A scope can raise a failure of its own inside the transaction, after the
+	 * work of the attempt. `failureBeforeCommit` returns that failure of the
+	 * last attempt, so that the run reports it as not committed.
+	 */
+	public async run<TOut>(
+		scope: TransactionScope<TCtx>,
+		attemptWork: (
+			tx: TCtx,
+			tracked: TrackedWork<RepositoriesOf<TDefinitions>>,
+		) => Promise<TOut>,
+		options: RunOptions | undefined,
+		failureBeforeCommit: (() => unknown) | undefined,
+	): Promise<TOut> {
 		// Pre-flight: an already-aborted caller rejects with the signal's
 		// reason before opening a transaction (no callback runs). Placed
 		// before the active-guard so a doubly-bad call (aborted signal on an
@@ -757,13 +811,13 @@ export class UnitOfWork<
 		if (options?.signal?.aborted) {
 			throw abortReason(
 				options.signal,
-				"UnitOfWork.run aborted before opening a transaction",
+				`${this.className}.run aborted before opening a transaction`,
 			);
 		}
-		if (this._active) {
-			throw nestedUnitOfWorkError();
+		if (this.active) {
+			throw nestedUnitOfWorkError(this.className);
 		}
-		this._active = true;
+		this.active = true;
 
 		let session: Session<Evt> | undefined;
 		// Every session of the run, so that the run can end them all: a
@@ -775,11 +829,11 @@ export class UnitOfWork<
 		let attempt = startAttempt();
 
 		try {
-			return await withCheckedCommit<Evt, R, TCtx>(
+			return await withCheckedCommit<Evt, TOut, TCtx>(
 				{
 					outbox: this.deps.outbox,
 					bus: this.deps.bus,
-					scope: this.deps.scope,
+					scope,
 					onPublishError: this.deps.onPublishError,
 					onPersisted: this.deps.onPersisted,
 					onPersistError: this.deps.onPersistError,
@@ -804,15 +858,21 @@ export class UnitOfWork<
 					attempt = current;
 
 					try {
-						const repositories = this.buildRepositories(tx, s);
-						const context = makeContext(repositories, s, options?.signal);
-						const result = await work(context);
-						// Validate tracking before sealing: a loaded aggregate that
-						// changed without update intent would otherwise be lost.
-						// Throws inside
-						// the transaction, so the unit of work rolls back.
-						s.assertReadyToCommit();
-						await s.flush(tx);
+						const tracked: TrackedWork<RepositoriesOf<TDefinitions>> = async (
+							work,
+						) => {
+							const repositories = this.buildRepositories(tx, s);
+							const context = makeContext(repositories, s, options?.signal);
+							const result = await work(context);
+							// Validate tracking before sealing: a loaded aggregate that
+							// changed without update intent would otherwise be lost.
+							// Throws inside
+							// the transaction, so the unit of work rolls back.
+							s.assertReadyToCommit();
+							await s.flush(tx);
+							return result;
+						};
+						const result = await attemptWork(tx, tracked);
 						// The flush closes registration and may yield to the event
 						// loop. Re-check before the transaction may commit: leaked
 						// work that changed a registered aggregate, or that tried to
@@ -855,10 +915,19 @@ export class UnitOfWork<
 				},
 			);
 		} catch (error) {
+			const raisedByScope = failureBeforeCommit?.();
+			if (
+				raisedByScope !== undefined &&
+				attempt.workCompleted &&
+				!attempt.failedBeforeCommit
+			) {
+				attempt.failedBeforeCommit = true;
+				attempt.failureBeforeCommit = raisedByScope;
+			}
 			throw classifyRunError(error, attempt, options?.signal);
 		} finally {
 			for (const ended of sessions) ended.end();
-			this._active = false;
+			this.active = false;
 		}
 	}
 

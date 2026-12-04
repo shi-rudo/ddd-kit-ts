@@ -100,6 +100,11 @@ export {
 	CommitError,
 	RollbackError,
 } from "./application/unit-of-work/errors";
+export {
+	IdempotentUnitOfWork,
+	type IdempotentUnitOfWorkDeps,
+	type LeasedIdempotentUnitOfWorkDeps,
+} from "./application/unit-of-work/idempotent-unit-of-work";
 export type {
 	AggregatePersistenceWrite,
 	AggregateWriteIntent,
@@ -277,10 +282,11 @@ export {
 } from "./errors/kit-errors";
 export { nearestRetryableMarker } from "./errors/retryable-marker";
 export type { ExecutionContext } from "./internal/async/execution";
-export type {
-	DeliveryFailureAssessment,
-	DeliveryFailureClassifier,
-	DeliveryFailureKind,
+export {
+	classifyDeliveryFailure,
+	type DeliveryFailureAssessment,
+	type DeliveryFailureClassifier,
+	type DeliveryFailureKind,
 } from "./internal/delivery-failure";
 // JSON proof for an adapter that stores plain data as JSON
 export { assertJsonSafe } from "./internal/json-value";
