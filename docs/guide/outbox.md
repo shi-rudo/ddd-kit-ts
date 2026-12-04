@@ -530,8 +530,15 @@ if (result === "stopped") {
 }
 ```
 
-Overlapping `drainOnce()` calls on the same dispatcher instance join the
-in-flight pass instead of starting a competing pass.
+A `drainOnce()` call during a pass of the same dispatcher instance starts no
+competing pass. The call waits for the next pass, which starts when the pass
+in flight ends. All the calls that arrive during one pass share the next
+pass. So each call gets a read that starts after the call, and `"drained"`
+includes a record that a commit stored before the call.
+
+The next pass runs with the signal of the first call that waits for it. The
+signal of each other call ends only the wait of that call, and that call
+then resolves with `"stopped"`.
 
 ## Dispatch Tracking And Dead Letters
 

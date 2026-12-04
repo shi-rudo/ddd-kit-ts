@@ -17,10 +17,10 @@ export interface PollLoopOptions {
  * `DeadlineProcessor`, so the operationally tricky parts exist exactly
  * once: the never-rejecting `run(signal)` cadence (idle sleep when
  * drained, jittered streak backoff when stopped), the reentrancy-safe
- * `drainOnce` that joins an in-flight pass instead of starting a
- * competing one, and option validation. Subclasses implement one thing: {@link pass}, the
- * delivery semantics of their port. Internal plumbing, not exported
- * from the package entries.
+ * `drainOnce` that runs one pass at a time, and option validation.
+ * Subclasses implement one thing: {@link pass}, the delivery semantics
+ * of their port. Internal plumbing, not exported from the package
+ * entries.
  */
 export abstract class PollLoop {
 	protected readonly batchSize: number;
@@ -37,8 +37,13 @@ export abstract class PollLoop {
 	 */
 	protected consecutiveFailures = 0;
 
-	/** In-flight pass; overlapping drainOnce calls join it. */
 	private inFlightPass?: Promise<"drained" | "stopped">;
+
+	/**
+	 * The pass that starts when the pass in flight ends. All the calls that
+	 * arrive during the pass in flight share it.
+	 */
+	private nextPass?: Promise<"drained" | "stopped">;
 
 	protected constructor(context: string, options: PollLoopOptions) {
 		const batchSize = options.batchSize ?? 32;
@@ -80,9 +85,15 @@ export abstract class PollLoop {
 	/**
 	 * Single pass for cron triggers and serverless runtimes; returns
 	 * without sleeping (the tick cadence is the retry pacing; only
-	 * `run` sleeps the backoff). Reentrancy-safe: a call during an
-	 * in-flight pass joins it, and the joining call's own `signal`
-	 * still ends its wait while the pass runs on for its owner.
+	 * `run` sleeps the backoff).
+	 *
+	 * Reentrancy-safe: a call during an in-flight pass starts no competing
+	 * pass. It waits for the next pass, which starts when the pass in flight
+	 * ends. The pass in flight can have made its last read before the call,
+	 * so its answer does not cover a record that was stored between the two.
+	 * All the calls that arrive during one pass share the next pass. The next
+	 * pass runs with the `signal` of the first of these calls. The `signal`
+	 * of each other call ends only the wait of that call.
 	 *
 	 * With producers that keep the backlog non-empty, "until drained"
 	 * can outlast a bounded invocation: pass a `signal` wired to your
@@ -91,16 +102,30 @@ export abstract class PollLoop {
 	 * the next tick.
 	 */
 	async drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped"> {
-		if (this.inFlightPass !== undefined) {
-			return joinWithoutBlockingOnAbort(this.inFlightPass, signal);
+		// The next pass comes first: when a pass ends, no pass is in flight
+		// until the next pass starts, and a call in that gap must not start
+		// a competing pass.
+		if (this.nextPass === undefined) {
+			const inFlight = this.inFlightPass;
+			if (inFlight === undefined) return this.startPass(signal);
+			if (signal?.aborted) return "stopped";
+			const startNextPass = (): Promise<"drained" | "stopped"> => {
+				this.nextPass = undefined;
+				return this.startPass(signal);
+			};
+			this.nextPass = inFlight.then(startNextPass, startNextPass);
 		}
+		return joinWithoutBlockingOnAbort(this.nextPass, signal);
+	}
+
+	private startPass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const pass = this.pass(signal);
 		this.inFlightPass = pass;
-		try {
-			return await pass;
-		} finally {
-			this.inFlightPass = undefined;
-		}
+		const clear = (): void => {
+			if (this.inFlightPass === pass) this.inFlightPass = undefined;
+		};
+		void pass.then(clear, clear);
+		return pass;
 	}
 
 	/** Backoff for the current consecutive-failure streak. */

@@ -882,7 +882,7 @@ describe("DeadlineProcessor", () => {
 		expect(reported).toContain(handlerError);
 	});
 
-	it("a drainOnce call during an in-flight pass joins it instead of double-delivering", async () => {
+	it("a drainOnce call during an in-flight pass waits for the next pass instead of double-delivering", async () => {
 		const store = await seeded([{ key: "a" }]);
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
@@ -904,6 +904,53 @@ describe("DeadlineProcessor", () => {
 		expect(await first).toBe("drained");
 		expect(await second).toBe("drained");
 		expect(handled).toEqual(["a"]);
+	});
+
+	it("delivers a deadline that became due after the last read of a pass, before a call that arrived after it answers", async () => {
+		const inner = new InMemoryDeadlineStore<Payload>();
+		let reads = 0;
+		let releaseFirstRead = () => {};
+		const firstReadMayReturn = new Promise<void>((resolve) => {
+			releaseFirstRead = resolve;
+		});
+		let firstReadTookItsPage = () => {};
+		const firstReadTaken = new Promise<void>((resolve) => {
+			firstReadTookItsPage = resolve;
+		});
+		const store: DeadlineStore<Payload> = {
+			...countingStore(inner),
+			due: async (now, limit) => {
+				reads += 1;
+				const page = await inner.due(now, limit);
+				if (reads === 1) {
+					firstReadTookItsPage();
+					await firstReadMayReturn;
+				}
+				return page;
+			},
+		};
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			handler: async (deadline) => {
+				handled.push(deadline.key);
+			},
+		});
+		const passThatReadBeforeTheSchedule = processor.drainOnce();
+		await firstReadTaken;
+		await inner.schedule({
+			processName: "s",
+			key: "a",
+			dueAt: at(T0),
+			payload: { kind: "a" },
+		});
+
+		const callAfterTheSchedule = processor.drainOnce();
+		releaseFirstRead();
+
+		expect(await callAfterTheSchedule).toBe("drained");
+		expect(handled).toEqual(["a"]);
+		expect(await passThatReadBeforeTheSchedule).toBe("drained");
 	});
 
 	it("run(signal) shuts down gracefully even while a joined signal-less pass is mid-flight", async () => {
