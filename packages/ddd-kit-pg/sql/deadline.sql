@@ -13,6 +13,7 @@ CREATE TABLE ddd_kit_deadline (
 	payload jsonb,
 	status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'dead')),
 	attempts integer NOT NULL DEFAULT 0,
+	postponements integer NOT NULL DEFAULT 0,
 	last_error text
 );
 

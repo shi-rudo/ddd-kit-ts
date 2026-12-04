@@ -19,6 +19,8 @@ export interface DueDeadline<TPayload = unknown> {
 	readonly payload: TPayload;
 	/** Failed delivery attempts so far (see `markFailed`). */
 	readonly attempts: number;
+	/** Postponements of this incarnation so far (see `postpone`). */
+	readonly postponements: number;
 }
 
 /** A deadline that exhausted its delivery attempts; see {@link DeadlineStore.deadLetters}. */
@@ -74,6 +76,8 @@ export interface DeadLetterDeadline<TPayload = unknown>
  * past its attempt ceiling. A deadline that failed and stays pending
  * must not hold the head of the next page: the poll loop postpones it
  * via `postpone`, and `due` returns the other deadlines in the meantime.
+ * The store counts the postponements of each incarnation, so the poll
+ * loop can postpone longer after each failure.
  *
  * Run one logical poller per store unless your adapter's `due` claims
  * records for competing pollers; the same rule as the outbox
@@ -101,7 +105,8 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * Schedules (or reschedules) the deadline at `(processName, key)`: at most
 	 * one pending deadline exists per address, and scheduling an
 	 * occupied address replaces its due time, payload, attempt count,
-	 * and incarnation. Called inside the write transaction.
+	 * postponement count, and incarnation. Called inside the write
+	 * transaction.
 	 */
 	schedule(deadline: {
 		processName: string;
@@ -169,12 +174,14 @@ export interface DeadlineStore<TPayload = unknown> {
 
 	/**
 	 * Postpones the incarnation: `due` does not return it before `until`.
-	 * The call counts no attempt and keeps `dueAt`. A later call replaces
-	 * the postponement, and `until` at or before `dueAt` ends it. A no-op
-	 * for unknown, delivered, replaced, and dead-lettered ids. A
-	 * reschedule creates an incarnation without a postponement. A failure
-	 * report keeps the postponement, also when it completes late. The
-	 * bundled processor always supplies `context`.
+	 * The call counts one postponement, counts no attempt, and keeps
+	 * `dueAt`. A later call replaces the postponement, and `until` at or
+	 * before `dueAt` ends it; each of these calls counts. A no-op for
+	 * unknown, delivered, replaced, and dead-lettered ids. A reschedule
+	 * creates an incarnation without a postponement and with a count of
+	 * `0`. A failure report keeps the postponement and its count, also
+	 * when it completes late. The bundled processor always supplies
+	 * `context`.
 	 */
 	postpone(
 		deliveryId: string,

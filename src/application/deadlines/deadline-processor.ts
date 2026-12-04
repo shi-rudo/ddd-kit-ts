@@ -1,3 +1,4 @@
+import { computeBackoffDelay } from "../../internal/async/backoff";
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
@@ -93,12 +94,22 @@ export interface DeadlineProcessorOptions<TPayload> {
 	maxDelayMs?: number;
 
 	/**
-	 * How long a deadline whose delivery failed stays postponed before the
-	 * processor delivers it again. The delay starts at the failure and is the
-	 * same for each failure of each deadline. A pass delivers a deadline at
-	 * most one time, so `0` means the next pass. Default `1000`ms.
+	 * How long a deadline stays postponed after its first failed delivery.
+	 * The delay starts at the failure. It doubles for each later failed
+	 * delivery of the same deadline, with jitter, up to
+	 * `maxRedeliveryDelayMs`. A pass delivers a deadline at most one time, so
+	 * `0` means the next pass. Default `1000`ms.
 	 */
 	redeliveryDelayMs?: number;
+
+	/**
+	 * Ceiling for the redelivery delay. It must not be below
+	 * `redeliveryDelayMs`; the same value gives a delay that does not grow.
+	 * Deadlines that keep failing take the processor for the sum of their
+	 * handler times one time per ceiling, so keep the ceiling far above that
+	 * sum. Default `3600000`ms (1 hour).
+	 */
+	maxRedeliveryDelayMs?: number;
 
 	/**
 	 * Maximum time to await one deadline handler. The handler receives the same
@@ -128,8 +139,8 @@ export interface DeadlineProcessorOptions<TPayload> {
 	classifyFailure?: DeliveryFailureClassifier;
 
 	/**
-	 * Jitter source for the failure backoff, injectable for
-	 * deterministic tests. Default `Math.random`.
+	 * Jitter source for the failure backoff and for the redelivery delay,
+	 * injectable for deterministic tests. Default `Math.random`.
 	 */
 	random?: () => number;
 
@@ -144,16 +155,20 @@ export interface DeadlineProcessorOptions<TPayload> {
 	clock?: () => Date;
 }
 
+const DEFAULT_MAX_REDELIVERY_DELAY_MS = 3_600_000;
+
 /**
  * The hardened delivery loop for {@link DeadlineStore}: poll due
  * deadlines, hand each one to the handler, acknowledge or report the
  * failure. The delivery semantics are deliberately simpler than the
  * outbox dispatcher's, because deadlines carry no ordering: a HANDLER
  * failure never stops the pass. The processor reports a failure that
- * counts via `markFailed`, postpones the deadline by `redeliveryDelayMs`
- * when it stays pending, and its neighbors keep flowing in the same pass.
- * So a deadline that keeps failing delays only itself, also when a full
- * batch of such deadlines is due.
+ * counts via `markFailed`, postpones the deadline when it stays pending,
+ * and its neighbors keep flowing in the same pass. The postponement starts
+ * at `redeliveryDelayMs` and doubles for each failed delivery of the same
+ * deadline, up to `maxRedeliveryDelayMs`. So a deadline that keeps failing
+ * delays only itself, also when a full batch of such deadlines is due, and
+ * it takes the processor less often after each failure.
  *
  * What it shares with the dispatcher is the loop hardening, which is
  * exactly the part hand-rolled loops get wrong:
@@ -203,6 +218,8 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
 	private readonly redeliveryDelayMs: number;
+	private readonly maxRedeliveryDelayMs: number;
+	private readonly random: () => number;
 	private readonly classifyFailure?: DeliveryFailureClassifier;
 
 	constructor(options: DeadlineProcessorOptions<TPayload>) {
@@ -236,6 +253,20 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			"redeliveryDelayMs",
 			this.redeliveryDelayMs,
 		);
+		this.maxRedeliveryDelayMs =
+			options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
+		assertTimerDelay(
+			"DeadlineProcessor",
+			"maxRedeliveryDelayMs",
+			this.maxRedeliveryDelayMs,
+		);
+		if (this.redeliveryDelayMs > this.maxRedeliveryDelayMs) {
+			throw new RangeError(
+				`DeadlineProcessor: redeliveryDelayMs (${this.redeliveryDelayMs}) must not be above ` +
+					`maxRedeliveryDelayMs (${this.maxRedeliveryDelayMs})`,
+			);
+		}
+		this.random = options.random ?? Math.random;
 	}
 
 	/**
@@ -398,16 +429,38 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				return;
 			}
 		}
+		const delayMs = this.redeliveryDelay(deadline);
 		await runBoundedExecution(
 			"DeadlineProcessor.postpone",
 			{ signal, timeoutMs: this.storageTimeoutMs },
 			(context) =>
 				this.store.postpone(
 					deadline.deliveryId,
-					new Date(this.now().getTime() + this.redeliveryDelayMs),
+					new Date(this.now().getTime() + delayMs),
 					context,
 				),
 		);
+	}
+
+	/**
+	 * The delay after this failed delivery: `redeliveryDelayMs`, doubled for
+	 * each postponement that the store counted, with jitter, up to the
+	 * ceiling. Throws when the store returned no valid count, because a
+	 * postponement to an invalid time can hide the deadline for good.
+	 */
+	private redeliveryDelay(deadline: DueDeadline<TPayload>): number {
+		const { postponements } = deadline;
+		if (!Number.isSafeInteger(postponements) || postponements < 0) {
+			throw new TypeError(
+				`DeadlineProcessor: the store returned deadline ${deadline.deliveryId} ` +
+					`with postponements ${String(postponements)}; expected an integer >= 0`,
+			);
+		}
+		return computeBackoffDelay(postponements + 1, {
+			baseDelayMs: this.redeliveryDelayMs,
+			maxDelayMs: this.maxRedeliveryDelayMs,
+			random: this.random,
+		});
 	}
 
 	/**

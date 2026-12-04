@@ -174,11 +174,36 @@ Deadlines carry no ordering obligation between addresses, so a handler that
 throws does not stop the pass. The processor reports a failure that counts via
 `markFailed` (bounded retries, then the dead-letter set). If the deadline
 stays pending, the processor then calls `postpone`: `due` does not return the
-deadline again before `redeliveryDelayMs` passes. The default is 1 second, and
-the delay does not grow. The neighbors keep flowing in the same pass,
-acknowledged together in one `markDelivered` call. So a deadline that keeps
-failing delays only itself, also when a full batch of such deadlines is due.
-A pass delivers each deadline at most one time.
+deadline again before the redelivery delay passes. The neighbors keep flowing
+in the same pass, acknowledged together in one `markDelivered` call. So a
+deadline that keeps failing delays only itself, also when a full batch of such
+deadlines is due. A pass delivers each deadline at most one time.
+
+The redelivery delay grows. After the first failed delivery it is
+`redeliveryDelayMs` (default 1 second). It doubles for each later failed
+delivery of the same deadline, up to `maxRedeliveryDelayMs` (default 1 hour).
+Each delay has a jitter of 20 percent in each direction. The store counts the
+postponements of each incarnation, so a reschedule starts again at
+`redeliveryDelayMs`. Set `maxRedeliveryDelayMs` to the value of
+`redeliveryDelayMs` for a delay that does not grow.
+
+The growth protects the healthy deadlines from deadlines that fail slowly. A
+pass delivers one deadline after another. So `N` deadlines that each fail
+after the time `T` take the processor for `N × T`. With a delay below
+`N × T`, each pass delivers all of them again, and a healthy deadline waits up
+to `N × T`. At the ceiling, each failing deadline comes back one time per
+`maxRedeliveryDelayMs`, and they take the fraction
+`N × T / maxRedeliveryDelayMs` of the processor's time. Keep that fraction far
+below 1.
+
+The delays first must grow above `N × T`. That takes about
+`log2(N × T / redeliveryDelayMs)` passes of the length `N × T`. For example,
+32 deadlines whose handlers fail after 10 seconds give an `N × T` of 320
+seconds. With the defaults, a healthy deadline waits up to 5 minutes during
+the first hour, and less than 30 seconds after that. To shorten the first
+phase, lower `deliveryTimeoutMs`, which is the upper limit of `T`. Let
+`classifyFailure` report a failure that cannot heal as `"permanent"`, so that
+the deadline reaches the dead-letter set.
 
 A failure that counts needs two store writes. If the process stops between
 them, the attempt is counted and the deadline is due again at once.
