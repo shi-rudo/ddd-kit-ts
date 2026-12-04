@@ -207,6 +207,10 @@ the outbox records, the deadline, and the inbox claim all commit in one
 transaction, which is the entire trick: there is no window in which the
 saga believes something the database does not.
 
+A reaction that works with repositories uses `IdempotentUnitOfWork` with the
+same key and fingerprint; see
+[With a unit of work](./idempotency.md#with-a-unit-of-work).
+
 The event id is part of the fingerprint key. Therefore, a true duplicate always
 has the same content. The fingerprint detects a different payload with the same
 event id. This result indicates an id collision or an upstream serialization

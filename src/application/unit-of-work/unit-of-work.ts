@@ -735,7 +735,7 @@ export class UnitOfWork<
 	private readonly runner: UnitOfWorkRunner<Evt, TCtx, TDefinitions>;
 
 	constructor(private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>) {
-		this.runner = new UnitOfWorkRunner(deps);
+		this.runner = new UnitOfWorkRunner(deps, "UnitOfWork");
 	}
 
 	/**
@@ -754,6 +754,7 @@ export class UnitOfWork<
 			this.deps.scope,
 			(_tx, tracked) => tracked(work),
 			options,
+			undefined,
 		);
 	}
 }
@@ -778,11 +779,19 @@ export class UnitOfWorkRunner<
 > {
 	private active = false;
 
-	constructor(private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>) {}
+	/** `className` is the class that the errors of a run name. */
+	constructor(
+		private readonly deps: UnitOfWorkDeps<Evt, TCtx, TDefinitions>,
+		private readonly className: string,
+	) {}
 
 	/**
 	 * Runs `attemptWork` for each attempt of `scope`, inside its transaction.
 	 * The result of `attemptWork` is the result of the run.
+	 *
+	 * A scope can raise a failure of its own inside the transaction, after the
+	 * work of the attempt. `failureBeforeCommit` returns that failure of the
+	 * last attempt, so that the run reports it as not committed.
 	 */
 	public async run<TOut>(
 		scope: TransactionScope<TCtx>,
@@ -791,6 +800,7 @@ export class UnitOfWorkRunner<
 			tracked: TrackedWork<RepositoriesOf<TDefinitions>>,
 		) => Promise<TOut>,
 		options: RunOptions | undefined,
+		failureBeforeCommit: (() => unknown) | undefined,
 	): Promise<TOut> {
 		// Pre-flight: an already-aborted caller rejects with the signal's
 		// reason before opening a transaction (no callback runs). Placed
@@ -801,11 +811,11 @@ export class UnitOfWorkRunner<
 		if (options?.signal?.aborted) {
 			throw abortReason(
 				options.signal,
-				"UnitOfWork.run aborted before opening a transaction",
+				`${this.className}.run aborted before opening a transaction`,
 			);
 		}
 		if (this.active) {
-			throw nestedUnitOfWorkError();
+			throw nestedUnitOfWorkError(this.className);
 		}
 		this.active = true;
 
@@ -905,6 +915,15 @@ export class UnitOfWorkRunner<
 				},
 			);
 		} catch (error) {
+			const raisedByScope = failureBeforeCommit?.();
+			if (
+				raisedByScope !== undefined &&
+				attempt.workCompleted &&
+				!attempt.failedBeforeCommit
+			) {
+				attempt.failedBeforeCommit = true;
+				attempt.failureBeforeCommit = raisedByScope;
+			}
 			throw classifyRunError(error, attempt, options?.signal);
 		} finally {
 			for (const ended of sessions) ended.end();

@@ -34,7 +34,7 @@ needs one thing from your transaction handle: a method
 | The atomic write of state and events | The kit: `withCommit`, `UnitOfWork`, and the outbox |
 | The order of the events of one aggregate | The kit: the outbox and `OutboxDispatcher` |
 | The envelope of a message and its codec | The kit: `IntegrationMessage` |
-| One commit for each message | The kit: `withIdempotentCommit` |
+| One commit for each message | The kit: `withIdempotentCommit` and `IdempotentUnitOfWork` |
 | The decision between a retry and a dead letter | The kit: `classifyDeliveryFailure` |
 | The deadlines of a process | The kit: `DeadlineStore` and `DeadlineProcessor` |
 
@@ -270,7 +270,9 @@ Test file:
   after the use case committed. A crash between the two delivers the job
   again. `withIdempotentCommit` then replays the stored result and writes
   nothing. The key holds the name of the reaction and the id of the message.
-  The fingerprint is a hash of the payload.
+  The fingerprint is a hash of the payload. A use case that works with
+  repositories uses `IdempotentUnitOfWork` with the same key and fingerprint;
+  see [With a unit of work](./idempotency.md#with-a-unit-of-work).
 - **`classifyDeliveryFailure` decides the answer.** A permanent failure
   answers `deadletter`: pg-boss fails the job, copies it to the dead letter
   queue, and makes no further attempt. Each other failure answers `failed`,

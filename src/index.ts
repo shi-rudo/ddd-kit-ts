@@ -100,6 +100,11 @@ export {
 	CommitError,
 	RollbackError,
 } from "./application/unit-of-work/errors";
+export {
+	IdempotentUnitOfWork,
+	type IdempotentUnitOfWorkDeps,
+	type LeasedIdempotentUnitOfWorkDeps,
+} from "./application/unit-of-work/idempotent-unit-of-work";
 export type {
 	AggregatePersistenceWrite,
 	AggregateWriteIntent,

@@ -439,6 +439,11 @@ export interface IdempotentCommitSteps<TCtx> {
 	claim(ctx: TCtx): Promise<IdempotentCommitClaim>;
 	/** Makes a fresh outcome replayable. Call it after the commit of a claimed attempt. */
 	confirm(): Promise<void>;
+	/**
+	 * The failure that the steps raised inside the transaction of the last
+	 * attempt, after its callback resolved. `undefined` if they raised none.
+	 */
+	failureBeforeCommit(): unknown;
 }
 
 type IdempotencyDeps<TCtx> = { readonly scope: TransactionScope<TCtx> } & (
@@ -479,6 +484,7 @@ export function idempotentCommitSteps<TCtx>(
 			};
 		},
 		confirm: async () => {},
+		failureBeforeCommit: () => undefined,
 	};
 }
 
@@ -490,7 +496,12 @@ function leasedCommitSteps<TCtx>(
 	const attempt: {
 		claim: LeasedIdempotencyClaimHandle | undefined;
 		heartbeat: LeaseHeartbeat | undefined;
-	} = { claim: undefined, heartbeat: undefined };
+		failureBeforeCommit: unknown;
+	} = {
+		claim: undefined,
+		heartbeat: undefined,
+		failureBeforeCommit: undefined,
+	};
 
 	// Decorator around the caller's scope: releases the current
 	// attempt's claim before an error leaves the transactional region.
@@ -509,6 +520,7 @@ function leasedCommitSteps<TCtx>(
 			deps.scope.transactional(async (ctx) => {
 				attempt.claim = undefined;
 				attempt.heartbeat = undefined;
+				attempt.failureBeforeCommit = undefined;
 				try {
 					const result = await work(ctx);
 					const currentHeartbeat = attempt.heartbeat as
@@ -516,7 +528,10 @@ function leasedCommitSteps<TCtx>(
 						| undefined;
 					await currentHeartbeat?.stop();
 					const heartbeatFailure = currentHeartbeat?.failure();
-					if (heartbeatFailure !== undefined) throw heartbeatFailure;
+					if (heartbeatFailure !== undefined) {
+						attempt.failureBeforeCommit = heartbeatFailure;
+						throw heartbeatFailure;
+					}
 					return result;
 				} catch (error) {
 					const currentHeartbeat = attempt.heartbeat as
@@ -609,7 +624,7 @@ function leasedCommitSteps<TCtx>(
 			const committedClaim = attempt.claim;
 			if (!committedClaim) {
 				throw eventCollectionError(
-					"withIdempotentCommit: a fresh result committed without its claim receipt.",
+					"idempotentCommitSteps.confirm: a fresh result committed without its claim receipt.",
 				);
 			}
 			try {
@@ -626,6 +641,7 @@ function leasedCommitSteps<TCtx>(
 				);
 			}
 		},
+		failureBeforeCommit: () => attempt.failureBeforeCommit,
 	};
 }
 

@@ -199,6 +199,7 @@ const INDEX_SURFACE = [
 	"IdempotencyInFlightError",
 	"IdempotencyKeyReuseError",
 	"IdempotencyReconciliationRequiredError",
+	"IdempotentUnitOfWork",
 	"IdentityMap",
 	"InMemoryCapacityExceededError",
 	"InProcessEventBus",

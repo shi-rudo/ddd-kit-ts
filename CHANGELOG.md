@@ -594,6 +594,15 @@ immutable. Run one kit version per process during a cutover.
   key alone. The transactional suite proves that a claim is atomic for
   concurrent claimers when the harness declares `providesOverlappingRuns`:
   a claim of a key that an open transaction holds never claims the key again.
+- `IdempotentUnitOfWork` runs a use case with repositories at most one time
+  for each idempotency key. `run(request, work, options)` claims the key,
+  runs the work, and stores its outcome in the transaction of the write. A
+  run of a completed key returns the stored outcome and calls neither the
+  work nor a repository factory. The deps type is `IdempotentUnitOfWorkDeps`
+  for a transactional store and `LeasedIdempotentUnitOfWorkDeps` for a leased
+  store. If a leased store loses its lease before the commit, the run rejects
+  with a `CommitError` whose `commitOutcome` is `"not-committed"`. See
+  [With a unit of work](docs/guide/idempotency.md#with-a-unit-of-work).
 - Projections: the `ProjectionCheckpointStore` port, the `Projector` runner,
   `InMemoryProjectionCheckpointStore`, `projectionFromHandlers`, and
   `createProjectionCheckpointStoreContractTests`. The projector rejects a gap
