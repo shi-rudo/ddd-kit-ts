@@ -695,6 +695,14 @@ immutable. Run one kit version per process during a cutover.
   name. For example, keep `edge.confirm-order.v1` of the earlier edge
   runtimes guide, because a new name changes every key.
 
+- A `drainOnce` call of `OutboxDispatcher` or `DeadlineProcessor` during a
+  pass of the same instance no longer takes the answer of that pass. Before,
+  the call got `"drained"` although the pass made its last read before the
+  call, so a record that a commit stored between the two stayed pending
+  until a later call. Now the call waits for the next pass, which starts when
+  the pass in flight ends. All the calls that arrive during one pass share
+  the next pass, so a burst of calls costs one more pass. Such a call
+  resolves later than before.
 - `OutboxDispatcher` ends a pass when `getPending` returns a record that the
   same pass already acknowledged, and reports
   `AcknowledgedRecordPendingError` (code `ACKNOWLEDGED_RECORD_PENDING`) to

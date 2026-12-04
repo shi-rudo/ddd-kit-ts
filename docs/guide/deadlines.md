@@ -159,10 +159,12 @@ The processor never resubmits the same timed-out store call.
 
 For cron triggers and serverless runtimes, call `processor.drainOnce()` per
 tick instead of the long-running `run`; overlapping ticks are safe, a tick
-that fires while a pass is still running joins it instead of starting a
-competing poll. One caveat for bounded invocations: a pass loops batch by
-batch until nothing is due, which can outlast a serverless deadline after
-downtime left a large backlog. Pass a signal wired to your runtime's budget
+that fires while a pass is still running starts no competing poll. The tick
+waits for the next pass, which starts when the pass in flight ends; see
+[Dispatching Events](./outbox.md#dispatching-events) for the rule. One caveat
+for bounded invocations: a pass loops batch by batch until nothing is due,
+which can outlast a serverless deadline after downtime left a large backlog.
+Pass a signal wired to your runtime's budget
 (`drainOnce(AbortSignal.timeout(remainingMs))`) so the pass ends cleanly;
 acknowledged work stays done, the rest waits for the next tick. [Job
 Queues](./job-queues.md) shows a schedule of pg-boss that sends such a tick.
