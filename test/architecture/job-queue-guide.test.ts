@@ -20,6 +20,7 @@ describe("the job queue guide", () => {
 			"drain-job-on-commit",
 			"integration-message-job-handler",
 			"idempotent-use-case",
+			"pg-boss-command-transport",
 		]);
 		for (const { path, region } of renderedRegions) {
 			const source: string = readFileSync(new URL(path, guideUrl), "utf8");

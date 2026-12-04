@@ -12,8 +12,9 @@ that keeps its jobs in PostgreSQL. A test runs each wiring against PostgreSQL
 Node 22.12 or later and PostgreSQL 13 or later.
 
 ::: warning The examples use the Postgres adapters of the kit
-`PgOutbox`, `PgDeadlineStore`, `PgIdempotencyStore`, `PgTransactionScope`,
-`fromPgPool`, and the type `PgQueryExecutor` come from `@shirudo/ddd-kit-pg`.
+`PgOutbox`, `PgCommandOutbox`, `PgDeadlineStore`, `PgIdempotencyStore`,
+`PgTransactionScope`, `fromPgPool`, and the type `PgQueryExecutor` come from
+`@shirudo/ddd-kit-pg`.
 That package is not published yet. The wirings of this page are not part of a
 package: copy them into your application. With adapters of your own, a wiring
 needs one thing from your transaction handle: a method
@@ -37,13 +38,14 @@ needs one thing from your transaction handle: a method
 | The decision between a retry and a dead letter | The kit: `classifyDeliveryFailure` |
 | The deadlines of a process | The kit: `DeadlineStore` and `DeadlineProcessor` |
 
-The two meet at five joints:
+The two meet at six joints:
 
 1. A job starts a poll loop of the kit.
 2. pg-boss is the transport behind the outbox.
 3. A write transaction sends the job that starts the outbox loop.
 4. A pg-boss worker runs a use case from a message.
 5. A deadline stays in the `DeadlineStore`, and a schedule starts its loop.
+6. pg-boss carries the commands of a saga behind the command outbox.
 
 ## A pg-boss call on the transaction of the kit
 
@@ -327,8 +329,45 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
 
 `CommandOutboxWriter` is a write-only port, so a queue looks like a fit. A
 queue alone does not keep the contract of the port. It stores no receipt for a
-handover that has no commands, and it does not refuse the commands of a source
-that ended. A writer that only sends jobs fails these two tests of
-`createCommandOutboxContractTests`. The Postgres package has no
-`CommandOutboxWriter`, and this page shows no wiring for the commands of a
-saga.
+commit that has no commands, and it does not refuse the commands of a source
+that ended. `PgCommandOutbox` keeps these rules in tables of its own. It gives
+the commands of each new commit to a transport, and this transport sends each
+command as one job:
+
+<<< ../../packages/ddd-kit-pg/test/pg-boss/pg-boss-command-transport.ts#pg-boss-command-transport{ts}
+
+Give the routed writer to `withCommit` or `UnitOfWork` in the place of the
+outbox:
+
+```ts
+const commandOutbox = new PgCommandOutbox<RequestPayment>({
+  transport: pgBossCommandTransport(boss),
+});
+const outbox = routeEventsToCommandOutbox(commandOutbox, commandsOfEvent);
+
+await boss.createQueue("payment-commands");
+await withCommit({ scope, outbox }, async (tx, registration) => {
+  // Append the events of the saga step, and register the saga.
+});
+```
+
+Test file: `packages/ddd-kit-pg/test/pg-boss/pg-boss-command-transport.test.ts`.
+
+- **The destination of a command is the name of its queue.** Create each queue
+  before the first commit. A send to a queue that does not exist fails, and
+  the transaction rolls back.
+- **A worker sees the command at the commit, and not before.** A transaction
+  that rolls back sends no job.
+- **The receipt decides a repeat, and the job does not.** A retry of a stored
+  commit sends no job, also after pg-boss deleted the job of the first
+  attempt.
+- **A commit without commands sends no job.** Its receipt stays, and the head
+  of its source moves to that commit.
+- **The queue must accept each job.** The transport rejects a job that pg-boss
+  did not create with the code `JOB_REFUSED`, and the transaction rolls back.
+- **pg-boss keeps no order between the jobs of a saga.** Two commands of one
+  saga can reach their workers in another order than their commits. Let a
+  saga send its next command after the answer to the last one, or let the
+  participant accept each order.
+- **The participant uses `message.messageId` as its idempotency key.** pg-boss
+  can run a job more than one time.

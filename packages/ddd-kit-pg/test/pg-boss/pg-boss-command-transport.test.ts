@@ -14,14 +14,15 @@ import {
 	withCommit,
 } from "@shirudo/ddd-kit";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { PgCommandOutbox } from "../../src/pg-command-outbox";
 import { PgEventStore } from "../../src/pg-event-store";
 import type { PgQueryExecutor } from "../../src/pg-query-executor";
 import { PgTransactionScope } from "../../src/pg-transaction-scope";
 import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
 import {
 	type CommandMessageJob,
-	pgBossCommandOutbox,
-} from "./pg-boss-command-outbox";
+	pgBossCommandTransport,
+} from "./pg-boss-command-transport";
 import { type RunningPgBoss, startPgBoss } from "./running-pg-boss";
 
 type CheckoutStartedAwaitingPayment = DomainEvent<
@@ -81,7 +82,7 @@ const requestPaymentFor = (event: CheckoutStartedAwaitingPayment) => [
 
 const ROLLBACK = new Error("the test asked for a rollback");
 
-describe("pgBossCommandOutbox", () => {
+describe("pgBossCommandTransport behind PgCommandOutbox", () => {
 	let running: RunningPgBoss;
 	let database: IsolatedSchema;
 	let scope: PgTransactionScope;
@@ -91,6 +92,7 @@ describe("pgBossCommandOutbox", () => {
 		await running.boss.createQueue("payment-commands");
 		database = await openIsolatedSchema();
 		await database.applySql("event-stream.sql");
+		await database.applySql("command-outbox.sql");
 		scope = new PgTransactionScope(database.pool);
 	});
 
@@ -99,11 +101,23 @@ describe("pgBossCommandOutbox", () => {
 		await database.teardown();
 	});
 
+	const commandOutbox = () =>
+		new PgCommandOutbox<RequestPayment>({
+			transport: pgBossCommandTransport(running.boss),
+		});
+
 	const commandWriter = () =>
-		routeEventsToCommandOutbox(
-			pgBossCommandOutbox<RequestPayment>(running.boss),
-			requestPaymentFor,
-		);
+		routeEventsToCommandOutbox(commandOutbox(), requestPaymentFor);
+
+	/** The fact that starts a checkout, at the given version of its stream. */
+	const factAt = (aggregateVersion: number) => ({
+		event: createDomainEvent("CheckoutStartedAwaitingPayment", {
+			orderId: "order-1",
+			amountMinor: 4_200,
+		}),
+		source: checkoutStream("order-1"),
+		position: { aggregateVersion, commitSequence: 0, commitSize: 1 },
+	});
 
 	/** The saga step of the tests: it starts a checkout and asks for the payment. */
 	const startCheckout = (
@@ -145,6 +159,13 @@ describe("pgBossCommandOutbox", () => {
 		running.boss.findJobs<CommandMessageJob<RequestPayment>>(
 			"payment-commands",
 		);
+
+	const storedReceipts = async () =>
+		(
+			await database.pool.query(
+				"SELECT count(*)::int AS count FROM ddd_kit_command_outbox_receipt",
+			)
+		).rows[0].count;
 
 	it("gives a worker the command of a saga step that committed", async () => {
 		const received: DurableCommandMessage<RequestPayment>[] = [];
@@ -198,14 +219,7 @@ describe("pgBossCommandOutbox", () => {
 	});
 
 	it("holds each command one time when a commit hands the same process fact over again", async () => {
-		const fact = {
-			event: createDomainEvent("CheckoutStartedAwaitingPayment", {
-				orderId: "order-1",
-				amountMinor: 4_200,
-			}),
-			source: checkoutStream("order-1"),
-			position: { aggregateVersion: 1, commitSequence: 0, commitSize: 1 },
-		};
+		const fact = factAt(1);
 		await scope.transactional((tx) => commandWriter().add([fact], tx));
 
 		await scope.transactional((tx) => commandWriter().add([fact], tx));
@@ -225,5 +239,72 @@ describe("pgBossCommandOutbox", () => {
 			code: "PGBOSS_QUEUE_NOT_FOUND",
 		});
 		expect(await storedFacts()).toBe(0);
+	});
+
+	it("rolls the saga step back when the policy of the queue refuses the job", async () => {
+		await running.boss.deleteQueue("payment-commands");
+		// A queue with the policy short holds one queued job.
+		await running.boss.createQueue("payment-commands", { policy: "short" });
+		await startCheckout("order-1");
+
+		const secondStep = startCheckout("order-2");
+
+		await expect(secondStep).rejects.toMatchObject({ code: "JOB_REFUSED" });
+		expect(await storedFacts()).toBe(1);
+		expect(await storedReceipts()).toBe(1);
+	});
+
+	it("keeps the receipt of a saga step without commands, and sends no job", async () => {
+		const writerWithoutCommands = routeEventsToCommandOutbox(
+			commandOutbox(),
+			() => [],
+		);
+
+		await scope.transactional((tx) =>
+			writerWithoutCommands.add([factAt(1)], tx),
+		);
+
+		expect(await storedReceipts()).toBe(1);
+		expect(await commandJobs()).toEqual([]);
+	});
+
+	it("rejects the step of a saga that ended, and sends no job", async () => {
+		await scope.transactional((tx) => commandWriter().add([factAt(1)], tx));
+		await scope.transactional((tx) =>
+			commandWriter().endEventSources([checkoutStream("order-1")], tx),
+		);
+
+		const lateStep = scope.transactional((tx) =>
+			commandWriter().add([factAt(2)], tx),
+		);
+
+		await expect(lateStep).rejects.toMatchObject({
+			code: "EVENT_COLLECTION_FAILED",
+		});
+		expect(await commandJobs()).toHaveLength(1);
+	});
+
+	it("sends no second job when a commit repeats after the deletion of its job", async () => {
+		const fact = factAt(1);
+		await scope.transactional((tx) => commandWriter().add([fact], tx));
+		const [job] = await commandJobs();
+		await running.boss.deleteJob("payment-commands", job?.id ?? "");
+
+		await scope.transactional((tx) => commandWriter().add([fact], tx));
+
+		expect(await commandJobs()).toEqual([]);
+	});
+
+	it("rejects a commit whose job exists when the outbox holds no receipt of it", async () => {
+		const fact = factAt(1);
+		await scope.transactional((tx) => commandWriter().add([fact], tx));
+		await database.pool.query(
+			"DELETE FROM ddd_kit_command_outbox_receipt; DELETE FROM ddd_kit_command_outbox_source_head",
+		);
+
+		const repeat = scope.transactional((tx) => commandWriter().add([fact], tx));
+
+		await expect(repeat).rejects.toMatchObject({ code: "JOB_REFUSED" });
+		expect(await storedReceipts()).toBe(0);
 	});
 });

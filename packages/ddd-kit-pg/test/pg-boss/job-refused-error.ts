@@ -1,5 +1,5 @@
 // #region job-refused-error
-/** pg-boss created no job, because the policy of the queue refused it. */
+/** pg-boss created no job for a send that must create one. */
 export class JobRefusedError extends Error {
 	readonly code = "JOB_REFUSED";
 
