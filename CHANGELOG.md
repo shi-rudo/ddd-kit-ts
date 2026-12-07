@@ -511,6 +511,14 @@ immutable. Run one kit version per process during a cutover.
     unknown table and a table that references itself.
   - `isDuplicate` classifies the errors of the root insert only. The error
     of a child statement reaches `mapError` unchanged.
+  - The root statements read the change set from `write.changes.value`.
+    For a new aggregate and for a changed root row, `root` is the current
+    root row. For an unchanged root row, `root` is `undefined`. `children`
+    holds the row changes of each child table. `baselineChildren` holds the
+    rows of each child table at the baseline.
+  - The section "A root row and child tables" of the repository guide shows
+    the definition and states its limits. `examples/relational-persistence`
+    holds the code of the guide.
 
 #### Aggregates and events
 
