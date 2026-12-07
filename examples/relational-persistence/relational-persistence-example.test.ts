@@ -23,8 +23,9 @@ const stored = {
 
 /**
  * A transaction that records each statement that writes or locks. It answers
- * a write statement with one matched row. It answers a read statement and a
- * lock statement with the rows of the table that the statement reads.
+ * a write statement with one row for each row that the statement names. It
+ * answers a read statement and a lock statement with the rows of the table
+ * that the statement reads.
  */
 function recordingTransaction(
 	rowsByTable: Readonly<Record<string, readonly unknown[]>> = {},
@@ -35,7 +36,10 @@ function recordingTransaction(
 			const write = /^\s*(INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)/.exec(text);
 			if (write) {
 				statements.push({ statement: `${write[1]} ${write[2]}`, values });
-				return { rows: [{}] as Row[] };
+				// A statement of a child table takes one array for each column.
+				const [column] = values;
+				const named = Array.isArray(column) ? column.length : 1;
+				return { rows: Array.from({ length: named }, () => ({})) as Row[] };
 			}
 			const table = /\bFROM\s+(\w+)/.exec(text)?.[1] ?? "";
 			if (/\bFOR UPDATE\s*$/.test(text)) {

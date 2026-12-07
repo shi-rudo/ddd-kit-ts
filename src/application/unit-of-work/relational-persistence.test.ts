@@ -180,6 +180,12 @@ function newOrder(state: Partial<OrderState> = {}): Order {
 
 const noStatement = (): void => {};
 
+/** An update statement or a remove statement that matches each row. */
+const matchEachRow = (
+	_transaction: Transaction,
+	rows: readonly unknown[],
+): number => rows.length;
+
 /** The root statements of a definition whose test runs no flush. */
 const noRootStatements = { insert: noStatement, isDuplicate: () => false };
 
@@ -208,15 +214,15 @@ function orderPersistence() {
 			order_lines: {
 				key: (row) => row.lineId,
 				insert: noStatement,
-				update: noStatement,
-				remove: noStatement,
+				update: matchEachRow,
+				remove: matchEachRow,
 			},
 			order_notes: {
 				key: (row) => [row.author, row.position],
 				equals: (baselineRow, currentRow) =>
 					baselineRow.text.toLowerCase() === currentRow.text.toLowerCase(),
 				insert: noStatement,
-				remove: noStatement,
+				remove: matchEachRow,
 			},
 		},
 	}).persistence;
@@ -464,7 +470,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		const linesTable = {
 			key: (row: OrderLine) => row.lineId,
 			insert: noStatement,
-			remove: noStatement,
+			remove: matchEachRow,
 		};
 		const definition = {
 			rows: (order: Order) => ({
@@ -514,8 +520,8 @@ describe("relationalPersistence: the check of the result of rows", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					update: noStatement,
-					remove: noStatement,
+					update: matchEachRow,
+					remove: matchEachRow,
 				},
 			},
 		}).persistence;
@@ -667,6 +673,12 @@ interface RecordingStatementOptions {
 	readonly removalCascade?: Partial<
 		Record<OrderChildTable, "definition" | "schema">
 	>;
+	/** The value that one child statement returns in place of its row count. */
+	readonly returned?: {
+		readonly statement: "update" | "remove";
+		readonly table: OrderChildTable;
+		readonly value: unknown;
+	};
 }
 
 function orderRows(order: Order) {
@@ -695,10 +707,19 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 		calls.push(call);
 		options.onStatement?.(call[0], call[1]);
 	};
-	const childStatement =
-		(statement: string, table: OrderChildTable) =>
+	const insertStatement =
+		(table: OrderChildTable) =>
 		(_transaction: Transaction, rows: readonly unknown[]): void =>
+			record("insert", table, rows);
+	const countedStatement =
+		(statement: "update" | "remove", table: OrderChildTable) =>
+		(_transaction: Transaction, rows: readonly unknown[]): number => {
 			record(statement, table, rows);
+			const { returned } = options;
+			return returned?.statement === statement && returned.table === table
+				? (returned.value as number)
+				: rows.length;
+		};
 	const removalCascadeOf = (table: OrderChildTable) => {
 		const removalCascade = options.removalCascade?.[table];
 		return removalCascade === undefined ? {} : { removalCascade };
@@ -730,23 +751,23 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 		children: {
 			order_notes: {
 				key: (row) => [row.author, row.position],
-				insert: childStatement("insert", "order_notes"),
-				update: childStatement("update", "order_notes"),
-				remove: childStatement("remove", "order_notes"),
+				insert: insertStatement("order_notes"),
+				update: countedStatement("update", "order_notes"),
+				remove: countedStatement("remove", "order_notes"),
 				...removalCascadeOf("order_notes"),
 			},
 			order_line_discounts: {
 				references: ["order_lines"],
 				key: (row) => [row.lineId, row.code],
-				insert: childStatement("insert", "order_line_discounts"),
-				remove: childStatement("remove", "order_line_discounts"),
+				insert: insertStatement("order_line_discounts"),
+				remove: countedStatement("remove", "order_line_discounts"),
 				...removalCascadeOf("order_line_discounts"),
 			},
 			order_lines: {
 				key: (row) => row.lineId,
-				insert: childStatement("insert", "order_lines"),
-				update: childStatement("update", "order_lines"),
-				remove: childStatement("remove", "order_lines"),
+				insert: insertStatement("order_lines"),
+				update: countedStatement("update", "order_lines"),
+				remove: countedStatement("remove", "order_lines"),
 				...removalCascadeOf("order_lines"),
 			},
 		},
@@ -1301,8 +1322,9 @@ describe("relationalPersistence: the statement order of the flush", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					remove: (): void => {
+					remove: (_transaction, rows) => {
 						calls.push("remove order_lines");
+						return rows.length;
 					},
 				},
 			},
@@ -1369,7 +1391,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 			insert: (): void => {
 				calls.push("insert order_lines");
 			},
-			remove: noStatement,
+			remove: matchEachRow,
 		};
 		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
 			rows: (order: Order) => ({
@@ -1415,7 +1437,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					remove: noStatement,
+					remove: matchEachRow,
 				},
 			},
 		});
@@ -1452,13 +1474,13 @@ describe("relationalPersistence: the statement order of the flush", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 						removalCascade: "schema",
 					},
 					order_notes: {
 						key: (row) => [row.author, row.position],
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1489,8 +1511,9 @@ describe("relationalPersistence: the statement order of the flush", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					remove: (): void => {
+					remove: (_transaction, rows) => {
 						calls.push("remove order_lines");
+						return rows.length;
 					},
 					removalCascade: "schema",
 				},
@@ -1518,7 +1541,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 						removalCascade: "database" as "schema",
 					},
 				},
@@ -1529,6 +1552,210 @@ describe("relationalPersistence: the statement order of the flush", () => {
 				'relationalPersistence: the removalCascade of the child table "order_lines" is "database". The value must be "definition" or "schema".',
 			),
 		);
+	});
+});
+
+/** A value that a child statement returns, and how the error names it. */
+const wrongRowCounts = [
+	["a smaller count", 0, "0"],
+	["a larger count", 3, "3"],
+	["no value", undefined, undefined],
+	["the count as a string", "1", "1 (string)"],
+] as const;
+
+describe("relationalPersistence: the row count of a child statement", () => {
+	it.each(wrongRowCounts)(
+		"throws CHILD_ROW_COUNT_MISMATCH and runs no later statement when the update statement of a child table returns %s",
+		async (_name, value, received) => {
+			const { definition, calls } = recordingOrderPersistence({
+				returned: { statement: "update", table: "order_lines", value },
+			});
+			const current = loadedOrder({
+				lines: [tuna, { ...eel, quantity: 5 }, squid],
+			});
+
+			const rejection = await definition
+				.flush(
+					transaction,
+					orderWrite(definition.persistence, "update", {
+						loaded: loadedOrder(),
+						current,
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(rejection).toBeInstanceOf(KitWiringError);
+			expect(rejection).toMatchObject({
+				code: "CHILD_ROW_COUNT_MISMATCH",
+				details: {
+					identity: { aggregateType: "Order", aggregateId: orderId },
+					intent: "update",
+					table: "order_lines",
+					statement: "update",
+					expected: 1,
+					received,
+				},
+			});
+			expect(calls).toEqual([
+				["update", "orders"],
+				["update", "order_lines", [{ ...eelRow, quantity: 5 }]],
+			]);
+		},
+	);
+
+	it.each(wrongRowCounts)(
+		"throws CHILD_ROW_COUNT_MISMATCH and runs no later statement when the remove statement of an update returns %s",
+		async (_name, value, received) => {
+			const { definition, calls } = recordingOrderPersistence({
+				returned: { statement: "remove", table: "order_lines", value },
+			});
+			const current = loadedOrder({ lines: [{ ...tuna, quantity: 5 }] });
+
+			const rejection = await definition
+				.flush(
+					transaction,
+					orderWrite(definition.persistence, "update", {
+						loaded: loadedOrder(),
+						current,
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(rejection).toBeInstanceOf(KitWiringError);
+			expect(rejection).toMatchObject({
+				code: "CHILD_ROW_COUNT_MISMATCH",
+				details: {
+					intent: "update",
+					table: "order_lines",
+					statement: "remove",
+					expected: 1,
+					received,
+				},
+			});
+			expect(calls).toEqual([
+				["update", "orders"],
+				["remove", "order_lines", [eelRow]],
+			]);
+		},
+	);
+
+	it("expects the remove statement of a table without an update statement to match its removed rows and its changed rows", async () => {
+		const { definition, calls } = recordingOrderPersistence({
+			returned: {
+				statement: "remove",
+				table: "order_line_discounts",
+				value: 1,
+			},
+		});
+		const loaded = loadedOrder({ discounts: [tunaSpring, eelLoyal] });
+		const current = loadedOrder({
+			discounts: [{ ...tunaSpring, percent: 20 }],
+		});
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "update", { loaded, current }),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "CHILD_ROW_COUNT_MISMATCH",
+			details: {
+				table: "order_line_discounts",
+				statement: "remove",
+				expected: 2,
+				received: "1",
+			},
+		});
+		expect(calls).toEqual([
+			["update", "orders"],
+			["remove", "order_line_discounts", [eelLoyalRow, tunaSpringRow]],
+		]);
+	});
+
+	it.each(wrongRowCounts)(
+		"throws CHILD_ROW_COUNT_MISMATCH and does not remove the root row when the remove statement of a remove returns %s",
+		async (_name, value, received) => {
+			const { definition, calls } = recordingOrderPersistence({
+				returned: { statement: "remove", table: "order_lines", value },
+			});
+			const order = loadedOrder();
+
+			const rejection = await definition
+				.flush(
+					transaction,
+					orderWrite(definition.persistence, "remove", {
+						loaded: order,
+						current: order,
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(rejection).toBeInstanceOf(KitWiringError);
+			expect(rejection).toMatchObject({
+				code: "CHILD_ROW_COUNT_MISMATCH",
+				details: {
+					intent: "remove",
+					table: "order_lines",
+					statement: "remove",
+					expected: 2,
+					received,
+				},
+			});
+			expect(calls).toEqual([
+				["lock", "orders"],
+				["remove", "order_notes", [greetingRow]],
+				["remove", "order_lines", [tunaRow, eelRow]],
+			]);
+		},
+	);
+
+	it("throws CHILD_ROW_COUNT_MISMATCH when the key of a table ignores the letter case and the predicate of its update statement does not", async () => {
+		const storedNotes: readonly OrderNoteRow[] = [greetingRow];
+		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: {
+					order_notes: order.notes.map((note) => ({
+						orderId: order.id,
+						...note,
+					})),
+				},
+			}),
+			root: { ...noRootStatements, update: () => 1, currentVersion: () => 1 },
+			children: {
+				order_notes: {
+					key: (row) => [row.author.toLowerCase(), row.position],
+					insert: noStatement,
+					update: (_transaction, rows) =>
+						rows.filter((row) =>
+							storedNotes.some(
+								(stored) =>
+									stored.author === row.author &&
+									stored.position === row.position,
+							),
+						).length,
+					remove: matchEachRow,
+				},
+			},
+		});
+		const current = loadedOrder({ notes: [{ ...greeting, author: "Ada" }] });
+
+		const rejection = await flush(
+			transaction,
+			orderWrite(persistence, "update", { loaded: loadedOrder(), current }),
+		).catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "CHILD_ROW_COUNT_MISMATCH",
+			details: {
+				table: "order_notes",
+				statement: "update",
+				expected: 1,
+				received: "0",
+			},
+		});
 	});
 });
 
@@ -1556,8 +1783,8 @@ function definitionWithReferences(
 					insert: (): void => {
 						inserted.push(name);
 					},
-					update: noStatement,
-					remove: noStatement,
+					update: matchEachRow,
+					remove: matchEachRow,
 					// The names are not literal types, so the compiler cannot
 					// check the references.
 					references: referenced as readonly never[],
@@ -1712,18 +1939,18 @@ describe("relationalPersistence: the reference order", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 					order_line_discounts: {
 						references: ["order_lines"],
 						key: (row) => [row.lineId, row.code],
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 					order_notes: {
 						key: (row) => [row.author, row.position],
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1775,7 +2002,7 @@ describe("relationalPersistence: the types of the definition", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1795,13 +2022,13 @@ describe("relationalPersistence: the types of the definition", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 					// @ts-expect-error rows gives no table order_notes
 					order_notes: {
 						key: () => 1,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1827,7 +2054,7 @@ describe("relationalPersistence: the types of the definition", () => {
 						key: (row) => row.lineId,
 						// @ts-expect-error the rows of order_lines are no order notes
 						insert: insertNotes,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1853,6 +2080,29 @@ describe("relationalPersistence: the types of the definition", () => {
 						key: (row) => row.lineId,
 						// @ts-expect-error the statement does not take the transaction of the definition
 						insert: insertInOtherTransaction,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).toBeTypeOf("function");
+	});
+
+	it("does not compile when the update statement or the remove statement of a child table returns no row count", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: { order_lines: [...order.lines] },
+				}),
+				root: noRootStatements,
+				children: {
+					order_lines: {
+						key: (row) => row.lineId,
+						insert: noStatement,
+						// @ts-expect-error an update statement returns the count of the rows that it matched
+						update: noStatement,
+						// @ts-expect-error a remove statement returns the count of the rows that it matched
 						remove: noStatement,
 					},
 				},
@@ -1873,7 +2123,7 @@ describe("relationalPersistence: the types of the definition", () => {
 					// @ts-expect-error the table order_lines has no insert statement
 					order_lines: {
 						key: (row) => row.lineId,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1894,7 +2144,7 @@ describe("relationalPersistence: the types of the definition", () => {
 						// @ts-expect-error an object is no child row key
 						key: (row) => ({ lineId: row.lineId }),
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -1904,10 +2154,14 @@ describe("relationalPersistence: the types of the definition", () => {
 
 	it("types the rows of a child table whose functions declare their row type", () => {
 		const lineKey = (row: OrderLine): number => row.lineId;
-		const writeLines = (
+		const insertLines = (
 			_transaction: Transaction,
 			_rows: readonly OrderLine[],
 		): void => {};
+		const removeLines = (
+			_transaction: Transaction,
+			rows: readonly OrderLine[],
+		): number => rows.length;
 		const { persistence } = relationalPersistence<Order, Transaction>()({
 			rows: (order) => ({
 				root: { orderId: order.id },
@@ -1917,8 +2171,8 @@ describe("relationalPersistence: the types of the definition", () => {
 			children: {
 				order_lines: {
 					key: lineKey,
-					insert: writeLines,
-					remove: writeLines,
+					insert: insertLines,
+					remove: removeLines,
 				},
 			},
 		});
@@ -1937,7 +2191,7 @@ describe("relationalPersistence: the types of the definition", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					remove: noStatement,
+					remove: matchEachRow,
 				},
 			},
 			rows: (order: Order) => ({
@@ -1962,7 +2216,7 @@ describe("relationalPersistence: the types of the definition", () => {
 						// @ts-expect-error the compiler types the child tables before it reads the row types
 						key: (row) => row.lineId,
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 				rows: (order) => ({
@@ -2013,7 +2267,7 @@ describe("relationalPersistence: the types of the definition", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					remove: noStatement,
+					remove: matchEachRow,
 				},
 			},
 		});
@@ -2065,15 +2319,15 @@ describe("relationalPersistence: the types of the definition", () => {
 					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
-						update: noStatement,
-						remove: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
 					},
 					order_line_discounts: {
 						// @ts-expect-error the definition has no child table order_line
 						references: ["order_line"],
 						key: (row) => [row.lineId, row.code],
 						insert: noStatement,
-						remove: noStatement,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -2095,8 +2349,8 @@ describe("relationalPersistence: the types of the definition", () => {
 						references: ["order_lines"],
 						key: (row) => row.lineId,
 						insert: noStatement,
-						update: noStatement,
-						remove: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
 					},
 				},
 			});
@@ -2109,7 +2363,7 @@ describe("relationalPersistence: the types of the definition", () => {
 			references: ["order_lines"],
 			key: (row: OrderLineDiscount) => [row.lineId, row.code],
 			insert: noStatement,
-			remove: noStatement,
+			remove: matchEachRow,
 		} as const;
 		const { persistence } = relationalPersistence<Order, Transaction>()({
 			rows: (order) => ({
@@ -2124,8 +2378,8 @@ describe("relationalPersistence: the types of the definition", () => {
 				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
-					update: noStatement,
-					remove: noStatement,
+					update: matchEachRow,
+					remove: matchEachRow,
 				},
 				order_line_discounts: discountsTable,
 			},
@@ -2263,6 +2517,45 @@ describe("relationalPersistence with the UnitOfWork", () => {
 		expect(mapped).toHaveLength(1);
 		expect(mapped[0]).toBe(outage);
 		expect(rejection).toBeInstanceOf(OrderStoreUnavailableError);
+	});
+
+	it("does not hand mapError the row count mismatch of a child statement", async () => {
+		const { definition } = recordingOrderPersistence({
+			returned: { statement: "update", table: "order_lines", value: 0 },
+		});
+		const mapped: unknown[] = [];
+		const unitOfWork = new UnitOfWork({
+			scope,
+			outbox: recordingOutbox<OrderEvent>(),
+			repositories: {
+				orders: defineRepository<ForStoringOrders>()({
+					aggregate: Order,
+					...definition,
+					create: (_transaction: Transaction, tracking) => ({
+						findById: async () => tracking.trackLoaded(loadedOrder()),
+					}),
+					mapError: (error) => {
+						mapped.push(error);
+						return new OrderStoreUnavailableError(error);
+					},
+				}),
+			},
+		});
+
+		const rejection = await unitOfWork
+			.run(async ({ repositories }) => {
+				const order = await repositories.orders.findById(orderId);
+				if (order === undefined) throw new Error("the order was not loaded");
+				order.changeQuantity(eel.lineId, 5);
+				repositories.orders.update(order, { expectedVersion: versionAtLoad });
+			})
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "CHILD_ROW_COUNT_MISMATCH",
+			details: { intent: "update", table: "order_lines", statement: "update" },
+		});
+		expect(mapped).toEqual([]);
 	});
 
 	it("does not hand mapError the wiring error of a definition that replaces the persistence", async () => {

@@ -9,11 +9,13 @@ import {
 import type { ChildRowKey } from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
 import {
+	childRowCountMismatchError,
 	invalidRelationalChangeSetError,
 	invalidRelationalRowsError,
 } from "./errors";
 import type { AggregatePersistenceWrite } from "./persistence-contract";
 import {
+	describeReceived,
 	type MatchedRows,
 	type VersionedFlushStatements,
 	type VersionedWrite,
@@ -62,12 +64,13 @@ export interface RelationalChangeSet<
 
 /**
  * One statement of a child table. It receives all rows of one kind in one
- * call, and never an empty list.
+ * call, and never an empty list. `TReturn` is `MatchedRows` for a statement
+ * that returns the count of the rows that it matched.
  */
-export type ChildRowStatement<TCtx, TRow> = (
+export type ChildRowStatement<TCtx, TRow, TReturn = void> = (
 	transaction: TCtx,
 	rows: readonly TRow[],
-) => void | Promise<void>;
+) => TReturn | Promise<TReturn>;
 
 /**
  * One child table of {@link relationalPersistence}. `TReferenced` is the
@@ -83,13 +86,18 @@ export interface ChildTable<TCtx, TRow, TReferenced extends string = never> {
 	readonly equals?: (baselineRow: TRow, currentRow: TRow) => boolean;
 	readonly insert: ChildRowStatement<TCtx, TRow>;
 	/**
-	 * Updates the changed rows. Without it, the flush removes the baseline row
-	 * of a changed row and inserts the current row. A table that another table
-	 * references must have it.
+	 * Updates the changed rows, and returns the count of the rows that it
+	 * matched. It must match each row that it receives. Without it, the flush
+	 * removes the baseline row of a changed row and inserts the current row.
+	 * A table that another table references must have it.
 	 */
-	readonly update?: ChildRowStatement<TCtx, TRow>;
-	/** Removes rows. It receives the rows as they were at the baseline. */
-	readonly remove: ChildRowStatement<TCtx, TRow>;
+	readonly update?: ChildRowStatement<TCtx, TRow, MatchedRows>;
+	/**
+	 * Removes rows, and returns the count of the rows that it matched. It
+	 * receives the rows as they were at the baseline, and it must match each
+	 * of them.
+	 */
+	readonly remove: ChildRowStatement<TCtx, TRow, MatchedRows>;
 	/**
 	 * The child tables that a foreign key of this table points to. The
 	 * reference order places this table after each of them. The root row is
@@ -225,8 +233,8 @@ interface ReadChildTable<TCtx, TName extends string> {
 		| ((baselineRow: unknown, currentRow: unknown) => boolean)
 		| undefined;
 	readonly insert: ChildRowStatement<TCtx, unknown>;
-	readonly update: ChildRowStatement<TCtx, unknown> | undefined;
-	readonly remove: ChildRowStatement<TCtx, unknown>;
+	readonly update: ChildRowStatement<TCtx, unknown, MatchedRows> | undefined;
+	readonly remove: ChildRowStatement<TCtx, unknown, MatchedRows>;
 	readonly references: readonly string[];
 	readonly removalCascade: "definition" | "schema";
 }
@@ -373,6 +381,11 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  *
  * The error of a child statement reaches `mapError` unchanged:
  * `isDuplicate` classifies the errors of the root insert only.
+ *
+ * The update statement and the remove statement of a child table return
+ * the count of the rows that they matched. If that count is not the count
+ * of the rows that the statement received, `flush` throws
+ * `CHILD_ROW_COUNT_MISMATCH` and runs no later statement.
  *
  * `flush` reads only a change set that `persistence` derived. If the
  * root row, `children`, `baselineChildren`, or the entry of a child table
@@ -525,6 +538,31 @@ export function relationalPersistence<
 			if (statementRows.length > 0) await statement(transaction, statementRows);
 		};
 
+		// The root statement that ran before holds the root row. No other
+		// transaction thus changes the child rows of the aggregate, and a
+		// difference of the count is a defect of the wiring.
+		const runCounted = async (
+			table: ReadChildTable<TCtx, keyof TChildRows & string>,
+			statement: "update" | "remove",
+			transaction: TCtx,
+			write: AggregatePersistenceWrite<TAggregate, ChangeSet>,
+			statementRows: readonly unknown[],
+		): Promise<void> => {
+			const counted = table[statement];
+			if (counted === undefined || statementRows.length === 0) return;
+			const matchedRows: unknown = await counted(transaction, statementRows);
+			if (matchedRows !== statementRows.length) {
+				throw childRowCountMismatchError({
+					identity: write.aggregateIdentity,
+					intent: write.intent,
+					table: table.name,
+					statement,
+					expected: statementRows.length,
+					received: describeReceived(matchedRows),
+				});
+			}
+		};
+
 		// The type of the write excludes an absent part. A repository
 		// definition that replaces `persistence` can still cause one.
 		const absentPartOf = (
@@ -561,25 +599,39 @@ export function relationalPersistence<
 					({ name }) => baselineChildren[name].length > 0,
 				);
 				if (tablesWithRows.length > 0) await lockRoot?.(transaction, write);
-				for (const { name, remove } of tablesWithRows) {
-					await remove(transaction, baselineChildren[name]);
+				for (const table of tablesWithRows) {
+					await runCounted(
+						table,
+						"remove",
+						transaction,
+						write,
+						baselineChildren[table.name],
+					);
 				}
 				return flushRoot(transaction, write);
 			}
 
 			await flushRoot(transaction, write);
-			for (const { name, update, remove } of tablesInReverseOrder) {
-				const { removed, updatedBaseline } = children[name];
-				await run(
-					remove,
+			for (const table of tablesInReverseOrder) {
+				const { removed, updatedBaseline } = children[table.name];
+				await runCounted(
+					table,
+					"remove",
 					transaction,
-					update === undefined ? [...removed, ...updatedBaseline] : removed,
+					write,
+					table.update === undefined
+						? [...removed, ...updatedBaseline]
+						: removed,
 				);
 			}
-			for (const { name, update } of tables) {
-				if (update !== undefined) {
-					await run(update, transaction, children[name].updated);
-				}
+			for (const table of tables) {
+				await runCounted(
+					table,
+					"update",
+					transaction,
+					write,
+					children[table.name].updated,
+				);
 			}
 			for (const { name, insert, update } of tables) {
 				const { inserted, updated } = children[name];

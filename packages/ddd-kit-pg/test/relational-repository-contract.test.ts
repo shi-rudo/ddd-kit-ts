@@ -374,24 +374,28 @@ function orderRepository({
 					},
 					update: async (executor, rows) => {
 						await beforeLineUpdate?.();
-						await executor.query(
+						const matched = await executor.query(
 							`UPDATE order_lines AS stored
 							SET sku = changed.sku, quantity = changed.quantity
 							FROM unnest($1::text[], $2::text[], $3::integer[])
 								AS changed (line_id, sku, quantity)
-							WHERE stored.line_id = changed.line_id`,
+							WHERE stored.line_id = changed.line_id
+							RETURNING stored.line_id`,
 							[
 								rows.map((row) => row.lineId),
 								rows.map((row) => row.sku),
 								rows.map((row) => row.quantity),
 							],
 						);
+						return matched.rows.length;
 					},
 					remove: async (executor, rows) => {
-						await executor.query(
-							`DELETE FROM order_lines WHERE line_id = ANY($1::text[])`,
+						const matched = await executor.query(
+							`DELETE FROM order_lines WHERE line_id = ANY($1::text[])
+							RETURNING line_id`,
 							[rows.map((row) => row.lineId)],
 						);
+						return matched.rows.length;
 					},
 				},
 				order_line_discounts: {
@@ -409,11 +413,13 @@ function orderRepository({
 						);
 					},
 					remove: async (executor, rows) => {
-						await executor.query(
+						const matched = await executor.query(
 							`DELETE FROM order_line_discounts WHERE (line_id, code) IN
-								(SELECT * FROM unnest($1::text[], $2::text[]))`,
+								(SELECT * FROM unnest($1::text[], $2::text[]))
+							RETURNING line_id`,
 							[rows.map((row) => row.lineId), rows.map((row) => row.code)],
 						);
+						return matched.rows.length;
 					},
 				},
 				order_notes: {
@@ -431,11 +437,13 @@ function orderRepository({
 						);
 					},
 					remove: async (executor, rows) => {
-						await executor.query(
+						const matched = await executor.query(
 							`DELETE FROM order_notes WHERE (order_id, position) IN
-								(SELECT * FROM unnest($1::text[], $2::integer[]))`,
+								(SELECT * FROM unnest($1::text[], $2::integer[]))
+							RETURNING position`,
 							[rows.map((row) => row.orderId), rows.map((row) => row.position)],
 						);
+						return matched.rows.length;
 					},
 				},
 			},

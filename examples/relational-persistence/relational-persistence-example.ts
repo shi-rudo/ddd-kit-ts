@@ -150,28 +150,33 @@ async function insertMenuItems(
 async function updateMenuItems(
 	tx: SqlTransaction,
 	rows: readonly MenuItemRow[],
-): Promise<void> {
-	await tx.query(
+): Promise<number> {
+	const matched = await tx.query(
 		`UPDATE menu_items AS stored
 		SET name = changed.name, price_in_cents = changed.price_in_cents
 		FROM unnest($1::text[], $2::text[], $3::integer[])
 			AS changed (item_id, name, price_in_cents)
-		WHERE stored.item_id = changed.item_id`,
+		WHERE stored.item_id = changed.item_id
+		RETURNING stored.item_id`,
 		[
 			rows.map((row) => row.itemId),
 			rows.map((row) => row.name),
 			rows.map((row) => row.priceInCents),
 		],
 	);
+	return matched.rows.length;
 }
 
 async function deleteMenuItems(
 	tx: SqlTransaction,
 	rows: readonly MenuItemRow[],
-): Promise<void> {
-	await tx.query(`DELETE FROM menu_items WHERE item_id = ANY($1::text[])`, [
-		rows.map((row) => row.itemId),
-	]);
+): Promise<number> {
+	const matched = await tx.query(
+		`DELETE FROM menu_items WHERE item_id = ANY($1::text[])
+		RETURNING item_id`,
+		[rows.map((row) => row.itemId)],
+	);
+	return matched.rows.length;
 }
 // #endregion menu-item-statements
 
@@ -189,12 +194,14 @@ async function insertMenuItemAllergens(
 async function deleteMenuItemAllergens(
 	tx: SqlTransaction,
 	rows: readonly MenuItemAllergenRow[],
-): Promise<void> {
-	await tx.query(
+): Promise<number> {
+	const matched = await tx.query(
 		`DELETE FROM menu_item_allergens WHERE (item_id, allergen) IN
-			(SELECT * FROM unnest($1::text[], $2::text[]))`,
+			(SELECT * FROM unnest($1::text[], $2::text[]))
+		RETURNING item_id`,
 		[rows.map((row) => row.itemId), rows.map((row) => row.allergen)],
 	);
+	return matched.rows.length;
 }
 
 async function insertOpeningHours(
@@ -216,16 +223,18 @@ async function insertOpeningHours(
 async function deleteOpeningHours(
 	tx: SqlTransaction,
 	rows: readonly OpeningHoursRow[],
-): Promise<void> {
-	await tx.query(
+): Promise<number> {
+	const matched = await tx.query(
 		`DELETE FROM opening_hours WHERE (restaurant_id, weekday, opens_at) IN
-			(SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))`,
+			(SELECT * FROM unnest($1::text[], $2::text[], $3::text[]))
+		RETURNING weekday`,
 		[
 			rows.map((row) => row.restaurantId),
 			rows.map((row) => row.weekday),
 			rows.map((row) => row.opensAt),
 		],
 	);
+	return matched.rows.length;
 }
 
 class SqlRestaurantReadAdapter {

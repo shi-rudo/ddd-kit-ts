@@ -716,6 +716,7 @@ describe("KitErrorCode stays in sync with the classes", () => {
 			AssertKitCode<KitWiringError<"AGGREGATE_DELETED">["code"]>,
 			AssertKitCode<AggregateNotFoundError["code"]>,
 			AssertKitCode<KitWiringError<"DUPLICATE_KIT_COPY">["code"]>,
+			AssertKitCode<KitWiringError<"CHILD_ROW_COUNT_MISMATCH">["code"]>,
 			AssertKitCode<KitWiringError<"DUPLICATE_CHILD_ROW_KEY">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_CHILD_ROW_KEY">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_RELATIONAL_CHANGE_SET">["code"]>,

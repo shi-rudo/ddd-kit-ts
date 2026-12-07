@@ -487,7 +487,7 @@ function storedVersionOf(
 }
 
 /** Names a value that the flush received in place of a valid one. */
-function describeReceived(value: unknown): string | undefined {
+export function describeReceived(value: unknown): string | undefined {
 	if (value === undefined) return undefined;
 	if (typeof value === "number") return String(value);
 	let text: string;

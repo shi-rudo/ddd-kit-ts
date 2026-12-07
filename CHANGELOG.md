@@ -528,6 +528,14 @@ immutable. Run one kit version per process during a cutover.
     unknown table and a table that references itself.
   - `isDuplicate` classifies the errors of the root insert only. The error
     of a child statement reaches `mapError` unchanged.
+  - The `update` statement and the `remove` statement of a child table
+    return the count of the rows that they matched. The `insert` statement
+    returns no value. If the count is not the count of the rows that the
+    statement received, the flush throws the wiring error
+    `CHILD_ROW_COUNT_MISMATCH` and runs no later statement. `details` names
+    the table, the statement, the expected count, and the received value.
+    `mapError` does not receive the error. `KitErrorCode` and
+    `KitWiringErrorCode` list the code.
   - The root statements read the change set from `write.changes.value`.
     `root` is the current root row. `rootChanged` is `true` for a new
     aggregate and for a changed root row. `children` holds the row changes

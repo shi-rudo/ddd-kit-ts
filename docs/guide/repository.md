@@ -685,6 +685,8 @@ name. An entry has these properties:
   as they were at the baseline.
 - `update` is an optional statement. Without it, the flush replaces a changed
   row: it removes the baseline row and inserts the current row.
+- `update` and `remove` return the count of the rows that they matched.
+  `insert` returns no value.
 - `equals` is optional. It replaces the default row equality, which is the
   structural equality of the package.
 - `references` names the child tables that a foreign key of this table points
@@ -697,6 +699,17 @@ an empty list. The example passes each column as one array to `unnest`, so one
 statement writes all rows:
 
 <<< ../../examples/relational-persistence/relational-persistence-example.ts#menu-item-statements{ts}
+
+The flush compares the row count of an `update` statement or a `remove`
+statement with the count of the rows that the statement received. In
+PostgreSQL, add `RETURNING` to the statement and count the rows, as the
+example does.
+
+The row count is the count of the rows that the statement matched. It is not
+the count of the rows whose values changed. Do not add a predicate that skips
+a row with equal values, for example `IS DISTINCT FROM`. A database driver
+can count only the rows whose values changed, as MySQL does by default. Set
+that driver to count the matched rows.
 
 Entities and value objects use the same entry. A table of entities usually has
 an `update` statement, because the identity of a row stays while its content
@@ -831,6 +844,28 @@ error `INVALID_RELATIONAL_ROWS` with one of these values of `details.reason`:
   not declare.
 
 For the last two reasons, `details.table` names the table.
+
+A child `update` statement or `remove` statement can return a row count that
+is not the count of the rows that it received. It can also return no row
+count. The flush then throws the wiring error `CHILD_ROW_COUNT_MISMATCH` and
+runs no later statement. `details.table` names the table, and
+`details.statement` is `"update"` or `"remove"`. `details.expected` is the
+count of the rows that the statement received, and `details.received` is the
+value that it returned. `mapError` does not receive this error.
+
+The root statement that ran before holds the root row, so no other
+transaction changed the child rows. The error thus has one of these causes:
+
+- The statement and the `key` function name different rows. An example is a
+  key that ignores the letter case and a predicate that does not.
+- The statement returns the count of the changed rows, not of the matched
+  rows.
+- The read adapter loaded child rows that the stored version does not have.
+  At the isolation level `READ COMMITTED`, read the root row before the child
+  rows, as the example does. A concurrent write between the two reads then
+  ends in `ConcurrencyConflictError`.
+- A cascade of a foreign key that `references` does not name removed the rows
+  before the statement ran.
 
 `isDuplicate` classifies the errors of the root insert only. The error of a
 child statement reaches `mapError` unchanged. An example is a foreign key

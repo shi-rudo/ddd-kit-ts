@@ -339,6 +339,51 @@ export interface InvalidRelationalChangeSetErrorOptions {
 	readonly missing: string;
 }
 
+/**
+ * A child statement of `relationalPersistence` did not return the count of
+ * the rows that the flush gave it.
+ *
+ * This is a wiring error, not a persistence failure. The root statement
+ * that ran before holds the root row, so no other transaction changes the
+ * child rows. Thus the statement and the key function name different rows,
+ * or the aggregate holds child rows that the stored version does not have.
+ */
+export function childRowCountMismatchError(
+	options: ChildRowCountMismatchErrorOptions,
+): KitWiringError<"CHILD_ROW_COUNT_MISMATCH"> {
+	const { statement, table, expected, received } = options;
+	return new KitWiringError({
+		code: "CHILD_ROW_COUNT_MISMATCH",
+		message:
+			`The ${statement} statement of the child table "${table}" returned ` +
+			`${received ?? "no value"} for the ${expected} rows of the ` +
+			`${options.intent} of ${describeAggregateIdentity(options.identity)}. ` +
+			"The statement must return the count of the rows that it matched. " +
+			"It must match each row that it receives and no other row.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			table,
+			statement,
+			expected,
+			received,
+		},
+	});
+}
+
+/** Options of the `CHILD_ROW_COUNT_MISMATCH` error. */
+export interface ChildRowCountMismatchErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	readonly table: string;
+	readonly statement: "update" | "remove";
+	/** The count of the rows that the statement received. */
+	readonly expected: number;
+	/** The value that the statement returned. Absent if it returned none. */
+	readonly received?: string;
+}
+
 /** What is wrong with the result of the `rows` function. */
 export type RelationalRowsReason =
 	| "no_root_row"

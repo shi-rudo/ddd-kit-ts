@@ -154,7 +154,6 @@ class ModelTable<TRow> {
 	private readonly rowsByKey = new Map<string, TRow>();
 
 	constructor(
-		private readonly name: string,
 		private readonly keyOf: (row: TRow) => string,
 		private readonly assertConstraints: () => void,
 	) {}
@@ -178,30 +177,31 @@ class ModelTable<TRow> {
 		}
 	}
 
-	update(rows: readonly TRow[]): void {
-		for (const row of rows) {
-			this.rowsByKey.set(this.keyOfStoredRow(row, "update"), row);
-			this.assertConstraints();
-		}
+	/** Returns the count of the rows that it matched. */
+	update(rows: readonly TRow[]): number {
+		return this.matched(rows, (key, row) => this.rowsByKey.set(key, row));
 	}
 
-	remove(rows: readonly TRow[]): void {
-		for (const row of rows) {
-			this.rowsByKey.delete(this.keyOfStoredRow(row, "remove"));
-			this.assertConstraints();
-		}
+	/** Returns the count of the rows that it matched. */
+	remove(rows: readonly TRow[]): number {
+		return this.matched(rows, (key) => this.rowsByKey.delete(key));
 	}
 
-	// A real statement matches no row here and stays silent. The model fails,
-	// so a flush that names a row that the store does not hold is visible.
-	private keyOfStoredRow(row: TRow, statement: string): string {
-		const key = this.keyOf(row);
-		if (!this.rowsByKey.has(key)) {
-			throw new Error(
-				`The ${statement} statement of ${this.name} names the row ${key}, which the store does not hold.`,
-			);
+	// As a real statement does, the table writes nothing for a row that it
+	// does not hold. The count that it returns makes that row visible.
+	private matched(
+		rows: readonly TRow[],
+		write: (key: string, row: TRow) => void,
+	): number {
+		let matched = 0;
+		for (const row of rows) {
+			const key = this.keyOf(row);
+			if (!this.rowsByKey.has(key)) continue;
+			write(key, row);
+			this.assertConstraints();
+			matched += 1;
 		}
-		return key;
+		return matched;
 	}
 }
 
@@ -212,15 +212,13 @@ class ModelTable<TRow> {
  */
 class ModelOrderStore {
 	readonly orders = new Map<string, StoredOrderRow>();
-	readonly lines = new ModelTable<OrderLineRow>("order_lines", lineKey, () =>
+	readonly lines = new ModelTable<OrderLineRow>(lineKey, () =>
 		this.assertConstraints(),
 	);
-	readonly discounts = new ModelTable<OrderLineDiscountRow>(
-		"order_line_discounts",
-		discountKey,
-		() => this.assertConstraints(),
+	readonly discounts = new ModelTable<OrderLineDiscountRow>(discountKey, () =>
+		this.assertConstraints(),
 	);
-	readonly notes = new ModelTable<OrderNoteRow>("order_notes", noteKey, () =>
+	readonly notes = new ModelTable<OrderNoteRow>(noteKey, () =>
 		this.assertConstraints(),
 	);
 
@@ -261,7 +259,7 @@ class ModelOrderStore {
 const updateNotes = (
 	store: ModelOrderStore,
 	rows: readonly OrderNoteRow[],
-): void => store.notes.update(rows);
+): number => store.notes.update(rows);
 
 interface OrderPersistenceOptions {
 	/** Whether "order_line_discounts" names its foreign key to "order_lines". */
