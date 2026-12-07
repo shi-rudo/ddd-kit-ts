@@ -287,7 +287,6 @@ function orderPersistence({
 		root: {
 			insert: (store, write) => {
 				const { root } = write.changes.value;
-				if (root === undefined) throw new Error("an add has a root row");
 				if (store.orders.has(root.orderId)) {
 					throw new ConstraintViolation("orders_pkey");
 				}

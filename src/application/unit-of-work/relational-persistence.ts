@@ -38,11 +38,10 @@ export interface RelationalChangeSet<
 	TRootRow extends object,
 	TChildRows extends ChildRowsByTable<TChildRows>,
 > {
-	/**
-	 * The current root row, if it differs from the baseline or the aggregate
-	 * is new. `undefined` if the root row did not change.
-	 */
-	readonly root: TRootRow | undefined;
+	/** The current root row. */
+	readonly root: TRootRow;
+	/** `true` for a changed root row and for a new aggregate. */
+	readonly rootChanged: boolean;
 	/** The row changes of each child table, by the name of the table. */
 	readonly children: {
 		readonly [TName in keyof TChildRows]: ChildRowChanges<
@@ -56,17 +55,6 @@ export interface RelationalChangeSet<
 	readonly baselineChildren: {
 		readonly [TName in keyof TChildRows]: readonly TChildRows[TName][number][];
 	};
-}
-
-/**
- * A change set that holds the root row. The change set of a new aggregate
- * is one.
- */
-export interface RelationalChangeSetWithRootRow<
-	TRootRow extends object,
-	TChildRows extends ChildRowsByTable<TChildRows>,
-> extends RelationalChangeSet<TRootRow, TChildRows> {
-	readonly root: TRootRow;
 }
 
 /**
@@ -149,15 +137,13 @@ export interface RelationalPersistenceDefinition<
 	};
 	/**
 	 * The statements of the root row, as `versionedFlush` takes them. The
-	 * root row holds the version of the aggregate. The change set of the
-	 * insert statement always holds the root row.
+	 * root row holds the version of the aggregate.
 	 */
 	readonly root: NoInfer<
 		VersionedFlushStatements<
 			TCtx,
 			TAggregate,
-			RelationalChangeSet<TRootRow, TChildRows>,
-			RelationalChangeSetWithRootRow<TRootRow, TChildRows>
+			RelationalChangeSet<TRootRow, TChildRows>
 		>
 	>;
 	/**
@@ -331,10 +317,11 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * root row and the rows of its child tables store. Spread the result into
  * the definition of the repository.
  *
- * The baseline is the rows of the aggregate. The change set holds the root
- * row, if it changed, and for each child table the rows to insert, to
- * update, and to remove. `relationalPersistence` reads `rows`, each root
- * statement, and each child table one time, when it builds the result.
+ * The baseline is the rows of the aggregate. The change set holds the
+ * current root row and `rootChanged`. For each child table, it holds the
+ * rows to insert, to update, and to remove. `relationalPersistence` reads
+ * `rows`, each root statement, and each child table one time, when it
+ * builds the result.
  *
  * Two captures are equal if the change set between them is empty. A child
  * table with its own row equality thus has one definition of a change.
@@ -358,9 +345,9 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * statement reaches `mapError` unchanged: `isDuplicate` classifies the
  * errors of the root insert only.
  *
- * If the change set of an add holds no root row, `flush` throws a
- * `TypeError` and runs no statement. The change set that `persistence`
- * gives for a new aggregate always holds the root row.
+ * If a change set holds no root row, `flush` throws a `TypeError` and runs
+ * no statement. A change set that `persistence` gives always holds the
+ * root row.
  *
  * @throws TypeError if a table has an unknown `removalCascade`, if a
  * reference names no child table, if the references form a cycle, or if a
@@ -390,11 +377,7 @@ export function relationalPersistence<
 			definition.children,
 		);
 		const tablesInReverseOrder = [...tables].reverse();
-		// The cast is safe: `flush` runs `insert` only for a change set that
-		// holds the root row.
-		const flushRoot = versionedFlush(
-			definition.root as VersionedFlushStatements<TCtx, TAggregate, ChangeSet>,
-		);
+		const flushRoot = versionedFlush(definition.root);
 
 		const changesBetween = (
 			baseline: Rows | undefined,
@@ -426,7 +409,8 @@ export function relationalPersistence<
 			const rootChanged =
 				baseline === undefined || !deepEqual(baseline.root, current.root);
 			return Object.freeze({
-				root: rootChanged ? current.root : undefined,
+				root: current.root,
+				rootChanged,
 				children: Object.freeze(children) as ChangeSet["children"],
 				baselineChildren: Object.freeze(
 					baselineChildren,
@@ -435,7 +419,7 @@ export function relationalPersistence<
 		};
 
 		const isEmpty = (changes: ChangeSet): boolean =>
-			changes.root === undefined &&
+			!changes.rootChanged &&
 			tables.every(({ name }) => {
 				const { inserted, updated, removed } = changes.children[name];
 				return (
@@ -470,7 +454,14 @@ export function relationalPersistence<
 			transaction: TCtx,
 			write: AggregatePersistenceWrite<TAggregate, ChangeSet>,
 		): Promise<void> => {
-			const { children, baselineChildren } = write.changes.value;
+			const { root, children, baselineChildren } = write.changes.value;
+			// The type of the change set excludes this case. A write that a
+			// caller builds without `persistence` can still have it.
+			if (root === undefined) {
+				throw new TypeError(
+					`relationalPersistence: the change set of the ${write.intent} of ${describeAggregateIdentity(write.aggregateIdentity)} holds no root row. Derive the change set with the persistence of the same definition.`,
+				);
+			}
 			if (write.intent === "remove") {
 				for (const { name, remove, removalCascade } of tablesInReverseOrder) {
 					if (removalCascade === "definition") {
@@ -480,11 +471,6 @@ export function relationalPersistence<
 				return flushRoot(transaction, write);
 			}
 
-			if (write.intent === "add" && write.changes.value.root === undefined) {
-				throw new TypeError(
-					`relationalPersistence: the change set of the add of ${describeAggregateIdentity(write.aggregateIdentity)} holds no root row. The insert statement of the root row needs the root row.`,
-				);
-			}
 			await flushRoot(transaction, write);
 			for (const table of tablesInReverseOrder) {
 				const { removed, updated } = children[table.name];

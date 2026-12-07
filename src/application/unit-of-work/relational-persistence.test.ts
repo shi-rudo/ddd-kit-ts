@@ -257,6 +257,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 
 		expect(changes).toEqual({
 			root: { orderId, customer: "Ada" },
+			rootChanged: true,
 			children: {
 				order_lines: { inserted: [tunaRow, eelRow], updated: [], removed: [] },
 				order_notes: { inserted: [greetingRow], updated: [], removed: [] },
@@ -266,7 +267,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(persistence.isEmpty(changes)).toBe(false);
 	});
 
-	it("gives an empty change set for a loaded aggregate without a change", () => {
+	it("gives an empty change set that holds the current root row for a loaded aggregate without a change", () => {
 		const persistence = orderPersistence();
 		const order = loadedOrder();
 		const baseline = persistence.capture(order);
@@ -274,14 +275,15 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		const changes = persistence.changes(baseline, order, "loaded");
 
 		expect(changes).toEqual({
-			root: undefined,
+			root: { orderId, customer: "Ada" },
+			rootChanged: false,
 			children: { order_lines: noRowChanges, order_notes: noRowChanges },
 			baselineChildren: loadedChildRows,
 		});
 		expect(persistence.isEmpty(changes)).toBe(true);
 	});
 
-	it("gives only the root row when only the root row changed", () => {
+	it("marks the root row as changed when only the root row changed", () => {
 		const persistence = orderPersistence();
 		const order = loadedOrder();
 		const baseline = persistence.capture(order);
@@ -291,6 +293,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 
 		expect(changes).toEqual({
 			root: { orderId, customer: "Grace" },
+			rootChanged: true,
 			children: { order_lines: noRowChanges, order_notes: noRowChanges },
 			baselineChildren: loadedChildRows,
 		});
@@ -306,7 +309,8 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		const changes = persistence.changes(baseline, order, "loaded");
 
 		expect(changes).toEqual({
-			root: undefined,
+			root: { orderId, customer: "Ada" },
+			rootChanged: false,
 			children: {
 				order_lines: {
 					inserted: [],
@@ -470,7 +474,8 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		const changes = persistence.changes(baseline, order, "loaded");
 
 		expect(changes).toEqual({
-			root: undefined,
+			root: { orderId, customer: "Ada" },
+			rootChanged: false,
 			children: {
 				order_lines: { inserted: [eel], updated: [], removed: [] },
 			},
@@ -694,27 +699,41 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		expect(calls).toEqual([["insert", "orders"]]);
 	});
 
-	it("rejects an add whose change set holds no root row, and runs no statement", async () => {
-		const { definition, calls } = recordingOrderPersistence();
-		const order = newOrder();
+	it.each([
+		{ intent: "add", orders: { current: newOrder() } },
+		{
+			intent: "update",
+			orders: { loaded: loadedOrder(), current: loadedOrder() },
+		},
+		{
+			intent: "remove",
+			orders: { loaded: loadedOrder(), current: loadedOrder() },
+		},
+	] as const)(
+		"rejects the $intent of a change set that holds no root row, and runs no statement",
+		async ({ intent, orders }) => {
+			const { definition, calls } = recordingOrderPersistence();
+			const write = orderWrite(definition.persistence, intent, orders);
+			const writeWithoutRootRow = {
+				...write,
+				changes: {
+					...write.changes,
+					value: { ...write.changes.value, root: undefined },
+				},
+			} as unknown as typeof write;
 
-		const rejection = await definition
-			.flush(
-				transaction,
-				orderWrite(definition.persistence, "add", {
-					loaded: order,
-					current: order,
-				}),
-			)
-			.catch((error: unknown) => error);
+			const rejection = await definition
+				.flush(transaction, writeWithoutRootRow)
+				.catch((error: unknown) => error);
 
-		expect(rejection).toEqual(
-			new TypeError(
-				"relationalPersistence: the change set of the add of Order(order-1) holds no root row. The insert statement of the root row needs the root row.",
-			),
-		);
-		expect(calls).toEqual([]);
-	});
+			expect(rejection).toEqual(
+				new TypeError(
+					`relationalPersistence: the change set of the ${intent} of Order(order-1) holds no root row. Derive the change set with the persistence of the same definition.`,
+				),
+			);
+			expect(calls).toEqual([]);
+		},
+	);
 
 	it("runs the root update for an update with an empty change set", async () => {
 		const { definition, calls } = recordingOrderPersistence();
@@ -1315,7 +1334,7 @@ describe("relationalPersistence: the types of the definition", () => {
 			"loaded",
 		);
 
-		const customer: string | undefined = changes.root?.customer;
+		const customer: string = changes.root.customer;
 		const quantity: number | undefined =
 			changes.children.order_lines.updated[0]?.quantity;
 		const text: string | undefined =
@@ -1325,11 +1344,7 @@ describe("relationalPersistence: the types of the definition", () => {
 		// @ts-expect-error the definition has no table order_items
 		void changes.children.order_items;
 
-		expect([customer, quantity, text]).toEqual([
-			undefined,
-			undefined,
-			undefined,
-		]);
+		expect([customer, quantity, text]).toEqual(["Ada", undefined, undefined]);
 	});
 
 	it("does not compile when children lacks a table that rows gives", () => {
@@ -1547,8 +1562,8 @@ describe("relationalPersistence: the types of the definition", () => {
 		expect(define).toBeTypeOf("function");
 	});
 
-	it("types the write of the root insert with a change set that holds the root row", async () => {
-		const read: (string | undefined)[] = [];
+	it("types the change set of each root statement with the root row", async () => {
+		const read: (string | boolean | undefined)[] = [];
 		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
 			rows: (order) => ({
 				root: { orderId: order.id, customer: order.customer },
@@ -1557,15 +1572,23 @@ describe("relationalPersistence: the types of the definition", () => {
 			root: {
 				insert: (_transaction, write) => {
 					const customer: string = write.changes.value.root.customer;
+					const rootChanged: boolean = write.changes.value.rootChanged;
 					const sku: string | undefined =
 						write.changes.value.children.order_lines.inserted[0]?.sku;
 					const baselineSku: string | undefined =
 						write.changes.value.baselineChildren.order_lines[0]?.sku;
 					// @ts-expect-error the root row has no column total
 					void write.changes.value.root.total;
-					read.push(customer, sku, baselineSku);
+					read.push(customer, rootChanged, sku, baselineSku);
 				},
 				isDuplicate: () => false,
+				update: (_transaction, write) => {
+					const customer: string = write.changes.value.root.customer;
+					const rootChanged: boolean = write.changes.value.rootChanged;
+					read.push(customer, rootChanged);
+					return 1;
+				},
+				currentVersion: () => undefined,
 			},
 			children: {
 				order_lines: {
@@ -1580,37 +1603,15 @@ describe("relationalPersistence: the types of the definition", () => {
 			transaction,
 			orderWrite(persistence, "add", { current: newOrder() }),
 		);
+		await flush(
+			transaction,
+			orderWrite(persistence, "update", {
+				loaded: loadedOrder(),
+				current: loadedOrder(),
+			}),
+		);
 
-		expect(read).toEqual(["Ada", "tuna", undefined]);
-	});
-
-	it("does not compile when the root update reads the root row without a check", () => {
-		const define = () =>
-			relationalPersistence<Order, Transaction>()({
-				rows: (order) => ({
-					root: { orderId: order.id, customer: order.customer },
-					children: { order_lines: [...order.lines] },
-				}),
-				root: {
-					insert: noStatement,
-					isDuplicate: () => false,
-					update: (_transaction, write) => {
-						// @ts-expect-error the root row of an update is undefined if it did not change
-						void write.changes.value.root.customer;
-						return 1;
-					},
-					currentVersion: () => undefined,
-				},
-				children: {
-					order_lines: {
-						key: (row) => row.lineId,
-						insert: noStatement,
-						remove: noStatement,
-					},
-				},
-			});
-
-		expect(define).toBeTypeOf("function");
+		expect(read).toEqual(["Ada", true, "tuna", undefined, "Ada", false]);
 	});
 
 	it("does not compile when a table references a name that is no child table", () => {
@@ -1768,7 +1769,8 @@ describe("relationalPersistence with the UnitOfWork", () => {
 		expect(changes).toEqual({
 			empty: false,
 			value: {
-				root: undefined,
+				root: { orderId, customer: "Ada" },
+				rootChanged: false,
 				children: {
 					order_lines: {
 						inserted: [],

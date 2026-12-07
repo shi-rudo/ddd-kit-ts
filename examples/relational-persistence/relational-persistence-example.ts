@@ -333,11 +333,11 @@ export const restaurants = defineRepository<ForStoringRestaurants>()({
 			isDuplicate: isUniqueViolation,
 			update: async (tx, write) => {
 				const { rows } = await tx.query(
-					`UPDATE restaurants SET name = COALESCE($1, name), version = $2
+					`UPDATE restaurants SET name = $1, version = $2
 					WHERE restaurant_id = $3 AND version = $4
 					RETURNING restaurant_id`,
 					[
-						write.changes.value.root?.name ?? null,
+						write.changes.value.root.name,
 						write.version,
 						write.aggregateIdentity.aggregateId,
 						write.expectedVersion,

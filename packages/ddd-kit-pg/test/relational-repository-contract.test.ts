@@ -41,12 +41,14 @@ interface OrderLine {
 /** The place of a note in `notes` is its position. The lines have no order. */
 interface OrderState {
 	readonly name: string;
+	readonly remark: string | null;
 	readonly lines: readonly OrderLine[];
 	readonly notes: readonly string[];
 }
 
 type OrderEvent =
 	| DomainEvent<"OrderRenamed", { name: string }>
+	| DomainEvent<"RemarkChanged", { remark: string | null }>
 	| DomainEvent<"LineAdded", { lineId: string }>
 	| DomainEvent<"LineQuantityChanged", { lineId: string; quantity: number }>
 	| DomainEvent<"LineRemoved", { lineId: string }>
@@ -61,7 +63,12 @@ class ContractOrder extends StateStoredAggregate<
 	protected readonly aggregateType = "ContractOrder";
 
 	static create(id: OrderId): ContractOrder {
-		return new ContractOrder(id, { name: "initial", lines: [], notes: [] });
+		return new ContractOrder(id, {
+			name: "initial",
+			remark: null,
+			lines: [],
+			notes: [],
+		});
 	}
 
 	static reconstitute(
@@ -82,6 +89,13 @@ class ContractOrder extends StateStoredAggregate<
 		this.setState(
 			{ ...this.state, name },
 			this.createEvent("OrderRenamed", { name }),
+		);
+	}
+
+	changeRemark(remark: string | null): void {
+		this.setState(
+			{ ...this.state, remark },
+			this.createEvent("RemarkChanged", { remark }),
 		);
 	}
 
@@ -142,6 +156,7 @@ const orderTables = `
 	CREATE TABLE orders (
 		order_id text PRIMARY KEY,
 		name text NOT NULL,
+		remark text,
 		version integer NOT NULL
 	);
 	CREATE TABLE order_lines (
@@ -184,10 +199,11 @@ class PgOrderReadAdapter {
 		// version predicate of the next update rejects them.
 		const {
 			rows: [root],
-		} = await this.executor.query<{ name: string; version: number }>(
-			`SELECT name, version FROM orders WHERE order_id = $1`,
-			[id],
-		);
+		} = await this.executor.query<{
+			name: string;
+			remark: string | null;
+			version: number;
+		}>(`SELECT name, remark, version FROM orders WHERE order_id = $1`, [id]);
 		if (!root) return undefined;
 		const { rows: lines } = await this.executor.query<{
 			lineId: string;
@@ -217,6 +233,7 @@ class PgOrderReadAdapter {
 			id,
 			{
 				name: root.name,
+				remark: root.remark,
 				lines: lines.map((line) => ({
 					...line,
 					discounts: discounts
@@ -255,9 +272,9 @@ function orderRepository({
 		aggregate: ContractOrder,
 		...relationalPersistence<ContractOrder, PgQueryExecutor>()({
 			rows: (order) => {
-				const { name, lines, notes } = order.contents;
+				const { name, remark, lines, notes } = order.contents;
 				return {
-					root: { name },
+					root: { name, remark },
 					children: {
 						order_lines: lines.map(({ lineId, sku, quantity }) => ({
 							orderId: order.id,
@@ -279,10 +296,12 @@ function orderRepository({
 			root: {
 				insert: async (executor, write) => {
 					await executor.query(
-						`INSERT INTO orders (order_id, name, version) VALUES ($1, $2, $3)`,
+						`INSERT INTO orders (order_id, name, remark, version)
+						VALUES ($1, $2, $3, $4)`,
 						[
 							write.aggregateIdentity.aggregateId,
 							write.changes.value.root.name,
+							write.changes.value.root.remark,
 							write.version,
 						],
 					);
@@ -291,10 +310,11 @@ function orderRepository({
 					(error as { code?: unknown }).code === UNIQUE_VIOLATION,
 				update: async (executor, write) => {
 					const { rows } = await executor.query(
-						`UPDATE orders SET name = COALESCE($1, name), version = $2
-						WHERE order_id = $3 AND version = $4 RETURNING order_id`,
+						`UPDATE orders SET name = $1, remark = $2, version = $3
+						WHERE order_id = $4 AND version = $5 RETURNING order_id`,
 						[
-							write.changes.value.root?.name ?? null,
+							write.changes.value.root.name,
+							write.changes.value.root.remark,
 							write.version,
 							write.aggregateIdentity.aggregateId,
 							write.expectedVersion,
@@ -467,7 +487,7 @@ async function openOrderStore(orders = orderRepository()): Promise<OrderStore> {
 		committedOutboxEvents: () => pgOutbox.getPending(1_000),
 		storedRows: async () => ({
 			orders: await committedRows(
-				`SELECT order_id AS "orderId", name, version
+				`SELECT order_id AS "orderId", name, remark, version
 				FROM orders ORDER BY order_id`,
 			),
 			order_lines: await committedRows(
@@ -588,6 +608,19 @@ describe("relationalPersistence behind a PostgreSQL repository", () => {
 
 	it("runs with zero skips", () => {
 		expect(tests.filter((test) => test.skipped)).toEqual([]);
+	});
+
+	it("stores a root column that changes to NULL", async () => {
+		const store = await openOrderStore();
+		await storeOrder(store, orderId, (order) => order.changeRemark("fragile"));
+
+		await changeOrder(store, orderId, (order) => order.changeRemark(null));
+
+		const { orders } = await store.storedRows();
+		expect(orders).toEqual([
+			{ orderId, name: "initial", remark: null, version: 2 },
+		]);
+		await store.teardown();
 	});
 
 	it("stores a note that goes into the middle of the ordered list", async () => {
@@ -765,7 +798,9 @@ describe("relationalPersistence behind a PostgreSQL repository", () => {
 		});
 
 		expect(await store.storedRows()).toEqual({
-			orders: [{ orderId: otherOrderId, name: "initial", version: 2 }],
+			orders: [
+				{ orderId: otherOrderId, name: "initial", remark: null, version: 2 },
+			],
 			order_lines: [
 				{ orderId: otherOrderId, lineId: "line-2", sku: "rice", quantity: 2 },
 			],

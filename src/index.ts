@@ -111,7 +111,6 @@ export {
 	type ChildRowsByTable,
 	type ChildTable,
 	type RelationalChangeSet,
-	type RelationalChangeSetWithRootRow,
 	type RelationalPersistence,
 	type RelationalPersistenceDefinition,
 	type RelationalRows,

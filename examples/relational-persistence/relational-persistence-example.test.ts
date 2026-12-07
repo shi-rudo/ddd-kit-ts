@@ -108,7 +108,10 @@ describe("relational-persistence example", () => {
 		});
 
 		expect(store.writes).toEqual([
-			{ statement: "UPDATE restaurants", values: [null, 5, restaurantId, 3] },
+			{
+				statement: "UPDATE restaurants",
+				values: ["Sushi Ya", 5, restaurantId, 3],
+			},
 			{
 				statement: "DELETE FROM opening_hours",
 				values: [[restaurantId], ["friday"], ["18:00"]],

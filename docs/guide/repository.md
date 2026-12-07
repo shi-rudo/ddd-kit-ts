@@ -711,7 +711,8 @@ statements read the change set from `write.changes.value`:
 
 ```ts
 interface RelationalChangeSet<TRootRow, TChildRows> {
-  readonly root: TRootRow | undefined;
+  readonly root: TRootRow;
+  readonly rootChanged: boolean;
   readonly children: {
     readonly [TName in keyof TChildRows]: {
       readonly inserted: readonly TChildRows[TName][number][];
@@ -725,17 +726,19 @@ interface RelationalChangeSet<TRootRow, TChildRows> {
 }
 ```
 
-If the root row differs from the baseline, `root` is the current root row. If
-the root row did not change, `root` is `undefined`. `baselineChildren` holds
-the rows of each child table at the baseline.
-
-A new aggregate always has a root row. The change set of the root insert thus
-has the type `RelationalChangeSetWithRootRow`, and its `root` is never
-`undefined`. In the root update, `root` can be `undefined`.
+`root` is the current root row. If the root row differs from the baseline, or
+if the aggregate is new, `rootChanged` is `true`. `baselineChildren` holds the
+rows of each child table at the baseline.
 
 The root update runs for an empty change set too. It carries the version
-predicate, and it writes the new version. The example writes
-`COALESCE($1, name)` for that reason: an unchanged root row keeps its columns.
+predicate, and it writes the new version. The example writes each column of
+the root row in each update. An unchanged root row then gets its stored
+values again.
+
+Do not use `NULL` as the sign for an unchanged column, as in
+`COALESCE($1, name)`. A nullable column can change to `NULL`, and that
+statement then keeps the old value. If the root update must not write an
+unchanged root row, select the statement with `rootChanged`.
 
 The child statements do not read the change set. The flush calls each of them
 with its rows.
