@@ -516,9 +516,12 @@ immutable. Run one kit version per process during a cutover.
     aggregate and for a changed root row. `children` holds the row changes
     of each child table. `baselineChildren` holds the rows of each child
     table at the baseline.
-  - If a change set holds no root row, the flush throws a `TypeError` and
-    runs no statement. A change set that `persistence` gives always holds
-    the root row.
+  - The flush reads only a change set that the `persistence` of the same
+    definition derived. A change set of another model has no root row, no
+    `children`, no `baselineChildren`, or no entry of a child table. The
+    flush then throws the wiring error `INVALID_RELATIONAL_CHANGE_SET` and
+    runs no statement. `details.missing` names the absent part.
+    `KitErrorCode` and `KitWiringErrorCode` list the code.
   - The section "A root row and child tables" of the repository guide shows
     the definition and states its limits. `examples/relational-persistence`
     holds the code of the guide.

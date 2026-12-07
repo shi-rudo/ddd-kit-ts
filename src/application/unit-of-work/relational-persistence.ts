@@ -1,7 +1,6 @@
 import type { Aggregate } from "../../domain/aggregate/aggregate";
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import type { Id } from "../../domain/identity/id";
-import { describeAggregateIdentity } from "../../errors/kit-errors";
 import { deepEqual } from "../../internal/structural/deep-equal";
 import {
 	type ChildRowChanges,
@@ -12,6 +11,7 @@ import {
 	encodeChildRowKey,
 } from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
+import { invalidRelationalChangeSetError } from "./errors";
 import type { AggregatePersistenceWrite } from "./persistence-contract";
 import {
 	type VersionedFlushStatements,
@@ -345,9 +345,10 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * statement reaches `mapError` unchanged: `isDuplicate` classifies the
  * errors of the root insert only.
  *
- * If a change set holds no root row, `flush` throws a `TypeError` and runs
- * no statement. A change set that `persistence` gives always holds the
- * root row.
+ * `flush` reads only a change set that `persistence` derived. If the
+ * root row, `children`, `baselineChildren`, or the entry of a child table
+ * is absent, `flush` throws `INVALID_RELATIONAL_CHANGE_SET` and runs no
+ * statement.
  *
  * @throws TypeError if a table has an unknown `removalCascade`, if a
  * reference names no child table, if the references form a cycle, or if a
@@ -450,18 +451,34 @@ export function relationalPersistence<
 			);
 		};
 
+		// The type of the write excludes an absent part. A repository
+		// definition that replaces `persistence` can still cause one.
+		const absentPartOf = (
+			changes: ChangeSet | undefined,
+		): string | undefined => {
+			if (changes?.root == null) return "root";
+			for (const part of ["children", "baselineChildren"] as const) {
+				const rowsByTable = changes[part];
+				if (rowsByTable == null) return part;
+				const table = tables.find(({ name }) => rowsByTable[name] == null);
+				if (table !== undefined) return `${part}.${table.name}`;
+			}
+			return undefined;
+		};
+
 		const flush = async (
 			transaction: TCtx,
 			write: AggregatePersistenceWrite<TAggregate, ChangeSet>,
 		): Promise<void> => {
-			const { root, children, baselineChildren } = write.changes.value;
-			// The type of the change set excludes this case. A write that a
-			// caller builds without `persistence` can still have it.
-			if (root === undefined) {
-				throw new TypeError(
-					`relationalPersistence: the change set of the ${write.intent} of ${describeAggregateIdentity(write.aggregateIdentity)} holds no root row. Derive the change set with the persistence of the same definition.`,
-				);
+			const missing = absentPartOf(write.changes.value);
+			if (missing !== undefined) {
+				throw invalidRelationalChangeSetError({
+					identity: write.aggregateIdentity,
+					intent: write.intent,
+					missing,
+				});
 			}
+			const { children, baselineChildren } = write.changes.value;
 			if (write.intent === "remove") {
 				for (const { name, remove, removalCascade } of tablesInReverseOrder) {
 					if (removalCascade === "definition") {

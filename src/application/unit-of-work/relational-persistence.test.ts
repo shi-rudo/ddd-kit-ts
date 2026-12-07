@@ -7,6 +7,7 @@ import {
 	ConcurrencyConflictError,
 	DuplicateAggregateError,
 	InfrastructureError,
+	KitWiringError,
 } from "../../errors/kit-errors";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
 import {
@@ -699,7 +700,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		expect(calls).toEqual([["insert", "orders"]]);
 	});
 
-	it.each([
+	describe.each([
 		{ intent: "add", orders: { current: newOrder() } },
 		{
 			intent: "update",
@@ -710,28 +711,77 @@ describe("relationalPersistence: the statement order of the flush", () => {
 			orders: { loaded: loadedOrder(), current: loadedOrder() },
 		},
 	] as const)(
-		"rejects the $intent of a change set that holds no root row, and runs no statement",
-		async ({ intent, orders }) => {
-			const { definition, calls } = recordingOrderPersistence();
-			const write = orderWrite(definition.persistence, intent, orders);
-			const writeWithoutRootRow = {
-				...write,
-				changes: {
-					...write.changes,
-					value: { ...write.changes.value, root: undefined },
+		"the $intent of a change set that another model derived",
+		({ intent, orders }) => {
+			type ChangeSetValue = Record<string, Record<string, unknown> | undefined>;
+
+			it.each([
+				{ missing: "root", without: () => undefined },
+				{
+					missing: "root",
+					without: (value: ChangeSetValue) => ({ ...value, root: undefined }),
 				},
-			} as unknown as typeof write;
+				{
+					missing: "root",
+					without: (value: ChangeSetValue) => ({ ...value, root: null }),
+				},
+				{
+					missing: "children",
+					without: (value: ChangeSetValue) => ({
+						...value,
+						children: undefined,
+					}),
+				},
+				{
+					missing: "children.order_lines",
+					without: (value: ChangeSetValue) => ({
+						...value,
+						children: { ...value.children, order_lines: undefined },
+					}),
+				},
+				{
+					missing: "baselineChildren",
+					without: (value: ChangeSetValue) => ({
+						...value,
+						baselineChildren: undefined,
+					}),
+				},
+				{
+					missing: "baselineChildren.order_notes",
+					without: (value: ChangeSetValue) => ({
+						...value,
+						baselineChildren: { ...value.baselineChildren, order_notes: null },
+					}),
+				},
+			])(
+				"throws INVALID_RELATIONAL_CHANGE_SET for a change set without $missing, and runs no statement",
+				async ({ missing, without }) => {
+					const { definition, calls } = recordingOrderPersistence();
+					const write = orderWrite(definition.persistence, intent, orders);
+					const writeOfAnotherModel = {
+						...write,
+						changes: {
+							...write.changes,
+							value: without(write.changes.value as unknown as ChangeSetValue),
+						},
+					} as unknown as typeof write;
 
-			const rejection = await definition
-				.flush(transaction, writeWithoutRootRow)
-				.catch((error: unknown) => error);
+					const rejection = await definition
+						.flush(transaction, writeOfAnotherModel)
+						.catch((error: unknown) => error);
 
-			expect(rejection).toEqual(
-				new TypeError(
-					`relationalPersistence: the change set of the ${intent} of Order(order-1) holds no root row. Derive the change set with the persistence of the same definition.`,
-				),
+					expect(rejection).toBeInstanceOf(KitWiringError);
+					expect(rejection).toMatchObject({
+						code: "INVALID_RELATIONAL_CHANGE_SET",
+						details: {
+							identity: { aggregateType: "Order", aggregateId: orderId },
+							intent,
+							missing,
+						},
+					});
+					expect(calls).toEqual([]);
+				},
 			);
-			expect(calls).toEqual([]);
 		},
 	);
 
@@ -1826,6 +1876,54 @@ describe("relationalPersistence with the UnitOfWork", () => {
 		expect(mapped).toHaveLength(1);
 		expect(mapped[0]).toBe(outage);
 		expect(rejection).toBeInstanceOf(OrderStoreUnavailableError);
+	});
+
+	it("does not hand mapError the wiring error of a definition that replaces the persistence", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const mapped: unknown[] = [];
+		const unitOfWork = new UnitOfWork({
+			scope,
+			outbox: recordingOutbox<OrderEvent>(),
+			repositories: {
+				orders: defineRepository<ForStoringOrders>()({
+					aggregate: Order,
+					...definition,
+					persistence: {
+						capture: (order: Order) => order.customer,
+						changes: (_baseline: string | undefined, order: Order) => ({
+							customer: order.customer,
+						}),
+						isEmpty: () => false,
+					},
+					flush: definition.flush as unknown as (
+						transaction: Transaction,
+						write: AggregatePersistenceWrite<Order, { customer: string }>,
+					) => Promise<void>,
+					create: (_transaction: Transaction, tracking) => ({
+						findById: async () => tracking.trackLoaded(loadedOrder()),
+					}),
+					mapError: (error) => {
+						mapped.push(error);
+						return new OrderStoreUnavailableError(error);
+					},
+				}),
+			},
+		});
+
+		const rejection = await unitOfWork
+			.run(async ({ repositories }) => {
+				const order = await repositories.orders.findById(orderId);
+				if (order === undefined) throw new Error("the order was not loaded");
+				repositories.orders.update(order, { expectedVersion: versionAtLoad });
+			})
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "INVALID_RELATIONAL_CHANGE_SET",
+			details: { intent: "update", missing: "root" },
+		});
+		expect(mapped).toEqual([]);
+		expect(calls).toEqual([]);
 	});
 
 	it("hands the remove statements the rows that the repository loaded", async () => {

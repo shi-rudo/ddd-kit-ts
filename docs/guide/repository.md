@@ -790,6 +790,12 @@ the table.
 child statement reaches `mapError` unchanged. An example is a foreign key
 violation.
 
+The flush reads only a change set that the `persistence` of the same
+definition derived. A repository definition that spreads the result and then
+sets its own `persistence` breaks this rule. The flush then throws the wiring
+error `INVALID_RELATIONAL_CHANGE_SET` and runs no statement. `details.missing`
+names the absent part, for example `root` or `children.menu_items`.
+
 ### Limits
 
 - **The key of a child row is unique in its table for one aggregate.** The

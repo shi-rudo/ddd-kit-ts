@@ -290,6 +290,46 @@ function flushStatementReasonMessage(
 	}
 }
 
+/**
+ * The flush of `relationalPersistence` received a change set that the
+ * persistence of the same definition did not derive.
+ *
+ * This is a wiring error, not a persistence failure: the repository
+ * definition pairs the flush with another persistence model, and a retry
+ * repeats the same outcome.
+ */
+export function invalidRelationalChangeSetError(
+	options: InvalidRelationalChangeSetErrorOptions,
+): KitWiringError<"INVALID_RELATIONAL_CHANGE_SET"> {
+	return new KitWiringError({
+		code: "INVALID_RELATIONAL_CHANGE_SET",
+		message:
+			`The change set of the ${options.intent} of ` +
+			`${describeAggregateIdentity(options.identity)} holds no ` +
+			`\`${options.missing}\`. The flush of relationalPersistence reads ` +
+			"the change set that the persistence of the same definition derives. " +
+			"Spread the persistence and the flush of one definition into the " +
+			"repository definition.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			missing: options.missing,
+		},
+	});
+}
+
+/** Options of the `INVALID_RELATIONAL_CHANGE_SET` error. */
+export interface InvalidRelationalChangeSetErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	/**
+	 * The path of the absent part in the change set, for example `root` or
+	 * `children.order_lines`.
+	 */
+	readonly missing: string;
+}
+
 /** Why an aggregate lifecycle registration was rejected. */
 export type AggregateTrackingReason =
 	| "not_loaded"
