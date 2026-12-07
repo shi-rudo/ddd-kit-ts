@@ -800,6 +800,11 @@ violation.
   row, and it references the parent table, as `menu_item_allergens` does.
 - **An updated row is a whole row.** The change set has no column diff. An
   `update` statement writes each column of the row.
+- **The root row has no column diff.** `rootChanged` tells that the root row
+  changed. It does not tell which column changed. A root update that writes
+  each column fires a trigger with `UPDATE OF` on an unchanged column too.
+  Give that trigger a condition, for example
+  `WHEN (OLD.name IS DISTINCT FROM NEW.name)`.
 - **A table that another table references needs an `update` statement.**
   Without one, the flush removes a changed row and inserts it again. The
   delete then fails on the foreign key, or a cascade removes the rows that
