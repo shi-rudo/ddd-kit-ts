@@ -6,10 +6,7 @@ import {
 	type ChildRowChanges,
 	childRowChanges,
 } from "../../persistence/repository/child-row-changes";
-import {
-	type ChildRowKey,
-	encodeChildRowKey,
-} from "../../persistence/repository/child-row-key";
+import type { ChildRowKey } from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
 import {
 	invalidRelationalChangeSetError,
@@ -410,7 +407,6 @@ export function relationalPersistence<
 	): RelationalPersistence<TCtx, TAggregate, TRootRow, TChildRows> => {
 		type Rows = RelationalRows<TRootRow, TChildRows>;
 		type ChangeSet = RelationalChangeSet<TRootRow, TChildRows>;
-		type Table = ReadChildTable<TCtx, keyof TChildRows & string>;
 
 		const { rows: uncheckedRows } = definition;
 		const tables = childTablesInReferenceOrder<TCtx, keyof TChildRows & string>(
@@ -481,16 +477,19 @@ export function relationalPersistence<
 				Record<keyof TChildRows & string, readonly unknown[]>
 			> = {};
 			for (const { name, key, equals } of tables) {
-				const { inserted, updated, removed } = childRowChanges({
-					table: name,
-					baseline: baseline?.children[name],
-					current: current.children[name],
-					key,
-					...(equals === undefined ? {} : { equals }),
-				});
+				const { inserted, updated, updatedBaseline, removed } = childRowChanges(
+					{
+						table: name,
+						baseline: baseline?.children[name],
+						current: current.children[name],
+						key,
+						...(equals === undefined ? {} : { equals }),
+					},
+				);
 				children[name] = Object.freeze({
 					inserted: Object.freeze(inserted),
 					updated: Object.freeze(updated),
+					updatedBaseline: Object.freeze(updatedBaseline),
 					removed: Object.freeze(removed),
 				});
 				baselineChildren[name] = Object.freeze([
@@ -524,21 +523,6 @@ export function relationalPersistence<
 			statementRows: readonly unknown[],
 		): Promise<void> => {
 			if (statementRows.length > 0) await statement(transaction, statementRows);
-		};
-
-		// The remove statement receives the baseline row, never the current
-		// row: a key function can give one key for two values of a column.
-		const replacedRows = (
-			{ name, key }: Table,
-			updated: readonly unknown[],
-			baselineRows: readonly unknown[],
-		): readonly unknown[] => {
-			const updatedKeys = new Set(
-				updated.map((row) => encodeChildRowKey(key(row), name)),
-			);
-			return baselineRows.filter((row) =>
-				updatedKeys.has(encodeChildRowKey(key(row), name)),
-			);
 		};
 
 		// The type of the write excludes an absent part. A repository
@@ -584,13 +568,13 @@ export function relationalPersistence<
 			}
 
 			await flushRoot(transaction, write);
-			for (const table of tablesInReverseOrder) {
-				const { removed, updated } = children[table.name];
-				const replaced =
-					table.update === undefined
-						? replacedRows(table, updated, baselineChildren[table.name])
-						: [];
-				await run(table.remove, transaction, [...removed, ...replaced]);
+			for (const { name, update, remove } of tablesInReverseOrder) {
+				const { removed, updatedBaseline } = children[name];
+				await run(
+					remove,
+					transaction,
+					update === undefined ? [...removed, ...updatedBaseline] : removed,
+				);
 			}
 			for (const { name, update } of tables) {
 				if (update !== undefined) {

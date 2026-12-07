@@ -50,7 +50,7 @@ describe("childRowChanges properties", () => {
 		);
 	});
 
-	it("gives three lists that share no key", () => {
+	it("gives inserted, updated, and removed rows that share no key", () => {
 		fc.assert(
 			fc.property(rowsArb, rowsArb, (baseline, current) => {
 				const changes = diff(baseline, current);
@@ -65,12 +65,17 @@ describe("childRowChanges properties", () => {
 		);
 	});
 
-	it("gives three empty lists for a row set against itself", () => {
+	it("gives empty lists for a row set against itself", () => {
 		fc.assert(
 			fc.property(rowsArb, (rows) => {
 				const changes = diff(rows, structuredClone(rows));
 
-				expect(changes).toEqual({ inserted: [], updated: [], removed: [] });
+				expect(changes).toEqual({
+					inserted: [],
+					updated: [],
+					updatedBaseline: [],
+					removed: [],
+				});
 			}),
 		);
 	});
@@ -113,6 +118,19 @@ describe("childRowChanges properties", () => {
 					),
 				);
 				expect(changes.updated).toEqual(expected);
+			}),
+		);
+	});
+
+	it("gives the baseline row of each updated row at the same place", () => {
+		fc.assert(
+			fc.property(rowsArb, rowsArb, (baseline, current) => {
+				const changes = diff(baseline, current);
+
+				const expected = changes.updated.map((row) =>
+					baseline.find((baselineRow) => baselineRow.id === row.id),
+				);
+				expect(changes.updatedBaseline).toEqual(expected);
 			}),
 		);
 	});

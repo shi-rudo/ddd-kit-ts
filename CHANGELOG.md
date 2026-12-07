@@ -469,7 +469,9 @@ immutable. Run one kit version per process during a cutover.
   the leased store keep their writes on every other key. The in-memory references pass the rollback tests of the outbox, deadline, and
   checkpoint contract suites.
 - `childRowChanges` compares the baseline rows of one child table with its
-  current rows. It returns the rows to insert, to update, and to remove. A
+  current rows. It returns the rows to insert, to update, and to remove.
+  `updatedBaseline` holds the baseline row of each updated row, in the same
+  order. A
   row has a key of the type `ChildRowKey`: one string, number, or bigint, or
   a tuple of these. The type of each part belongs to the key, so `1`, `"1"`,
   and `1n` are three keys. The default row equality is the structural

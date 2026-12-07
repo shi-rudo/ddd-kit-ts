@@ -222,7 +222,12 @@ function orderPersistence() {
 	}).persistence;
 }
 
-const noRowChanges = { inserted: [], updated: [], removed: [] };
+const noRowChanges = {
+	inserted: [],
+	updated: [],
+	updatedBaseline: [],
+	removed: [],
+};
 
 /** The child rows of `loadedOrder()` in the tables of `orderPersistence()`. */
 const loadedChildRows = {
@@ -260,8 +265,8 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 			root: { orderId, customer: "Ada" },
 			rootChanged: true,
 			children: {
-				order_lines: { inserted: [tunaRow, eelRow], updated: [], removed: [] },
-				order_notes: { inserted: [greetingRow], updated: [], removed: [] },
+				order_lines: { ...noRowChanges, inserted: [tunaRow, eelRow] },
+				order_notes: { ...noRowChanges, inserted: [greetingRow] },
 			},
 			baselineChildren: { order_lines: [], order_notes: [] },
 		});
@@ -316,6 +321,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 				order_lines: {
 					inserted: [],
 					updated: [{ ...eelRow, quantity: 5 }],
+					updatedBaseline: [eelRow],
 					removed: [],
 				},
 				order_notes: noRowChanges,
@@ -336,6 +342,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(changes.children.order_lines).toEqual({
 			inserted: [squidRow],
 			updated: [],
+			updatedBaseline: [],
 			removed: [],
 		});
 		expect(persistence.isEmpty(changes)).toBe(false);
@@ -352,6 +359,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(changes.children.order_lines).toEqual({
 			inserted: [],
 			updated: [],
+			updatedBaseline: [],
 			removed: [tunaRow],
 		});
 		expect(persistence.isEmpty(changes)).toBe(false);
@@ -391,6 +399,9 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(changes.children.order_notes).toEqual({
 			inserted: [],
 			updated: [{ orderId, author: "ada", position: 2, text: "Thank you" }],
+			updatedBaseline: [
+				{ orderId, author: "ada", position: 2, text: "Thanks" },
+			],
 			removed: [],
 		});
 	});
@@ -431,6 +442,9 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(Object.isFrozen(changes.children.order_lines)).toBe(true);
 		expect(Object.isFrozen(changes.children.order_lines.inserted)).toBe(true);
 		expect(Object.isFrozen(changes.children.order_lines.updated)).toBe(true);
+		expect(Object.isFrozen(changes.children.order_lines.updatedBaseline)).toBe(
+			true,
+		);
 		expect(Object.isFrozen(changes.children.order_lines.removed)).toBe(true);
 		expect(Object.isFrozen(changes.baselineChildren)).toBe(true);
 		expect(Object.isFrozen(changes.baselineChildren.order_lines)).toBe(true);
@@ -478,7 +492,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 			root: { orderId, customer: "Ada" },
 			rootChanged: false,
 			children: {
-				order_lines: { inserted: [eel], updated: [], removed: [] },
+				order_lines: { ...noRowChanges, inserted: [eel] },
 			},
 			baselineChildren: { order_lines: [tuna] },
 		});
@@ -2197,6 +2211,7 @@ describe("relationalPersistence with the UnitOfWork", () => {
 					order_lines: {
 						inserted: [],
 						updated: [{ ...eelRow, quantity: 5 }],
+						updatedBaseline: [eelRow],
 						removed: [],
 					},
 					order_notes: noRowChanges,

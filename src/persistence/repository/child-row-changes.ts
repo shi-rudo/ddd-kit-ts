@@ -33,6 +33,12 @@ export interface ChildRowChanges<TRow> {
 	readonly inserted: readonly TRow[];
 	/** The current rows whose baseline row holds other content. */
 	readonly updated: readonly TRow[];
+	/**
+	 * The baseline row of each row of `updated`, in the same order. A
+	 * statement that removes an updated row must read this row: a key
+	 * function can give one key for two values of a column.
+	 */
+	readonly updatedBaseline: readonly TRow[];
 	/** The baseline rows whose key the current rows do not hold. */
 	readonly removed: readonly TRow[];
 }
@@ -44,7 +50,8 @@ export interface ChildRowChanges<TRow> {
  * `inserted` and `updated` keep the order of the current rows and hold
  * current rows. `removed` keeps the order of the baseline rows and holds
  * baseline rows, so a remove statement can read each column of the row
- * that the store holds.
+ * that the store holds. `updatedBaseline` holds the baseline row of each
+ * row of `updated`.
  *
  * @throws KitWiringError `DUPLICATE_CHILD_ROW_KEY` if two rows of one row
  * list have the same key.
@@ -70,18 +77,23 @@ export function childRowChanges<TRow>(
 
 	const inserted: TRow[] = [];
 	const updated: TRow[] = [];
+	const updatedBaseline: TRow[] = [];
 	for (const [key, currentRow] of currentRows) {
 		if (!baselineRows.has(key)) {
 			inserted.push(currentRow);
-		} else if (!equals(baselineRows.get(key) as TRow, currentRow)) {
+			continue;
+		}
+		const baselineRow = baselineRows.get(key) as TRow;
+		if (!equals(baselineRow, currentRow)) {
 			updated.push(currentRow);
+			updatedBaseline.push(baselineRow);
 		}
 	}
 	const removed: TRow[] = [];
 	for (const [key, baselineRow] of baselineRows) {
 		if (!currentRows.has(key)) removed.push(baselineRow);
 	}
-	return { inserted, updated, removed };
+	return { inserted, updated, updatedBaseline, removed };
 }
 
 /** The rows of one row list by their encoded key, in the order of the list. */

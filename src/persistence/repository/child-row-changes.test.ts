@@ -17,7 +17,7 @@ const line = (lineId: number, sku: string, quantity = 1): OrderLine => ({
 });
 
 describe("childRowChanges", () => {
-	it("gives three empty lists when the baseline rows equal the current rows", () => {
+	it("gives empty lists when the baseline rows equal the current rows", () => {
 		const changes = childRowChanges({
 			table: "order_lines",
 			baseline: [line(1, "tuna"), line(2, "eel")],
@@ -25,7 +25,12 @@ describe("childRowChanges", () => {
 			key: lineKey,
 		});
 
-		expect(changes).toEqual({ inserted: [], updated: [], removed: [] });
+		expect(changes).toEqual({
+			inserted: [],
+			updated: [],
+			updatedBaseline: [],
+			removed: [],
+		});
 	});
 
 	it("reports a row that only the current rows hold as inserted", () => {
@@ -39,6 +44,7 @@ describe("childRowChanges", () => {
 		expect(changes).toEqual({
 			inserted: [line(2, "eel")],
 			updated: [],
+			updatedBaseline: [],
 			removed: [],
 		});
 	});
@@ -75,6 +81,23 @@ describe("childRowChanges", () => {
 		expect(changes.removed).toEqual([]);
 	});
 
+	it("reports the baseline row of each updated row, in the order of the updated rows", () => {
+		const baselineTuna = line(1, "tuna", 1);
+		const baselineSquid = line(3, "squid", 1);
+
+		const changes = childRowChanges({
+			table: "order_lines",
+			baseline: [baselineTuna, line(2, "eel"), baselineSquid],
+			current: [line(3, "squid", 2), line(2, "eel"), line(1, "tuna", 2)],
+			key: lineKey,
+		});
+
+		expect(changes.updated).toEqual([line(3, "squid", 2), line(1, "tuna", 2)]);
+		expect(changes.updatedBaseline).toHaveLength(2);
+		expect(changes.updatedBaseline[0]).toBe(baselineSquid);
+		expect(changes.updatedBaseline[1]).toBe(baselineTuna);
+	});
+
 	it("reports inserted, updated, and removed rows in one call", () => {
 		const changes = childRowChanges({
 			table: "order_lines",
@@ -86,6 +109,7 @@ describe("childRowChanges", () => {
 		expect(changes).toEqual({
 			inserted: [line(4, "clam")],
 			updated: [line(2, "eel", 5)],
+			updatedBaseline: [line(2, "eel")],
 			removed: [line(3, "squid")],
 		});
 	});
@@ -135,6 +159,7 @@ describe("childRowChanges", () => {
 		expect(changes).toEqual({
 			inserted: [line(2, "eel"), line(1, "tuna")],
 			updated: [],
+			updatedBaseline: [],
 			removed: [],
 		});
 	});
@@ -150,6 +175,7 @@ describe("childRowChanges", () => {
 		expect(changes).toEqual({
 			inserted: [],
 			updated: [],
+			updatedBaseline: [],
 			removed: [line(2, "eel"), line(1, "tuna")],
 		});
 	});
@@ -357,6 +383,7 @@ describe("childRowChanges keys", () => {
 		expect(changes).toEqual({
 			inserted: [{ day: "wed", open: true }],
 			updated: [{ day: "tue", open: false }],
+			updatedBaseline: [{ day: "tue", open: true }],
 			removed: [{ day: "mon", open: true }],
 		});
 	});
@@ -399,6 +426,7 @@ describe("childRowChanges keys", () => {
 		expect(changes).toEqual({
 			inserted: [{ menuId: "m-2", currency: "USD", amount: 21 }],
 			updated: [{ menuId: "m-1", currency: "USD", amount: 12 }],
+			updatedBaseline: [{ menuId: "m-1", currency: "USD", amount: 11 }],
 			removed: [{ menuId: "m-2", currency: "EUR", amount: 20 }],
 		});
 	});
@@ -420,6 +448,7 @@ describe("childRowChanges keys", () => {
 		expect(changes).toEqual({
 			inserted: [{ id: 1n, label: "bigint" }],
 			updated: [],
+			updatedBaseline: [],
 			removed: [{ id: 1, label: "number" }],
 		});
 	});

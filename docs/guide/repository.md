@@ -718,6 +718,7 @@ interface RelationalChangeSet<TRootRow, TChildRows> {
     readonly [TName in keyof TChildRows]: {
       readonly inserted: readonly TChildRows[TName][number][];
       readonly updated: readonly TChildRows[TName][number][];
+      readonly updatedBaseline: readonly TChildRows[TName][number][];
       readonly removed: readonly TChildRows[TName][number][];
     };
   };
@@ -728,8 +729,9 @@ interface RelationalChangeSet<TRootRow, TChildRows> {
 ```
 
 `root` is the current root row. If the root row differs from the baseline, or
-if the aggregate is new, `rootChanged` is `true`. `baselineChildren` holds the
-rows of each child table at the baseline.
+if the aggregate is new, `rootChanged` is `true`. `updatedBaseline` holds the
+baseline row of each row of `updated`, in the same order. `baselineChildren`
+holds the rows of each child table at the baseline.
 
 The root update runs for an empty change set too. It carries the version
 predicate, and it writes the new version. The example writes each column of
