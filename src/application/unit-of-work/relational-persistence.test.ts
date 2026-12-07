@@ -115,11 +115,6 @@ class Order extends StateStoredAggregate<OrderState, OrderId, OrderEvent> {
 	}
 }
 
-interface OrderRow {
-	readonly orderId: string;
-	readonly customer: string;
-}
-
 interface OrderLineRow extends OrderLine {
 	readonly orderId: string;
 }
