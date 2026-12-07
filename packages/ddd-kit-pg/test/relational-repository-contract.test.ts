@@ -282,7 +282,7 @@ function orderRepository({
 						`INSERT INTO orders (order_id, name, version) VALUES ($1, $2, $3)`,
 						[
 							write.aggregateIdentity.aggregateId,
-							write.changes.value.root?.name,
+							write.changes.value.root.name,
 							write.version,
 						],
 					);

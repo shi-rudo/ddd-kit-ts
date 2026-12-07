@@ -1,6 +1,7 @@
 import type { Aggregate } from "../../domain/aggregate/aggregate";
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import type { Id } from "../../domain/identity/id";
+import { describeAggregateIdentity } from "../../errors/kit-errors";
 import { deepEqual } from "../../internal/structural/deep-equal";
 import {
 	type ChildRowChanges,
@@ -55,6 +56,17 @@ export interface RelationalChangeSet<
 	readonly baselineChildren: {
 		readonly [TName in keyof TChildRows]: readonly TChildRows[TName][number][];
 	};
+}
+
+/**
+ * A change set that holds the root row. The change set of a new aggregate
+ * is one.
+ */
+export interface RelationalChangeSetWithRootRow<
+	TRootRow extends object,
+	TChildRows extends ChildRowsByTable<TChildRows>,
+> extends RelationalChangeSet<TRootRow, TChildRows> {
+	readonly root: TRootRow;
 }
 
 /**
@@ -137,13 +149,15 @@ export interface RelationalPersistenceDefinition<
 	};
 	/**
 	 * The statements of the root row, as `versionedFlush` takes them. The
-	 * root row holds the version of the aggregate.
+	 * root row holds the version of the aggregate. The change set of the
+	 * insert statement always holds the root row.
 	 */
 	readonly root: NoInfer<
 		VersionedFlushStatements<
 			TCtx,
 			TAggregate,
-			RelationalChangeSet<TRootRow, TChildRows>
+			RelationalChangeSet<TRootRow, TChildRows>,
+			RelationalChangeSetWithRootRow<TRootRow, TChildRows>
 		>
 	>;
 	/**
@@ -344,6 +358,10 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * statement reaches `mapError` unchanged: `isDuplicate` classifies the
  * errors of the root insert only.
  *
+ * If the change set of an add holds no root row, `flush` throws a
+ * `TypeError` and runs no statement. The change set that `persistence`
+ * gives for a new aggregate always holds the root row.
+ *
  * @throws TypeError if a table has an unknown `removalCascade`, if a
  * reference names no child table, if the references form a cycle, or if a
  * table that another table references has no update statement.
@@ -372,7 +390,11 @@ export function relationalPersistence<
 			definition.children,
 		);
 		const tablesInReverseOrder = [...tables].reverse();
-		const flushRoot = versionedFlush(definition.root);
+		// The cast is safe: `flush` runs `insert` only for a change set that
+		// holds the root row.
+		const flushRoot = versionedFlush(
+			definition.root as VersionedFlushStatements<TCtx, TAggregate, ChangeSet>,
+		);
 
 		const changesBetween = (
 			baseline: Rows | undefined,
@@ -458,6 +480,11 @@ export function relationalPersistence<
 				return flushRoot(transaction, write);
 			}
 
+			if (write.intent === "add" && write.changes.value.root === undefined) {
+				throw new TypeError(
+					`relationalPersistence: the change set of the add of ${describeAggregateIdentity(write.aggregateIdentity)} holds no root row. The insert statement of the root row needs the root row.`,
+				);
+			}
 			await flushRoot(transaction, write);
 			for (const table of tablesInReverseOrder) {
 				const { removed, updated } = children[table.name];

@@ -726,9 +726,12 @@ interface RelationalChangeSet<TRootRow, TChildRows> {
 ```
 
 If the root row differs from the baseline, `root` is the current root row. If
-the root row did not change, `root` is `undefined`. A new aggregate always has
-a root row. `baselineChildren` holds the rows of each child table at the
-baseline.
+the root row did not change, `root` is `undefined`. `baselineChildren` holds
+the rows of each child table at the baseline.
+
+A new aggregate always has a root row. The change set of the root insert thus
+has the type `RelationalChangeSetWithRootRow`, and its `root` is never
+`undefined`. In the root update, `root` can be `undefined`.
 
 The root update runs for an empty change set too. It carries the version
 predicate, and it writes the new version. The example writes

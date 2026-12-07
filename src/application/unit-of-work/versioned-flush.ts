@@ -42,11 +42,16 @@ export type VersionedWrite<
  *
  * {@link versionedFlush} reads every statement once, when it builds the flush.
  * A statements object that changes later has no effect.
+ *
+ * `TInsertChangeSet` is the type of the change set that `insert` receives.
+ * A flush that checks the change set of a new aggregate can give `insert`
+ * a narrower type. {@link versionedFlush} takes the default.
  */
 export type VersionedFlushStatements<
 	TCtx,
 	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
 	TChangeSet,
+	TInsertChangeSet extends TChangeSet = TChangeSet,
 > = {
 	/**
 	 * Inserts the rows of a new aggregate and stamps `write.version`. The
@@ -54,7 +59,7 @@ export type VersionedFlushStatements<
 	 */
 	readonly insert: (
 		transaction: TCtx,
-		write: AggregatePersistenceWrite<TAggregate, TChangeSet>,
+		write: AggregatePersistenceWrite<TAggregate, TInsertChangeSet>,
 	) => void | Promise<void>;
 	/**
 	 * Tells whether an error from `insert` is the store's unique-violation

@@ -516,6 +516,12 @@ immutable. Run one kit version per process during a cutover.
     root row. For an unchanged root row, `root` is `undefined`. `children`
     holds the row changes of each child table. `baselineChildren` holds the
     rows of each child table at the baseline.
+  - The change set of the root insert has the type
+    `RelationalChangeSetWithRootRow`, and its `root` is never `undefined`.
+    If the change set of an add holds no root row, the flush throws a
+    `TypeError` and runs no statement. `VersionedFlushStatements` has a
+    fourth type parameter for the change set that `insert` receives. Its
+    default is the change set of the other statements.
   - The section "A root row and child tables" of the repository guide shows
     the definition and states its limits. `examples/relational-persistence`
     holds the code of the guide.
