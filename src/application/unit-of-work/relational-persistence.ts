@@ -17,8 +17,11 @@ import {
 } from "./errors";
 import type { AggregatePersistenceWrite } from "./persistence-contract";
 import {
+	type MatchedRows,
 	type VersionedFlushStatements,
+	type VersionedWrite,
 	versionedFlush,
+	versionedLock,
 } from "./versioned-flush";
 
 /** The rows of each child table of one aggregate, by the name of the table. */
@@ -139,15 +142,35 @@ export interface RelationalPersistenceDefinition<
 		readonly children: TChildRows;
 	};
 	/**
-	 * The statements of the root row, as `versionedFlush` takes them. The
-	 * root row holds the version of the aggregate.
+	 * The statements of the root row, as `versionedFlush` takes them, and
+	 * `lock`. The root row holds the version of the aggregate.
 	 */
 	readonly root: NoInfer<
 		VersionedFlushStatements<
 			TCtx,
 			TAggregate,
 			RelationalChangeSet<TRootRow, TChildRows>
-		>
+		> & {
+			/**
+			 * Locks the root row where the stored version equals
+			 * `write.expectedVersion`, until the transaction ends. It writes
+			 * nothing, and it returns the count of rows that the predicate
+			 * matched. In PostgreSQL, it is a `SELECT ... FOR UPDATE`.
+			 *
+			 * A remove runs it before the first remove statement of a child
+			 * table. A remove and an update of one aggregate then lock the root
+			 * row first, and they cannot wait for each other. A definition must
+			 * have it if it has `remove` and a child table whose
+			 * `removalCascade` is `"definition"`.
+			 */
+			readonly lock?: (
+				transaction: TCtx,
+				write: VersionedWrite<
+					TAggregate,
+					RelationalChangeSet<TRootRow, TChildRows>
+				>,
+			) => MatchedRows | Promise<MatchedRows>;
+		}
 	>;
 	/**
 	 * The child tables, by the name of the table. Each table that `rows` gives
@@ -340,13 +363,19 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  *   reference order, then the child updates and the child inserts, each in
  *   reference order. The root update runs for an empty change set too. If
  *   it matches no row, no child statement runs.
- * - For a remove: the child deletes in reverse reference order, then the
- *   root remove. A table deletes the rows that it held at the baseline,
- *   unless its `removalCascade` is `"schema"`.
+ * - For a remove: the root lock, then the remove statement of each child
+ *   table in reverse reference order, then the root remove. A table
+ *   removes the rows that it held at the baseline, unless its
+ *   `removalCascade` is `"schema"`. If no table has rows to remove, the
+ *   lock does not run. If the lock matches no row, no child statement
+ *   runs.
  *
- * The root statements behave as in `versionedFlush`. The error of a child
- * statement reaches `mapError` unchanged: `isDuplicate` classifies the
- * errors of the root insert only.
+ * The root statements behave as in `versionedFlush`. The root lock raises
+ * the same errors as the root remove. If the root has no remove statement,
+ * a remove throws `INVALID_FLUSH_STATEMENT` and runs no statement.
+ *
+ * The error of a child statement reaches `mapError` unchanged:
+ * `isDuplicate` classifies the errors of the root insert only.
  *
  * `flush` reads only a change set that `persistence` derived. If the
  * root row, `children`, `baselineChildren`, or the entry of a child table
@@ -361,6 +390,8 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * @throws TypeError if a table has an unknown `removalCascade`, if a
  * reference names no child table, if the references form a cycle, or if a
  * table that another table references has no update statement.
+ * @throws TypeError if the root has a remove statement and no lock
+ * statement, and the `removalCascade` of a child table is `"definition"`.
  */
 export function relationalPersistence<
 	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
@@ -416,7 +447,28 @@ export function relationalPersistence<
 			return given as Rows;
 		};
 		const tablesInReverseOrder = [...tables].reverse();
+		const tablesWithRemovalByDefinition = tablesInReverseOrder.filter(
+			({ removalCascade }) => removalCascade === "definition",
+		);
 		const flushRoot = versionedFlush(definition.root);
+		const { remove: rootRemove, lock, currentVersion } = definition.root;
+		const tableThatNeedsLock = tablesWithRemovalByDefinition.at(-1);
+		if (
+			rootRemove !== undefined &&
+			lock === undefined &&
+			tableThatNeedsLock !== undefined
+		) {
+			throw new TypeError(
+				`relationalPersistence: the root has a remove statement and no lock statement. A remove runs the remove statement of the child table "${tableThatNeedsLock.name}", and the lock statement must lock the root row first. Give the root a lock statement, or give each child table the removalCascade "schema".`,
+			);
+		}
+		// Without `lock` or `currentVersion`, no remove comes to the lock: the
+		// check above ran, and `versionedFlush` rejects `remove` without
+		// `currentVersion`.
+		const lockRoot =
+			lock === undefined || currentVersion === undefined
+				? undefined
+				: versionedLock({ lock, currentVersion });
 
 		const changesBetween = (
 			baseline: Rows | undefined,
@@ -518,10 +570,15 @@ export function relationalPersistence<
 			}
 			const { children, baselineChildren } = write.changes.value;
 			if (write.intent === "remove") {
-				for (const { name, remove, removalCascade } of tablesInReverseOrder) {
-					if (removalCascade === "definition") {
-						await run(remove, transaction, baselineChildren[name]);
-					}
+				// Without a root remove statement, the root flush throws, and no
+				// child statement must run before it.
+				if (rootRemove === undefined) return flushRoot(transaction, write);
+				const tablesWithRows = tablesWithRemovalByDefinition.filter(
+					({ name }) => baselineChildren[name].length > 0,
+				);
+				if (tablesWithRows.length > 0) await lockRoot?.(transaction, write);
+				for (const { name, remove } of tablesWithRows) {
+					await remove(transaction, baselineChildren[name]);
 				}
 				return flushRoot(transaction, write);
 			}

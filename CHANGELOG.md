@@ -495,15 +495,30 @@ immutable. Run one kit version per process during a cutover.
   - An add runs the root insert, then the child inserts in reference order.
     An update runs the root update, then the child deletes in reverse
     reference order, then the child updates and the child inserts in
-    reference order. A remove runs the child deletes in reverse reference
-    order, then the root remove. The root update runs for an empty change
-    set too. If it matches no row, no child statement runs.
+    reference order. A remove runs the root lock, then the child deletes
+    in reverse reference order, then the root remove. The root update runs
+    for an empty change set too. If it matches no row, no child statement
+    runs. A remove of a definition without a root `remove` statement runs
+    no child statement.
   - A table without an `update` statement replaces a changed row: the flush
     removes the baseline row and inserts the current row. A remove statement
     receives the rows as they were at the baseline.
   - `removalCascade: "schema"` on a child table skips its remove statement
     when the repository removes the aggregate. The foreign key of the table
     must then have `ON DELETE CASCADE`. The default is `"definition"`.
+  - `root` takes one more statement, `lock`. It locks the root row where
+    the stored version equals `write.expectedVersion`. It writes nothing,
+    and it returns the count of rows that it matched. In PostgreSQL, it is
+    a `SELECT ... FOR UPDATE`. A remove runs the lock before the first
+    child delete. A concurrent update and remove of one aggregate then do
+    not end in a deadlock. If the lock matches no row, the flush throws
+    `ConcurrencyConflictError` and runs no child statement. If the lock
+    returns no row count, the flush throws `INVALID_FLUSH_STATEMENT`, and
+    `details.statement` is `"lock"`. If the aggregate has no child row to
+    remove, the flush does not run the lock.
+  - A definition with a root `remove` statement and a child table with the
+    `removalCascade` `"definition"` must have `lock`. Without it, the
+    definition throws a `TypeError` when it is built.
   - The definition throws a `TypeError` when it is built for a reference to
     a table that `children` does not have, for references that form a
     cycle, for a referenced table without an `update` statement, and for an

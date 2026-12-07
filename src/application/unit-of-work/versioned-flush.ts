@@ -257,6 +257,100 @@ function versionedWriter<
 	intent: "update" | "remove",
 ): IntentWriter<TAggregate, TChangeSet, TCtx> {
 	const statement = versionedWrites?.[intent];
+	if (versionedWrites === undefined || statement === undefined) {
+		return async (_transaction, write) => {
+			throw invalidFlushStatementError({
+				identity: write.aggregateIdentity,
+				intent,
+				reason: "statement_absent",
+			});
+		};
+	}
+	return compareAndSetWriter({
+		intent,
+		statement,
+		currentVersion: versionedWrites.currentVersion,
+	});
+}
+
+/** Options of {@link versionedLock}. */
+export interface VersionedLockOptions<
+	TCtx,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
+	TChangeSet,
+> {
+	/**
+	 * Locks the rows where the stored version equals `write.expectedVersion`
+	 * until the transaction ends. It writes nothing, and it returns the count
+	 * of rows that the predicate matched.
+	 */
+	readonly lock: VersionedStatement<TCtx, TAggregate, TChangeSet>;
+	/**
+	 * Reads the stored version of one aggregate. It is the same statement as
+	 * the `currentVersion` of {@link VersionedFlushStatements}.
+	 */
+	readonly currentVersion: (
+		transaction: TCtx,
+		aggregateId: TAggregate["id"],
+	) => number | undefined | Promise<number | undefined>;
+}
+
+/**
+ * Builds the lock of a remove from a store statement. The lock runs before
+ * the first statement that removes a row of the aggregate.
+ *
+ * Zero matched rows becomes {@link ConcurrencyConflictError}, as for the
+ * remove statement of {@link versionedFlush}. A lock that returns no row
+ * count becomes `INVALID_FLUSH_STATEMENT`, and `details.statement` is
+ * `"lock"`.
+ */
+export function versionedLock<
+	TCtx,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
+	TChangeSet,
+>(
+	options: VersionedLockOptions<TCtx, TAggregate, TChangeSet>,
+): (
+	transaction: TCtx,
+	write: AggregatePersistenceWrite<TAggregate, TChangeSet>,
+) => Promise<void> {
+	return compareAndSetWriter({
+		intent: "remove",
+		statementName: "lock",
+		statement: options.lock,
+		currentVersion: options.currentVersion,
+	});
+}
+
+/** A statement with a version predicate. It returns the count of matched rows. */
+type VersionedStatement<
+	TCtx,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
+	TChangeSet,
+> = (
+	transaction: TCtx,
+	write: VersionedWrite<TAggregate, TChangeSet>,
+) => MatchedRows | Promise<MatchedRows>;
+
+/**
+ * Runs one statement with a version predicate and owns its error branches.
+ * `statementName` names a statement that is not the statement of the intent.
+ */
+function compareAndSetWriter<
+	TCtx,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
+	TChangeSet,
+>(options: {
+	readonly intent: "update" | "remove";
+	readonly statementName?: "lock";
+	readonly statement: VersionedStatement<TCtx, TAggregate, TChangeSet>;
+	readonly currentVersion: VersionedWriteStatements<
+		TCtx,
+		TAggregate,
+		TChangeSet
+	>["currentVersion"];
+}): IntentWriter<TAggregate, TChangeSet, TCtx> {
+	const { intent, statementName, statement, currentVersion } = options;
 	const statementDefect = (
 		write: AggregatePersistenceWrite<TAggregate, TChangeSet>,
 		reason: FlushStatementReason,
@@ -267,12 +361,10 @@ function versionedWriter<
 			intent,
 			reason,
 			received,
+			statement: statementName,
 		});
 
 	return async (transaction, write) => {
-		if (versionedWrites === undefined || statement === undefined) {
-			throw statementDefect(write, "statement_absent");
-		}
 		if (!isStoredVersion(write.expectedVersion)) {
 			throw statementDefect(
 				write,
@@ -297,7 +389,7 @@ function versionedWriter<
 			identity: write.aggregateIdentity,
 			expectedVersion: write.expectedVersion,
 			transaction,
-			currentVersion: versionedWrites.currentVersion,
+			currentVersion,
 		});
 	};
 }

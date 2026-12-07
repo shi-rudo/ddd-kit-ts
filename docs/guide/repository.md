@@ -705,9 +705,10 @@ is a new value, so the flush replaces its row.
 
 ### The change set
 
-The root statements are the statements of `versionedFlush`. See
-[The flush and the OCC contract](#the-flush-and-the-occ-contract). The root
-statements read the change set from `write.changes.value`:
+The root statements are the statements of `versionedFlush`, and `lock`. See
+[The flush and the OCC contract](#the-flush-and-the-occ-contract) and
+[The lock of a remove](#the-lock-of-a-remove). The root statements read the
+change set from `write.changes.value`:
 
 ```ts
 interface RelationalChangeSet<TRootRow, TChildRows> {
@@ -754,11 +755,11 @@ reference order is `menu_items`, `menu_item_allergens`, `opening_hours`.
 | --- | --- |
 | add | The root insert. Then the child inserts in reference order. |
 | update | The root update. Then the child deletes in reverse reference order. Then the child updates in reference order. Then the child inserts in reference order. |
-| remove | The child deletes in reverse reference order. Then the root remove. |
+| remove | The root lock. Then the child deletes in reverse reference order. Then the root remove. |
 
-If the root update or the root remove matches no row, the flush throws
-`ConcurrencyConflictError`. For an update, no child statement then runs. For a
-remove, the transaction rolls back the child deletes.
+If the root update, the root lock, or the root remove matches no row, the
+flush throws `ConcurrencyConflictError`. No child statement runs before that
+error.
 
 In an update, each delete runs before the first insert. A row can thus release
 a key, and a new row can take that key in the same write.
@@ -767,6 +768,36 @@ When the repository removes the aggregate, each `remove` statement receives
 the baseline rows of its table. A table with `removalCascade: "schema"` gets no
 statement. The foreign key of that table must then have `ON DELETE CASCADE`,
 as `opening_hours` has.
+
+### The lock of a remove
+
+An update writes the root row first and the child rows after it. A remove
+without a lock deletes the child rows first and the root row after them. Two
+transactions that update and remove one aggregate can then wait for each
+other. PostgreSQL stops one of them with the error `40P01`, a deadlock.
+
+The `lock` statement of the root prevents the deadlock. The definition of the
+example has one. It locks the root row where the stored version equals
+`write.expectedVersion`. It writes nothing, and it returns the count of rows
+that it matched. In PostgreSQL, it is a `SELECT ... FOR UPDATE` with the
+version predicate.
+
+A remove runs the lock before the first child delete. The update and the
+remove then both lock the root row first, and one of them waits. At the
+isolation level `READ COMMITTED`, the statement that waited then matches no
+row, and the flush throws `ConcurrencyConflictError`.
+
+The lock is a root statement. If it returns no row count, the flush throws
+the wiring error `INVALID_FLUSH_STATEMENT`, and `details.statement` is
+`"lock"`.
+
+If the root has a `remove` statement and a child table has the
+`removalCascade` `"definition"`, the definition must have `lock`. If each
+child table has `removalCascade: "schema"`, the root remove is the only
+statement of a remove, and the definition needs no lock. If the aggregate has
+no child row to remove, the flush does not run the lock.
+
+The lock is one more statement for each remove that removes child rows.
 
 ### Errors
 
@@ -777,6 +808,8 @@ If a definition has one of these faults, `relationalPersistence` throws a
 - The references form a cycle.
 - A table references a table that has no `update` statement.
 - A `removalCascade` value is not `"definition"` and not `"schema"`.
+- The root has a `remove` statement and no `lock` statement, and a child table
+  has the `removalCascade` `"definition"`.
 
 The compiler also rejects a reference to an unknown table and a table that
 references itself.

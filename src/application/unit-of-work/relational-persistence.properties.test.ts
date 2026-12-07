@@ -315,6 +315,10 @@ function orderPersistence({
 				store.assertConstraints();
 				return 1;
 			},
+			lock: (store, write) => {
+				const stored = store.orders.get(write.aggregateIdentity.aggregateId);
+				return stored?.version === write.expectedVersion ? 1 : 0;
+			},
 			currentVersion: (store, aggregateId) =>
 				store.orders.get(aggregateId)?.version,
 		},

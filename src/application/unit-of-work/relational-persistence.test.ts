@@ -648,6 +648,8 @@ interface RecordingStatementOptions {
 	readonly onStatement?: (statement: string, table: string) => void;
 	/** The row count that the root update and the root remove return. */
 	readonly matchedRows?: number;
+	/** The lock statement of the root. Without it, the lock matches one row. */
+	readonly lock?: (transaction: Transaction, write: unknown) => unknown;
 	readonly removalCascade?: Partial<
 		Record<OrderChildTable, "definition" | "schema">
 	>;
@@ -699,6 +701,12 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 			remove: () => {
 				record("remove", "orders");
 				return options.matchedRows ?? 1;
+			},
+			lock: (lockTransaction, write) => {
+				record("lock", "orders");
+				return (
+					options.lock === undefined ? 1 : options.lock(lockTransaction, write)
+				) as number;
 			},
 			currentVersion: () => {
 				record("currentVersion", "orders");
@@ -1028,7 +1036,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		]);
 	});
 
-	it("hands each table its baseline rows in reverse reference order, then runs the root remove, for a remove", async () => {
+	it("locks the root row, hands each table its baseline rows in reverse reference order, then runs the root remove, for a remove", async () => {
 		const { definition, calls } = recordingOrderPersistence();
 		const order = loadedOrder({ discounts: [tunaSpring] });
 
@@ -1041,6 +1049,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		);
 
 		expect(calls).toEqual([
+			["lock", "orders"],
 			["remove", "order_notes", [greetingRow]],
 			["remove", "order_line_discounts", [tunaSpringRow]],
 			["remove", "order_lines", [tunaRow, eelRow]],
@@ -1059,6 +1068,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		);
 
 		expect(calls).toEqual([
+			["lock", "orders"],
 			["remove", "order_notes", [greetingRow]],
 			["remove", "order_line_discounts", [tunaSpringRow]],
 			["remove", "order_lines", [tunaRow, eelRow]],
@@ -1096,6 +1106,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		);
 
 		expect(calls).toEqual([
+			["lock", "orders"],
 			["remove", "order_notes", [greetingRow]],
 			["remove", "order_lines", [tunaRow, eelRow]],
 			["remove", "orders"],
@@ -1117,6 +1128,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		);
 
 		expect(calls).toEqual([
+			["lock", "orders"],
 			["remove", "order_notes", [greetingRow]],
 			["remove", "order_line_discounts", [tunaSpringRow]],
 			["remove", "order_lines", [tunaRow, eelRow]],
@@ -1163,6 +1175,136 @@ describe("relationalPersistence: the statement order of the flush", () => {
 			expectedVersion: 1,
 			actualVersion: 2,
 		});
+	});
+
+	it("hands the lock statement the transaction and the write of the remove", async () => {
+		const received: unknown[] = [];
+		const { definition } = recordingOrderPersistence({
+			lock: (...lockArguments) => {
+				received.push(...lockArguments);
+				return 1;
+			},
+		});
+		const order = loadedOrder();
+		const write = orderWrite(definition.persistence, "remove", {
+			loaded: order,
+			current: order,
+		});
+
+		await definition.flush(transaction, write);
+
+		expect(received).toHaveLength(2);
+		expect(received[0]).toBe(transaction);
+		expect(received[1]).toBe(write);
+	});
+
+	it("runs no lock for a remove whose child rows all belong to tables with the removalCascade schema", async () => {
+		const { definition, calls } = recordingOrderPersistence({
+			removalCascade: { order_notes: "schema" },
+		});
+		const order = loadedOrder({ lines: [] });
+
+		await definition.flush(
+			transaction,
+			orderWrite(definition.persistence, "remove", {
+				loaded: order,
+				current: order,
+			}),
+		);
+
+		expect(calls).toEqual([["remove", "orders"]]);
+	});
+
+	it("raises ConcurrencyConflictError and runs no child statement when the lock matches no row", async () => {
+		const { definition, calls } = recordingOrderPersistence({ lock: () => 0 });
+		const order = loadedOrder();
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "remove", {
+					loaded: order,
+					current: order,
+				}),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toBeInstanceOf(ConcurrencyConflictError);
+		expect(rejection).toMatchObject({
+			reason: "stale_version",
+			expectedVersion: 1,
+			actualVersion: 2,
+		});
+		expect(calls).toEqual([
+			["lock", "orders"],
+			["currentVersion", "orders"],
+		]);
+	});
+
+	it.each([
+		{ returned: "no value", lock: () => undefined },
+		{ returned: "a string", lock: () => "1" },
+		{ returned: "a negative number", lock: () => -1 },
+	])(
+		"throws INVALID_FLUSH_STATEMENT for the lock statement, and runs no child statement, when the lock returns $returned",
+		async ({ lock }) => {
+			const { definition, calls } = recordingOrderPersistence({ lock });
+			const order = loadedOrder();
+
+			const rejection = await definition
+				.flush(
+					transaction,
+					orderWrite(definition.persistence, "remove", {
+						loaded: order,
+						current: order,
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(rejection).toBeInstanceOf(KitWiringError);
+			expect(rejection).toMatchObject({
+				code: "INVALID_FLUSH_STATEMENT",
+				details: {
+					intent: "remove",
+					reason: "no_row_count",
+					statement: "lock",
+				},
+			});
+			expect((rejection as Error).message).toMatch(/^The lock statement of /);
+			expect(calls).toEqual([["lock", "orders"]]);
+		},
+	);
+
+	it("throws INVALID_FLUSH_STATEMENT and runs no child statement for the remove of a definition without a root remove statement", async () => {
+		const calls: string[] = [];
+		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: { order_lines: [...order.lines] },
+			}),
+			root: noRootStatements,
+			children: {
+				order_lines: {
+					key: (row) => row.lineId,
+					insert: noStatement,
+					remove: (): void => {
+						calls.push("remove order_lines");
+					},
+				},
+			},
+		});
+		const order = loadedOrder();
+
+		const rejection = await flush(
+			transaction,
+			orderWrite(persistence, "remove", { loaded: order, current: order }),
+		).catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "INVALID_FLUSH_STATEMENT",
+			details: { intent: "remove", reason: "statement_absent" },
+		});
+		expect(calls).toEqual([]);
 	});
 
 	it("passes the error of a child statement to the caller unchanged", async () => {
@@ -1236,6 +1378,118 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		);
 
 		expect(calls).toEqual(["insert orders", "insert order_lines"]);
+	});
+
+	it("reads the lock statement once, when the definition is built", async () => {
+		const calls: string[] = [];
+		const rootStatements = {
+			...noRootStatements,
+			remove: () => 1,
+			lock: () => {
+				calls.push("lock");
+				return 1;
+			},
+			currentVersion: () => undefined,
+		};
+		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: { order_lines: [...order.lines] },
+			}),
+			root: rootStatements,
+			children: {
+				order_lines: {
+					key: (row) => row.lineId,
+					insert: noStatement,
+					remove: noStatement,
+				},
+			},
+		});
+		const order = loadedOrder();
+
+		rootStatements.lock = () => {
+			calls.push("replaced");
+			return 1;
+		};
+		await flush(
+			transaction,
+			orderWrite(persistence, "remove", { loaded: order, current: order }),
+		);
+
+		expect(calls).toEqual(["lock"]);
+	});
+
+	it("rejects a definition that removes child rows without a lock statement, when the definition is built", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: {
+						order_lines: [...order.lines],
+						order_notes: [...order.notes],
+					},
+				}),
+				root: {
+					...noRootStatements,
+					remove: () => 1,
+					currentVersion: () => undefined,
+				},
+				children: {
+					order_lines: {
+						key: (row) => row.lineId,
+						insert: noStatement,
+						remove: noStatement,
+						removalCascade: "schema",
+					},
+					order_notes: {
+						key: (row) => [row.author, row.position],
+						insert: noStatement,
+						remove: noStatement,
+					},
+				},
+			});
+
+		expect(define).toThrow(
+			new TypeError(
+				'relationalPersistence: the root has a remove statement and no lock statement. A remove runs the remove statement of the child table "order_notes", and the lock statement must lock the root row first. Give the root a lock statement, or give each child table the removalCascade "schema".',
+			),
+		);
+	});
+
+	it("needs no lock statement and runs only the root remove when each child table has the removalCascade schema", async () => {
+		const calls: string[] = [];
+		const { persistence, flush } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: { order_lines: [...order.lines] },
+			}),
+			root: {
+				...noRootStatements,
+				remove: () => {
+					calls.push("remove orders");
+					return 1;
+				},
+				currentVersion: () => undefined,
+			},
+			children: {
+				order_lines: {
+					key: (row) => row.lineId,
+					insert: noStatement,
+					remove: (): void => {
+						calls.push("remove order_lines");
+					},
+					removalCascade: "schema",
+				},
+			},
+		});
+		const order = loadedOrder();
+
+		await flush(
+			transaction,
+			orderWrite(persistence, "remove", { loaded: order, current: order }),
+		);
+
+		expect(calls).toEqual(["remove orders"]);
 	});
 
 	it("rejects a removalCascade that is no known value, when the definition is built", () => {
@@ -1732,6 +1986,13 @@ describe("relationalPersistence: the types of the definition", () => {
 					read.push(customer, rootChanged);
 					return 1;
 				},
+				remove: () => 1,
+				lock: (_transaction, write) => {
+					const customer: string = write.changes.value.root.customer;
+					const expectedVersion: Version = write.expectedVersion;
+					read.push(customer, expectedVersion === 1);
+					return 1;
+				},
 				currentVersion: () => undefined,
 			},
 			children: {
@@ -1755,7 +2016,24 @@ describe("relationalPersistence: the types of the definition", () => {
 			}),
 		);
 
-		expect(read).toEqual(["Ada", true, "tuna", undefined, "Ada", false]);
+		await flush(
+			transaction,
+			orderWrite(persistence, "remove", {
+				loaded: loadedOrder(),
+				current: loadedOrder(),
+			}),
+		);
+
+		expect(read).toEqual([
+			"Ada",
+			true,
+			"tuna",
+			undefined,
+			"Ada",
+			false,
+			"Ada",
+			true,
+		]);
 	});
 
 	it("does not compile when a table references a name that is no child table", () => {
@@ -2045,6 +2323,7 @@ describe("relationalPersistence with the UnitOfWork", () => {
 		});
 
 		expect(calls).toEqual([
+			["lock", "orders"],
 			["remove", "order_notes", [greetingRow]],
 			["remove", "order_lines", [tunaRow, eelRow]],
 			["remove", "orders"],

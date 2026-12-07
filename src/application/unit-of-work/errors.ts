@@ -202,6 +202,7 @@ type FlushStatementDetails = {
 	readonly intent: AggregateWriteIntent | null;
 	readonly reason: FlushStatementReason;
 	readonly received?: string;
+	readonly statement?: "lock";
 };
 
 function flushStatementDetails(
@@ -212,6 +213,9 @@ function flushStatementDetails(
 		intent: options.intent ?? null,
 		reason: options.reason,
 		received: options.received,
+		...(options.statement === undefined
+			? {}
+			: { statement: options.statement }),
 	};
 }
 
@@ -222,6 +226,11 @@ export interface InvalidFlushStatementErrorOptions {
 	readonly intent?: AggregateWriteIntent | null;
 	readonly reason: FlushStatementReason;
 	readonly received?: string;
+	/**
+	 * The statement with the defect. Absent if it is the statement of the
+	 * intent.
+	 */
+	readonly statement?: "lock";
 	/** The store failure that the flush was handling, kept for diagnosis. */
 	readonly cause?: unknown;
 	readonly classifierCause?: unknown;
@@ -250,7 +259,7 @@ function flushStatementReasonMessage(
 	const aggregate = describeAggregateIdentity(options.identity);
 	const site =
 		options.intent == null ? aggregate : `${options.intent} of ${aggregate}`;
-	const statement = options.intent ?? "write";
+	const statement = options.statement ?? options.intent ?? "write";
 	switch (options.reason) {
 		case "statement_absent":
 			return (

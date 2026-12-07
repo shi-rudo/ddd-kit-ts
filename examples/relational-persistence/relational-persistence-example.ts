@@ -354,6 +354,15 @@ export const restaurants = defineRepository<ForStoringRestaurants>()({
 				);
 				return rows.length;
 			},
+			lock: async (tx, write) => {
+				const { rows } = await tx.query(
+					`SELECT restaurant_id FROM restaurants
+					WHERE restaurant_id = $1 AND version = $2
+					FOR UPDATE`,
+					[write.aggregateIdentity.aggregateId, write.expectedVersion],
+				);
+				return rows.length;
+			},
 			currentVersion: async (tx, restaurantId) => {
 				const {
 					rows: [stored],

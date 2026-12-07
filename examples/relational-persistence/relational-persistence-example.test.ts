@@ -22,26 +22,29 @@ const stored = {
 };
 
 /**
- * A transaction that records each write statement. It answers a read
- * statement with the rows of the table that the statement reads, and a write
- * statement with one matched row.
+ * A transaction that records each statement that writes or locks. It answers
+ * a write statement with one matched row. It answers a read statement and a
+ * lock statement with the rows of the table that the statement reads.
  */
 function recordingTransaction(
 	rowsByTable: Readonly<Record<string, readonly unknown[]>> = {},
 ) {
-	const writes: { statement: string; values: readonly unknown[] }[] = [];
+	const statements: { statement: string; values: readonly unknown[] }[] = [];
 	const transaction: SqlTransaction = {
 		query: async <Row>(text: string, values: readonly unknown[] = []) => {
 			const write = /^\s*(INSERT INTO|UPDATE|DELETE FROM)\s+(\w+)/.exec(text);
 			if (write) {
-				writes.push({ statement: `${write[1]} ${write[2]}`, values });
+				statements.push({ statement: `${write[1]} ${write[2]}`, values });
 				return { rows: [{}] as Row[] };
 			}
 			const table = /\bFROM\s+(\w+)/.exec(text)?.[1] ?? "";
+			if (/\bFOR UPDATE\s*$/.test(text)) {
+				statements.push({ statement: `LOCK ${table}`, values });
+			}
 			return { rows: (rowsByTable[table] ?? []) as Row[] };
 		},
 	};
-	return { transaction, writes };
+	return { transaction, statements };
 }
 
 function unitOfWorkOn(transaction: SqlTransaction) {
@@ -81,13 +84,13 @@ describe("relational-persistence example", () => {
 			repositories.restaurants.add(restaurant);
 		});
 
-		expect(store.writes.map((write) => write.statement)).toEqual([
+		expect(store.statements.map(({ statement }) => statement)).toEqual([
 			"INSERT INTO restaurants",
 			"INSERT INTO menu_items",
 			"INSERT INTO menu_item_allergens",
 			"INSERT INTO opening_hours",
 		]);
-		expect(store.writes[2]?.values).toEqual([
+		expect(store.statements[2]?.values).toEqual([
 			["item-1", "item-1"],
 			["egg", "soy"],
 		]);
@@ -107,7 +110,7 @@ describe("relational-persistence example", () => {
 			});
 		});
 
-		expect(store.writes).toEqual([
+		expect(store.statements).toEqual([
 			{
 				statement: "UPDATE restaurants",
 				values: ["Sushi Ya", 5, restaurantId, 3],
@@ -127,7 +130,7 @@ describe("relational-persistence example", () => {
 		]);
 	});
 
-	it("removes a restaurant and sends no statement for the opening hours", async () => {
+	it("locks the restaurant row before it removes the child rows, and sends no statement for the opening hours", async () => {
 		const store = recordingTransaction(stored);
 
 		await unitOfWorkOn(store.transaction).run(async ({ repositories }) => {
@@ -137,7 +140,8 @@ describe("relational-persistence example", () => {
 			});
 		});
 
-		expect(store.writes).toEqual([
+		expect(store.statements).toEqual([
+			{ statement: "LOCK restaurants", values: [restaurantId, 3] },
 			{
 				statement: "DELETE FROM menu_item_allergens",
 				values: [["item-1"], ["egg"]],

@@ -265,8 +265,14 @@ class ContractPersistenceError extends InfrastructureError<"CONTRACT_PERSISTENCE
 
 function orderRepository({
 	linesRemovedBy = "definition",
+	beforeLineUpdate,
+	beforeRemove,
 }: {
 	readonly linesRemovedBy?: "definition" | "schema";
+	/** Runs in an update, after the root update and before the line update. */
+	readonly beforeLineUpdate?: () => Promise<void>;
+	/** Runs before the first statement of a remove that removes child rows. */
+	readonly beforeRemove?: (executor: PgQueryExecutor) => Promise<void>;
 } = {}) {
 	return defineRepository<ForStoringOrders>()({
 		aggregate: ContractOrder,
@@ -330,6 +336,15 @@ function orderRepository({
 					);
 					return rows.length;
 				},
+				lock: async (executor, write) => {
+					await beforeRemove?.(executor);
+					const { rows } = await executor.query(
+						`SELECT order_id FROM orders
+						WHERE order_id = $1 AND version = $2 FOR UPDATE`,
+						[write.aggregateIdentity.aggregateId, write.expectedVersion],
+					);
+					return rows.length;
+				},
 				currentVersion: async (executor, orderId) => {
 					const {
 						rows: [stored],
@@ -358,6 +373,7 @@ function orderRepository({
 						);
 					},
 					update: async (executor, rows) => {
+						await beforeLineUpdate?.();
 						await executor.query(
 							`UPDATE order_lines AS stored
 							SET sku = changed.sku, quantity = changed.quantity
@@ -449,6 +465,8 @@ interface OrderStore
 		readonly order_line_discounts: readonly unknown[];
 		readonly order_notes: readonly unknown[];
 	}>;
+	/** Resolves when the session with this process id waits for a lock. */
+	untilSessionWaitsForLock(processId: number): Promise<void>;
 	teardown(): Promise<void>;
 }
 
@@ -503,6 +521,15 @@ async function openOrderStore(orders = orderRepository()): Promise<OrderStore> {
 				FROM order_notes ORDER BY order_id, position`,
 			),
 		}),
+		untilSessionWaitsForLock: async (processId) => {
+			for (;;) {
+				const { rows } = await database.pool.query(
+					"SELECT wait_event_type FROM pg_stat_activity WHERE pid = $1",
+					[processId],
+				);
+				if (rows[0]?.wait_event_type === "Lock") return;
+			}
+		},
 		teardown: database.teardown,
 	};
 }
@@ -807,6 +834,64 @@ describe("relationalPersistence behind a PostgreSQL repository", () => {
 			order_line_discounts: [{ lineId: "line-2", code: "BULK", percent: 5 }],
 			order_notes: [{ orderId: otherOrderId, position: 1, text: "other" }],
 		});
+		await store.teardown();
+	});
+
+	it("ends a concurrent update and remove of one order with one success and one concurrency conflict", async () => {
+		const rootUpdated = gate();
+		const removalWaits = gate();
+		let reportRemovalSession = (_processId: number): void => {};
+		const removalSession = new Promise<number>((resolve) => {
+			reportRemovalSession = resolve;
+		});
+		const store = await openOrderStore(
+			orderRepository({
+				beforeLineUpdate: async () => {
+					rootUpdated.open();
+					await removalWaits.opened;
+				},
+				beforeRemove: async (executor) => {
+					const { rows } = await executor.query<{ pid: number }>(
+						"SELECT pg_backend_pid() AS pid",
+					);
+					if (rows[0] !== undefined) reportRemovalSession(rows[0].pid);
+				},
+			}),
+		);
+		await storeOrder(store, orderId, (order) =>
+			order.addLine({
+				lineId: "line-1",
+				sku: "tea",
+				quantity: 1,
+				discounts: [{ code: "WELCOME", percent: 10 }],
+			}),
+		);
+		const update = changeOrder(store, orderId, (order) =>
+			order.changeLineQuantity("line-1", 4),
+		);
+		await Promise.race([rootUpdated.opened, update]);
+		const removal = store.run(async (orders) => {
+			const order = await loadOrder(orders, orderId);
+			orders.remove(order, { expectedVersion: versionAtLoad });
+		});
+		const outcomes = Promise.allSettled([update, removal]);
+		await store.untilSessionWaitsForLock(await removalSession);
+
+		removalWaits.open();
+
+		const [updateOutcome, removalOutcome] = await outcomes;
+		expect(updateOutcome).toMatchObject({ status: "fulfilled" });
+		expect(removalOutcome).toMatchObject({
+			status: "rejected",
+			reason: { code: "CONCURRENCY_CONFLICT" },
+		});
+		const { order_lines, order_line_discounts } = await store.storedRows();
+		expect(order_lines).toEqual([
+			{ orderId, lineId: "line-1", sku: "tea", quantity: 4 },
+		]);
+		expect(order_line_discounts).toEqual([
+			{ lineId: "line-1", code: "WELCOME", percent: 10 },
+		]);
 		await store.teardown();
 	});
 
