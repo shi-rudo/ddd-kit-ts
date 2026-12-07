@@ -52,9 +52,7 @@ export type ChildRowStatement<TCtx, TRow> = (
 ) => void | Promise<void>;
 
 /** One child table of {@link relationalPersistence}. */
-export interface ChildTable<TCtx, TName extends string, TRow> {
-	/** The name of the table. It is the name of its rows in `rows`. */
-	readonly name: TName;
+export interface ChildTable<TCtx, TRow> {
 	/** The key of a row. No two rows of one aggregate have the same key. */
 	readonly key: (row: TRow) => ChildRowKey;
 	/**
@@ -68,66 +66,17 @@ export interface ChildTable<TCtx, TName extends string, TRow> {
 }
 
 /**
- * The child rows before the compiler reads `rows`. A statement with a
- * declared row type is assignable to a statement of these rows, so the
- * compiler accepts the child tables and reads `rows` next.
+ * The child tables, by the name of the table. The name of a table selects
+ * the row type of its statements.
  *
  * @inline
  */
-type ChildRowsNotReadYet = Readonly<
-	// biome-ignore lint/suspicious/noExplicitAny: with `never` rows, one error in a child table makes each row callback of the definition a second error
-	Record<string, readonly any[]>
->;
-
-/**
- * The entries of the child tables, in the order of the list. The name of an
- * entry selects the row type of its statements.
- *
- * @inline
- */
-type ChildTables<
-	TCtx,
-	TChildRows extends ChildRowsByTable<TChildRows>,
-	TNames extends readonly (keyof TChildRows & string)[],
-> = {
-	readonly [TIndex in keyof TNames]: ChildTable<
+type ChildTables<TCtx, TChildRows extends ChildRowsByTable<TChildRows>> = {
+	readonly [TName in keyof TChildRows]: ChildTable<
 		TCtx,
-		TNames[TIndex],
-		TChildRows[TNames[TIndex]][number]
+		TChildRows[TName][number]
 	>;
 };
-
-/** The compiler error of a child table that `rows` gives and the list lacks. */
-export interface ChildTableNotListed<TName> {
-	readonly "the list of child tables must hold each table that rows gives": TName;
-}
-
-/**
- * The compiler error of a definition whose row types the compiler did not
- * read. The cause is another error of the definition, or `children` before
- * a `rows` whose parameter has no declared type.
- */
-export interface ChildRowTypesNotRead {
-	readonly "correct each other error of the definition, and write rows before children": never;
-}
-
-/**
- * Rejects the child rows of `rows` if the compiler did not read their types,
- * or if the list lacks one of their tables.
- *
- * @inline
- */
-type ChildRowsCheck<
-	TChildRows,
-	TNames extends readonly unknown[],
-> = string extends keyof TChildRows
-	? ChildRowTypesNotRead
-	: {
-			readonly [TName in Exclude<
-				keyof TChildRows,
-				TNames[number]
-			>]: ChildTableNotListed<TName>;
-		};
 
 /** The input of {@link relationalPersistence}. */
 export interface RelationalPersistenceDefinition<
@@ -135,7 +84,6 @@ export interface RelationalPersistenceDefinition<
 	TAggregate,
 	TRootRow extends object,
 	TChildRows extends ChildRowsByTable<TChildRows>,
-	TNames extends readonly (keyof TChildRows & string)[],
 > {
 	/**
 	 * Maps the aggregate to its rows. It must be deterministic, and it must
@@ -146,10 +94,13 @@ export interface RelationalPersistenceDefinition<
 	 */
 	readonly rows: (aggregate: TAggregate) => {
 		readonly root: TRootRow;
-		readonly children: TChildRows & NoInfer<ChildRowsCheck<TChildRows, TNames>>;
+		readonly children: TChildRows;
 	};
-	/** The child tables. Each table that `rows` gives has one entry. */
-	readonly children: ChildTables<TCtx, TChildRows, TNames>;
+	/**
+	 * The child tables, by the name of the table. Each table that `rows` gives
+	 * has one entry, with the name of its rows in `rows`.
+	 */
+	readonly children: NoInfer<ChildTables<TCtx, TChildRows>>;
 }
 
 /** The result of {@link relationalPersistence}. */
@@ -168,16 +119,13 @@ export interface RelationalPersistence<
 /** @inline */
 type RelationalPersistenceBuilder<TAggregate, TCtx> = <
 	TRootRow extends object,
-	TChildRows extends ChildRowsByTable<TChildRows> = ChildRowsNotReadYet,
-	const TNames extends readonly (keyof TChildRows &
-		string)[] = readonly (keyof TChildRows & string)[],
+	TChildRows extends ChildRowsByTable<TChildRows>,
 >(
 	definition: RelationalPersistenceDefinition<
 		TCtx,
 		TAggregate,
 		TRootRow,
-		TChildRows,
-		TNames
+		TChildRows
 	>,
 ) => RelationalPersistence<TAggregate, TRootRow, TChildRows>;
 
@@ -195,17 +143,10 @@ interface ChildTableComparison<TName extends string> {
 }
 
 function childTableComparisons<TName extends string>(
-	children: readonly ChildTable<never, TName, never>[],
+	children: Readonly<Record<TName, ChildTable<never, never>>>,
 ): readonly ChildTableComparison<TName>[] {
-	const names = new Set<string>();
-	return children.map(({ name, key, equals }) => {
-		if (names.has(name)) {
-			throw new TypeError(
-				`relationalPersistence: the child table "${name}" occurs two ` +
-					"times in children. Each child table has one entry.",
-			);
-		}
-		names.add(name);
+	return (Object.keys(children) as TName[]).map((name) => {
+		const { key, equals } = children[name];
 		return {
 			name,
 			key: key as ChildTableComparison<TName>["key"],
@@ -225,8 +166,6 @@ function childTableComparisons<TName extends string>(
  *
  * Two captures are equal if the change set between them is empty. A child
  * table with its own row equality thus has one definition of a change.
- *
- * @throws TypeError if a child table occurs two times in `children`.
  */
 export function relationalPersistence<
 	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
@@ -235,28 +174,28 @@ export function relationalPersistence<
 	return <
 		TRootRow extends object,
 		TChildRows extends ChildRowsByTable<TChildRows>,
-		const TNames extends readonly (keyof TChildRows & string)[],
 	>(
 		definition: RelationalPersistenceDefinition<
 			TCtx,
 			TAggregate,
 			TRootRow,
-			TChildRows,
-			TNames
+			TChildRows
 		>,
 	): RelationalPersistence<TAggregate, TRootRow, TChildRows> => {
 		type Rows = RelationalRows<TRootRow, TChildRows>;
 		type ChangeSet = RelationalChangeSet<TRootRow, TChildRows>;
 
 		const { rows } = definition;
-		const tables = childTableComparisons<TNames[number]>(definition.children);
+		const tables = childTableComparisons<keyof TChildRows & string>(
+			definition.children,
+		);
 
 		const changesBetween = (
 			baseline: Rows | undefined,
 			current: Rows,
 		): ChangeSet => {
 			const children: Partial<
-				Record<TNames[number], ChildRowChanges<unknown>>
+				Record<keyof TChildRows & string, ChildRowChanges<unknown>>
 			> = {};
 			for (const { name, key, equals } of tables) {
 				const { inserted, updated, removed } = childRowChanges({

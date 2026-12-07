@@ -153,23 +153,21 @@ function orderPersistence() {
 				})),
 			},
 		}),
-		children: [
-			{
-				name: "order_lines",
+		children: {
+			order_lines: {
 				key: (row) => row.lineId,
 				insert: noStatement,
 				update: noStatement,
 				remove: noStatement,
 			},
-			{
-				name: "order_notes",
+			order_notes: {
 				key: (row) => [row.author, row.position],
 				equals: (baselineRow, currentRow) =>
 					baselineRow.text.toLowerCase() === currentRow.text.toLowerCase(),
 				insert: noStatement,
 				remove: noStatement,
 			},
-		],
+		},
 	}).persistence;
 }
 
@@ -354,37 +352,6 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		);
 	});
 
-	it("rejects a child table name that occurs two times when the definition is built", () => {
-		const build = () =>
-			relationalPersistence<Order, Transaction>()({
-				rows: (order) => ({
-					root: { orderId: order.id },
-					children: { order_lines: [...order.lines] },
-				}),
-				children: [
-					{
-						name: "order_lines",
-						key: (row) => row.lineId,
-						insert: noStatement,
-						remove: noStatement,
-					},
-					{
-						name: "order_lines",
-						key: (row) => row.lineId,
-						insert: noStatement,
-						remove: noStatement,
-					},
-				],
-			});
-
-		expect(build).toThrow(
-			new TypeError(
-				'relationalPersistence: the child table "order_lines" occurs two ' +
-					"times in children. Each child table has one entry.",
-			),
-		);
-	});
-
 	it("returns a frozen change set", () => {
 		const persistence = orderPersistence();
 		const order = loadedOrder();
@@ -403,7 +370,6 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 
 	it("reads the rows and the child tables once, when the definition is built", () => {
 		const linesTable = {
-			name: "order_lines" as const,
 			key: (row: OrderLine) => row.lineId,
 			insert: noStatement,
 			remove: noStatement,
@@ -413,7 +379,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 				root: { orderId: order.id, customer: order.customer },
 				children: { order_lines: [...order.lines] },
 			}),
-			children: [linesTable],
+			children: { order_lines: linesTable },
 		};
 		const { persistence } = relationalPersistence<Order, Transaction>()(
 			definition,
@@ -511,7 +477,7 @@ describe("relationalPersistence: the types of the definition", () => {
 			changes.children.order_notes.removed[0]?.text;
 		// @ts-expect-error a row of order_notes has no quantity
 		void changes.children.order_notes.updated[0]?.quantity;
-		// @ts-expect-error the definition lists no table order_items
+		// @ts-expect-error the definition has no table order_items
 		void changes.children.order_items;
 
 		expect([customer, quantity, text]).toEqual([
@@ -521,52 +487,49 @@ describe("relationalPersistence: the types of the definition", () => {
 		]);
 	});
 
-	it("does not compile when rows gives a table that the list does not hold", () => {
+	it("does not compile when children lacks a table that rows gives", () => {
 		const define = () =>
 			relationalPersistence<Order, Transaction>()({
 				rows: (order) => ({
 					root: { orderId: order.id },
 					children: {
 						order_lines: [...order.lines],
-						// @ts-expect-error the list does not hold the table order_notes
 						order_notes: [...order.notes],
 					},
 				}),
-				children: [
-					{
-						name: "order_lines",
+				// @ts-expect-error children lacks the table order_notes
+				children: {
+					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
 						remove: noStatement,
 					},
-				],
+				},
 			});
 
 		expect(define).toBeTypeOf("function");
 	});
 
-	it("does not compile when the list holds a table that rows does not give", () => {
+	it("does not compile when children has a table that rows does not give", () => {
 		const define = () =>
 			relationalPersistence<Order, Transaction>()({
 				rows: (order) => ({
 					root: { orderId: order.id },
 					children: { order_lines: [...order.lines] },
 				}),
-				children: [
-					{
-						name: "order_lines",
+				children: {
+					order_lines: {
 						key: (row) => row.lineId,
 						insert: noStatement,
 						remove: noStatement,
 					},
-					{
-						// @ts-expect-error rows gives no table order_notes
-						name: "order_notes",
+					// @ts-expect-error rows gives no table order_notes
+					order_notes: {
 						key: () => 1,
 						insert: noStatement,
 						remove: noStatement,
 					},
-				],
+				},
 			});
 
 		expect(define).toBeTypeOf("function");
@@ -584,15 +547,14 @@ describe("relationalPersistence: the types of the definition", () => {
 					root: { orderId: order.id },
 					children: { order_lines: [...order.lines] },
 				}),
-				children: [
-					{
-						name: "order_lines",
+				children: {
+					order_lines: {
 						key: (row) => row.lineId,
 						// @ts-expect-error the rows of order_lines are no order notes
 						insert: insertNotes,
 						remove: noStatement,
 					},
-				],
+				},
 			});
 
 		expect(define).toBeTypeOf("function");
@@ -608,18 +570,35 @@ describe("relationalPersistence: the types of the definition", () => {
 			relationalPersistence<Order, Transaction>()({
 				rows: (order) => ({
 					root: { orderId: order.id },
-					// @ts-expect-error the compiler does not read the row types when a child table has an error
 					children: { order_lines: [...order.lines] },
 				}),
-				children: [
-					{
-						name: "order_lines",
+				children: {
+					order_lines: {
 						key: (row) => row.lineId,
 						// @ts-expect-error the statement does not take the transaction of the definition
 						insert: insertInOtherTransaction,
 						remove: noStatement,
 					},
-				],
+				},
+			});
+
+		expect(define).toBeTypeOf("function");
+	});
+
+	it("does not compile when a child table has no insert statement", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: { order_lines: [...order.lines] },
+				}),
+				children: {
+					// @ts-expect-error the table order_lines has no insert statement
+					order_lines: {
+						key: (row) => row.lineId,
+						remove: noStatement,
+					},
+				},
 			});
 
 		expect(define).toBeTypeOf("function");
@@ -632,15 +611,14 @@ describe("relationalPersistence: the types of the definition", () => {
 					root: { orderId: order.id },
 					children: { order_lines: [...order.lines] },
 				}),
-				children: [
-					{
-						name: "order_lines",
+				children: {
+					order_lines: {
 						// @ts-expect-error an object is no child row key
 						key: (row) => ({ lineId: row.lineId }),
 						insert: noStatement,
 						remove: noStatement,
 					},
-				],
+				},
 			});
 
 		expect(define).toBeTypeOf("function");
@@ -657,14 +635,13 @@ describe("relationalPersistence: the types of the definition", () => {
 				root: { orderId: order.id },
 				children: { order_lines: [...order.lines] },
 			}),
-			children: [
-				{
-					name: "order_lines",
+			children: {
+				order_lines: {
 					key: lineKey,
 					insert: writeLines,
 					remove: writeLines,
 				},
-			],
+			},
 		});
 
 		const changes = persistence.changes(undefined, loadedOrder(), "new");
@@ -676,14 +653,13 @@ describe("relationalPersistence: the types of the definition", () => {
 
 	it("types the rows when children stands before a rows whose parameter has a declared type", () => {
 		const { persistence } = relationalPersistence<Order, Transaction>()({
-			children: [
-				{
-					name: "order_lines",
+			children: {
+				order_lines: {
 					key: (row) => row.lineId,
 					insert: noStatement,
 					remove: noStatement,
 				},
-			],
+			},
 			rows: (order: Order) => ({
 				root: { orderId: order.id },
 				children: { order_lines: [...order.lines] },
@@ -700,17 +676,16 @@ describe("relationalPersistence: the types of the definition", () => {
 	it("does not compile when children stands before a rows whose parameter has no declared type", () => {
 		const define = () =>
 			relationalPersistence<Order, Transaction>()({
-				children: [
-					{
-						name: "order_lines",
+				children: {
+					order_lines: {
+						// @ts-expect-error the compiler types the child tables before it reads the row types
 						key: (row) => row.lineId,
 						insert: noStatement,
 						remove: noStatement,
 					},
-				],
+				},
 				rows: (order) => ({
 					root: { orderId: order.id },
-					// @ts-expect-error the compiler types the child tables before it reads the row types
 					children: { order_lines: [...order.lines] },
 				}),
 			});
