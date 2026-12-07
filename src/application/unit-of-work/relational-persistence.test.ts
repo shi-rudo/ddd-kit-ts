@@ -485,6 +485,100 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 	});
 });
 
+describe("relationalPersistence: the check of the result of rows", () => {
+	interface OrderRows {
+		readonly root: { readonly customer: string };
+		readonly children: { readonly order_lines: readonly OrderLineRow[] };
+	}
+
+	/** A definition that declares the table "order_lines" only. */
+	const persistenceWithRows = (rows: () => unknown) =>
+		relationalPersistence<Order, Transaction>()({
+			rows: rows as () => OrderRows,
+			root: noRootStatements,
+			children: {
+				order_lines: {
+					key: (row) => row.lineId,
+					insert: noStatement,
+					update: noStatement,
+					remove: noStatement,
+				},
+			},
+		}).persistence;
+
+	const root = { customer: "Ada" };
+
+	describe.each([
+		{
+			fault: "no value",
+			rows: () => undefined,
+			details: { reason: "no_root_row" },
+		},
+		{
+			fault: "no root row",
+			rows: () => ({ children: { order_lines: [tunaRow] } }),
+			details: { reason: "no_root_row" },
+		},
+		{
+			fault: "a root row that is no object",
+			rows: () => ({ root: "Ada", children: { order_lines: [tunaRow] } }),
+			details: { reason: "no_root_row" },
+		},
+		{
+			fault: "no children",
+			rows: () => ({ root }),
+			details: { reason: "no_row_list", table: "order_lines" },
+		},
+		{
+			fault: "no rows of a declared table",
+			rows: () => ({ root, children: {} }),
+			details: { reason: "no_row_list", table: "order_lines" },
+		},
+		{
+			fault: "one row in place of the row list of a declared table",
+			rows: () => ({ root, children: { order_lines: tunaRow } }),
+			details: { reason: "no_row_list", table: "order_lines" },
+		},
+		{
+			fault: "the rows of a table that children does not declare",
+			rows: () => ({
+				root,
+				children: { order_lines: [tunaRow], order_notes: [greetingRow] },
+			}),
+			details: { reason: "table_not_declared", table: "order_notes" },
+		},
+	])("rows that give $fault", ({ rows, details }) => {
+		it("throw INVALID_RELATIONAL_ROWS when the persistence captures the aggregate", () => {
+			const persistence = persistenceWithRows(rows);
+
+			const capture = () => persistence.capture(loadedOrder());
+
+			expect(capture).toThrow(
+				expect.objectContaining({ code: "INVALID_RELATIONAL_ROWS", details }),
+			);
+		});
+
+		it("throw INVALID_RELATIONAL_ROWS when the persistence derives the change set", () => {
+			const persistence = persistenceWithRows(rows);
+
+			const changes = () => persistence.changes(undefined, newOrder(), "new");
+
+			expect(changes).toThrow(
+				expect.objectContaining({ code: "INVALID_RELATIONAL_ROWS", details }),
+			);
+		});
+	});
+
+	it("names the table in the message", () => {
+		const persistence = persistenceWithRows(() => ({ root, children: {} }));
+
+		const capture = () => persistence.capture(loadedOrder());
+
+		expect(capture).toThrow(KitWiringError);
+		expect(capture).toThrow(/"order_lines"/);
+	});
+});
+
 describe("relationalPersistence: the equality of two captures", () => {
 	it("holds the captures of an unchanged aggregate equal", () => {
 		const persistence = orderPersistence();

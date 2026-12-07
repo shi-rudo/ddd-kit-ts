@@ -330,6 +330,68 @@ export interface InvalidRelationalChangeSetErrorOptions {
 	readonly missing: string;
 }
 
+/** What is wrong with the result of the `rows` function. */
+export type RelationalRowsReason =
+	| "no_root_row"
+	| "no_row_list"
+	| "table_not_declared";
+
+/**
+ * The `rows` function of `relationalPersistence` gave rows that do not agree
+ * with the child tables of the definition.
+ *
+ * This is a wiring error: `rows` and `children` are two parts of one
+ * definition, and a retry repeats the same outcome.
+ */
+export function invalidRelationalRowsError(
+	options: InvalidRelationalRowsErrorOptions,
+): KitWiringError<"INVALID_RELATIONAL_ROWS"> {
+	return new KitWiringError({
+		code: "INVALID_RELATIONAL_ROWS",
+		message: relationalRowsReasonMessage(options),
+		details:
+			options.reason === "no_root_row"
+				? { reason: options.reason }
+				: { reason: options.reason, table: options.table },
+	});
+}
+
+/** Options of the `INVALID_RELATIONAL_ROWS` error. */
+export type InvalidRelationalRowsErrorOptions =
+	| { readonly reason: "no_root_row" }
+	| {
+			readonly reason: "no_row_list" | "table_not_declared";
+			/** The child table the error names. */
+			readonly table: string;
+	  };
+
+function relationalRowsReasonMessage(
+	options: InvalidRelationalRowsErrorOptions,
+): string {
+	switch (options.reason) {
+		case "no_root_row":
+			return (
+				"The rows function of relationalPersistence gave no root row. It " +
+				"must give an object that holds the root row as `root` and the " +
+				"rows of each child table in `children`."
+			);
+		case "no_row_list":
+			return (
+				"The rows function of relationalPersistence gave no row list for " +
+				`the child table "${options.table}". It must give an array for ` +
+				"each table that `children` declares. A table without rows has " +
+				"an empty array."
+			);
+		case "table_not_declared":
+			return (
+				"The rows function of relationalPersistence gave rows for the " +
+				`table "${options.table}", and \`children\` declares no table ` +
+				"with this name. The flush cannot write these rows. Declare the " +
+				"table in `children`, or remove its rows from the result."
+			);
+	}
+}
+
 /** Why an aggregate lifecycle registration was rejected. */
 export type AggregateTrackingReason =
 	| "not_loaded"

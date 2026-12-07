@@ -516,6 +516,12 @@ immutable. Run one kit version per process during a cutover.
     aggregate and for a changed root row. `children` holds the row changes
     of each child table. `baselineChildren` holds the rows of each child
     table at the baseline.
+  - The `persistence` checks the result of `rows` on each call. `rows` can
+    give no root row, no array for a child table, or the rows of a table
+    that `children` does not declare. The `persistence` then throws the
+    wiring error `INVALID_RELATIONAL_ROWS`. `details.reason` names the
+    fault, and `details.table` names the table. `KitErrorCode` and
+    `KitWiringErrorCode` list the code.
   - The flush reads only a change set that the `persistence` of the same
     definition derived. A change set of another model has no root row, no
     `children`, no `baselineChildren`, or no entry of a child table. The

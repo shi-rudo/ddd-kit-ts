@@ -786,6 +786,17 @@ the wiring error `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`,
 an object, or an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name
 the table.
 
+The compiler compares the tables of `rows` with the tables of `children`. The
+kit makes the same comparison each time it calls `rows`. It throws the wiring
+error `INVALID_RELATIONAL_ROWS` with one of these values of `details.reason`:
+
+- `no_root_row`: `rows` gave no object as `root`.
+- `no_row_list`: `rows` gave no array for a table that `children` declares.
+- `table_not_declared`: `rows` gave the rows of a table that `children` does
+  not declare.
+
+For the last two reasons, `details.table` names the table.
+
 `isDuplicate` classifies the errors of the root insert only. The error of a
 child statement reaches `mapError` unchanged. An example is a foreign key
 violation.

@@ -11,7 +11,10 @@ import {
 	encodeChildRowKey,
 } from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
-import { invalidRelationalChangeSetError } from "./errors";
+import {
+	invalidRelationalChangeSetError,
+	invalidRelationalRowsError,
+} from "./errors";
 import type { AggregatePersistenceWrite } from "./persistence-contract";
 import {
 	type VersionedFlushStatements,
@@ -350,6 +353,11 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * is absent, `flush` throws `INVALID_RELATIONAL_CHANGE_SET` and runs no
  * statement.
  *
+ * `persistence` checks the result of `rows` on each call. `rows` can give
+ * no root row, no array for a child table, or the rows of a table that
+ * `children` does not declare. `persistence` then throws
+ * `INVALID_RELATIONAL_ROWS`.
+ *
  * @throws TypeError if a table has an unknown `removalCascade`, if a
  * reference names no child table, if the references form a cycle, or if a
  * table that another table references has no update statement.
@@ -373,10 +381,40 @@ export function relationalPersistence<
 		type ChangeSet = RelationalChangeSet<TRootRow, TChildRows>;
 		type Table = ReadChildTable<TCtx, keyof TChildRows & string>;
 
-		const { rows } = definition;
+		const { rows: uncheckedRows } = definition;
 		const tables = childTablesInReferenceOrder<TCtx, keyof TChildRows & string>(
 			definition.children,
 		);
+		const declaredTables = new Set<string>(tables.map(({ name }) => name));
+
+		// The compiler compares the tables of `rows` with the tables of
+		// `children`. A definition without types has only this check.
+		const rows = (aggregate: TAggregate): Rows => {
+			const given = uncheckedRows(aggregate) as Partial<Rows> | undefined;
+			const root = given?.root;
+			if (typeof root !== "object" || root === null) {
+				throw invalidRelationalRowsError({ reason: "no_root_row" });
+			}
+			const children: Readonly<Record<string, unknown>> = given?.children ?? {};
+			for (const { name } of tables) {
+				if (!Array.isArray(children[name])) {
+					throw invalidRelationalRowsError({
+						reason: "no_row_list",
+						table: name,
+					});
+				}
+			}
+			const notDeclared = Object.keys(children).find(
+				(name) => !declaredTables.has(name),
+			);
+			if (notDeclared !== undefined) {
+				throw invalidRelationalRowsError({
+					reason: "table_not_declared",
+					table: notDeclared,
+				});
+			}
+			return given as Rows;
+		};
 		const tablesInReverseOrder = [...tables].reverse();
 		const flushRoot = versionedFlush(definition.root);
 

@@ -719,6 +719,7 @@ describe("KitErrorCode stays in sync with the classes", () => {
 			AssertKitCode<KitWiringError<"DUPLICATE_CHILD_ROW_KEY">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_CHILD_ROW_KEY">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_RELATIONAL_CHANGE_SET">["code"]>,
+			AssertKitCode<KitWiringError<"INVALID_RELATIONAL_ROWS">["code"]>,
 			AssertKitCode<ConcurrencyConflictError["code"]>,
 			AssertKitCode<KitWiringError<"DIRECT_STATE_MUTATION">["code"]>,
 			AssertKitCode<DuplicateAggregateError["code"]>,
