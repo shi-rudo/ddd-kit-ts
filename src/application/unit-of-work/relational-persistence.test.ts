@@ -545,6 +545,11 @@ describe("relationalPersistence: the check of the result of rows", () => {
 			details: { reason: "no_root_row" },
 		},
 		{
+			fault: "null as the root row",
+			rows: () => ({ root: null, children: { order_lines: [tunaRow] } }),
+			details: { reason: "no_root_row" },
+		},
+		{
 			fault: "no children",
 			rows: () => ({ root }),
 			details: { reason: "no_row_list", table: "order_lines" },
