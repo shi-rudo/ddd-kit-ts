@@ -478,6 +478,39 @@ immutable. Run one kit version per process during a cutover.
   `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`, an object, or
   an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name the table.
   `KitErrorCode` and `KitWiringErrorCode` list the two codes.
+- `relationalPersistence<Aggregate, Tx>()({ rows, root, children })` gives
+  the `persistence` and the `flush` of a repository definition for an
+  aggregate that a root row and the rows of its child tables store. Spread
+  the result into `defineRepository`. `rows` maps the aggregate to its rows.
+  `root` holds the statements of `versionedFlush`. `children` holds one entry
+  for each child table, by the name of the table: a `key`, an `insert`
+  statement, a `remove` statement, and optionally an `update` statement and
+  a row equality. A child statement receives all rows of one kind in one
+  call, and it never receives an empty list.
+  - A child table names with `references` the child tables that its foreign
+    key points to. The reference order places a table after each table that
+    it references. Of the tables that can come next, the table with the
+    smallest name comes next. The order of the properties of `children` has
+    no effect.
+  - An add runs the root insert, then the child inserts in reference order.
+    An update runs the root update, then the child deletes in reverse
+    reference order, then the child updates and the child inserts in
+    reference order. A remove runs the child deletes in reverse reference
+    order, then the root remove. The root update runs for an empty change
+    set too. If it matches no row, no child statement runs.
+  - A table without an `update` statement replaces a changed row: the flush
+    removes the baseline row and inserts the current row. A remove statement
+    receives the rows as they were at the baseline.
+  - `removalCascade: "schema"` on a child table skips its remove statement
+    when the repository removes the aggregate. The foreign key of the table
+    must then have `ON DELETE CASCADE`. The default is `"definition"`.
+  - The definition throws a `TypeError` when it is built for a reference to
+    a table that `children` does not have, for references that form a
+    cycle, for a referenced table without an `update` statement, and for an
+    unknown `removalCascade` value. The compiler rejects a reference to an
+    unknown table and a table that references itself.
+  - `isDuplicate` classifies the errors of the root insert only. The error
+    of a child statement reaches `mapError` unchanged.
 
 #### Aggregates and events
 

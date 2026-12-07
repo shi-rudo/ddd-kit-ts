@@ -6,8 +6,16 @@ import {
 	type ChildRowChanges,
 	childRowChanges,
 } from "../../persistence/repository/child-row-changes";
-import type { ChildRowKey } from "../../persistence/repository/child-row-key";
+import {
+	type ChildRowKey,
+	encodeChildRowKey,
+} from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
+import type { AggregatePersistenceWrite } from "./persistence-contract";
+import {
+	type VersionedFlushStatements,
+	versionedFlush,
+} from "./versioned-flush";
 
 /** The rows of each child table of one aggregate, by the name of the table. */
 export type ChildRowsByTable<TChildRows> = {
@@ -40,6 +48,13 @@ export interface RelationalChangeSet<
 			TChildRows[TName][number]
 		>;
 	};
+	/**
+	 * The rows of each child table at the baseline, by the name of the table.
+	 * A new aggregate has no rows here. `isEmpty` does not read these rows.
+	 */
+	readonly baselineChildren: {
+		readonly [TName in keyof TChildRows]: readonly TChildRows[TName][number][];
+	};
 }
 
 /**
@@ -51,8 +66,11 @@ export type ChildRowStatement<TCtx, TRow> = (
 	rows: readonly TRow[],
 ) => void | Promise<void>;
 
-/** One child table of {@link relationalPersistence}. */
-export interface ChildTable<TCtx, TRow> {
+/**
+ * One child table of {@link relationalPersistence}. `TReferenced` is the
+ * names of the child tables that the table can reference.
+ */
+export interface ChildTable<TCtx, TRow, TReferenced extends string = never> {
 	/** The key of a row. No two rows of one aggregate have the same key. */
 	readonly key: (row: TRow) => ChildRowKey;
 	/**
@@ -61,27 +79,48 @@ export interface ChildTable<TCtx, TRow> {
 	 */
 	readonly equals?: (baselineRow: TRow, currentRow: TRow) => boolean;
 	readonly insert: ChildRowStatement<TCtx, TRow>;
+	/**
+	 * Updates the changed rows. Without it, the flush removes the baseline row
+	 * of a changed row and inserts the current row. A table that another table
+	 * references must have it.
+	 */
 	readonly update?: ChildRowStatement<TCtx, TRow>;
+	/** Removes rows. It receives the rows as they were at the baseline. */
 	readonly remove: ChildRowStatement<TCtx, TRow>;
+	/**
+	 * The child tables that a foreign key of this table points to. The
+	 * reference order places this table after each of them. The root row is
+	 * never an entry.
+	 */
+	readonly references?: readonly TReferenced[];
+	/**
+	 * What removes the rows of this table when the repository removes the
+	 * aggregate. With `"definition"`, the `remove` statement removes them.
+	 * With `"schema"`, no statement runs: the foreign key of the table must
+	 * have `ON DELETE CASCADE`. The default is `"definition"`.
+	 */
+	readonly removalCascade?: "definition" | "schema";
 }
 
 /**
  * The child tables, by the name of the table. The name of a table selects
- * the row type of its statements.
+ * the row type of its statements, and a table references the other names
+ * only.
  *
  * @inline
  */
 type ChildTables<TCtx, TChildRows extends ChildRowsByTable<TChildRows>> = {
 	readonly [TName in keyof TChildRows]: ChildTable<
 		TCtx,
-		TChildRows[TName][number]
+		TChildRows[TName][number],
+		Exclude<keyof TChildRows, TName> & string
 	>;
 };
 
 /** The input of {@link relationalPersistence}. */
 export interface RelationalPersistenceDefinition<
 	TCtx,
-	TAggregate,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
 	TRootRow extends object,
 	TChildRows extends ChildRowsByTable<TChildRows>,
 > {
@@ -89,13 +128,24 @@ export interface RelationalPersistenceDefinition<
 	 * Maps the aggregate to its rows. It must be deterministic, and it must
 	 * return new rows on each call, as `PersistenceModel.capture` requires.
 	 *
-	 * Write `rows` before `children`, or declare the type of its parameter.
-	 * The compiler reads the row types of the child tables from `rows`.
+	 * Write `rows` before `root` and `children`, or declare the type of its
+	 * parameter. The compiler reads the row types from `rows`.
 	 */
 	readonly rows: (aggregate: TAggregate) => {
 		readonly root: TRootRow;
 		readonly children: TChildRows;
 	};
+	/**
+	 * The statements of the root row, as `versionedFlush` takes them. The
+	 * root row holds the version of the aggregate.
+	 */
+	readonly root: NoInfer<
+		VersionedFlushStatements<
+			TCtx,
+			TAggregate,
+			RelationalChangeSet<TRootRow, TChildRows>
+		>
+	>;
 	/**
 	 * The child tables, by the name of the table. Each table that `rows` gives
 	 * has one entry, with the name of its rows in `rows`.
@@ -103,9 +153,13 @@ export interface RelationalPersistenceDefinition<
 	readonly children: NoInfer<ChildTables<TCtx, TChildRows>>;
 }
 
-/** The result of {@link relationalPersistence}. */
+/**
+ * The result of {@link relationalPersistence}. It holds two properties of
+ * a repository definition.
+ */
 export interface RelationalPersistence<
-	TAggregate,
+	TCtx,
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
 	TRootRow extends object,
 	TChildRows extends ChildRowsByTable<TChildRows>,
 > {
@@ -114,58 +168,185 @@ export interface RelationalPersistence<
 		RelationalRows<TRootRow, TChildRows>,
 		RelationalChangeSet<TRootRow, TChildRows>
 	>;
+	readonly flush: (
+		transaction: TCtx,
+		write: AggregatePersistenceWrite<
+			TAggregate,
+			RelationalChangeSet<TRootRow, TChildRows>
+		>,
+	) => Promise<void>;
 }
 
 /** @inline */
-type RelationalPersistenceBuilder<TAggregate, TCtx> = <
-	TRootRow extends object,
-	TChildRows extends ChildRowsByTable<TChildRows>,
->(
+type RelationalPersistenceBuilder<
+	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
+	TCtx,
+> = <TRootRow extends object, TChildRows extends ChildRowsByTable<TChildRows>>(
 	definition: RelationalPersistenceDefinition<
 		TCtx,
 		TAggregate,
 		TRootRow,
 		TChildRows
 	>,
-) => RelationalPersistence<TAggregate, TRootRow, TChildRows>;
+) => RelationalPersistence<TCtx, TAggregate, TRootRow, TChildRows>;
 
 /**
- * What the comparison of the rows of one child table needs.
+ * One child table as `relationalPersistence` read it, with its defaults.
  *
  * @inline
  */
-interface ChildTableComparison<TName extends string> {
+interface ReadChildTable<TCtx, TName extends string> {
 	readonly name: TName;
 	readonly key: (row: unknown) => ChildRowKey;
 	readonly equals:
 		| ((baselineRow: unknown, currentRow: unknown) => boolean)
 		| undefined;
-}
-
-function childTableComparisons<TName extends string>(
-	children: Readonly<Record<TName, ChildTable<never, never>>>,
-): readonly ChildTableComparison<TName>[] {
-	return (Object.keys(children) as TName[]).map((name) => {
-		const { key, equals } = children[name];
-		return {
-			name,
-			key: key as ChildTableComparison<TName>["key"],
-			equals: equals as ChildTableComparison<TName>["equals"],
-		};
-	});
+	readonly insert: ChildRowStatement<TCtx, unknown>;
+	readonly update: ChildRowStatement<TCtx, unknown> | undefined;
+	readonly remove: ChildRowStatement<TCtx, unknown>;
+	readonly references: readonly string[];
+	readonly removalCascade: "definition" | "schema";
 }
 
 /**
- * Derives the `PersistenceModel` of an aggregate that a root row and the
- * rows of its child tables store.
+ * Reads each child table one time and gives the tables in reference order.
+ *
+ * @throws TypeError if a table has an unknown `removalCascade`, if a
+ * reference names no child table, if the references form a cycle, or if a
+ * referenced table has no update statement.
+ */
+function childTablesInReferenceOrder<TCtx, TName extends string>(
+	children: Readonly<Record<TName, ChildTable<TCtx, never, string>>>,
+): readonly ReadChildTable<TCtx, TName>[] {
+	type Table = ReadChildTable<TCtx, TName>;
+
+	// The default sort compares UTF-16 code units, so no locale changes it.
+	const names = (Object.keys(children) as TName[]).sort();
+	const tables = names.map((name): Table => {
+		const table = children[name];
+		const removalCascade = table.removalCascade ?? "definition";
+		if (removalCascade !== "definition" && removalCascade !== "schema") {
+			throw new TypeError(
+				`relationalPersistence: the removalCascade of the child table "${name}" is "${String(removalCascade)}". The value must be "definition" or "schema".`,
+			);
+		}
+		return {
+			name,
+			key: table.key as Table["key"],
+			equals: table.equals as Table["equals"],
+			insert: table.insert as Table["insert"],
+			update: table.update as Table["update"],
+			remove: table.remove as Table["remove"],
+			references: [...(table.references ?? [])],
+			removalCascade,
+		};
+	});
+	const tablesByName = new Map<string, Table>(
+		tables.map((table) => [table.name, table]),
+	);
+
+	for (const { name, references } of tables) {
+		for (const referenced of references) {
+			if (!tablesByName.has(referenced)) {
+				throw new TypeError(
+					`relationalPersistence: the child table "${name}" references "${referenced}", which is no child table of the definition.`,
+				);
+			}
+		}
+	}
+
+	const placed = new Set<string>();
+	const hasPlace = (name: string): boolean => placed.has(name);
+	const inReferenceOrder: Table[] = [];
+	let withoutPlace = tables;
+	while (withoutPlace.length > 0) {
+		const next = withoutPlace.find(({ references }) =>
+			references.every(hasPlace),
+		);
+		if (next === undefined) {
+			throw referenceCycleError(withoutPlace, tablesByName, placed);
+		}
+		placed.add(next.name);
+		inReferenceOrder.push(next);
+		withoutPlace = withoutPlace.filter((table) => table !== next);
+	}
+
+	for (const { name, references } of inReferenceOrder) {
+		for (const referenced of references) {
+			// Each reference names a child table: the check of the names ran.
+			const { update } = tablesByName.get(referenced) as Table;
+			if (update === undefined) {
+				throw new TypeError(
+					`relationalPersistence: the child table "${name}" references "${referenced}", which has no update statement. Without an update statement, the flush removes a changed row of "${referenced}" and inserts it again. A row of "${name}" can reference that row. Give "${referenced}" an update statement.`,
+				);
+			}
+		}
+	}
+
+	return inReferenceOrder;
+}
+
+/**
+ * Names the tables of one cycle. `withoutPlace` holds one table or more,
+ * and none of them can get a place. Each of them thus references a table
+ * of `withoutPlace`, and a walk along these references comes back to a
+ * table that it visited.
+ */
+function referenceCycleError<TTable extends ReadChildTable<never, string>>(
+	withoutPlace: readonly TTable[],
+	tablesByName: ReadonlyMap<string, TTable>,
+	placed: ReadonlySet<string>,
+): TypeError {
+	const walked: string[] = [];
+	let name = (withoutPlace[0] as TTable).name;
+	while (!walked.includes(name)) {
+		walked.push(name);
+		const { references } = tablesByName.get(name) as TTable;
+		name = references.find((referenced) => !placed.has(referenced)) as string;
+	}
+	const [first, ...next] = [...walked.slice(walked.indexOf(name)), name].map(
+		(table) => `"${table}"`,
+	);
+	return new TypeError(
+		`relationalPersistence: the references of the child tables form a cycle: ${first} references ${next.join(", which references ")}.`,
+	);
+}
+
+/**
+ * Derives the `PersistenceModel` and the `flush` of an aggregate that a
+ * root row and the rows of its child tables store. Spread the result into
+ * the definition of the repository.
  *
  * The baseline is the rows of the aggregate. The change set holds the root
  * row, if it changed, and for each child table the rows to insert, to
- * update, and to remove. `relationalPersistence` reads `rows` and each child
- * table one time, when it builds the model.
+ * update, and to remove. `relationalPersistence` reads `rows`, each root
+ * statement, and each child table one time, when it builds the result.
  *
  * Two captures are equal if the change set between them is empty. A child
  * table with its own row equality thus has one definition of a change.
+ *
+ * The reference order places a child table after each table that it
+ * references. Of the tables that can come next, the table with the smallest
+ * name comes next. The order of the properties of `children` has no effect.
+ *
+ * `flush` runs the statements of one write in this order:
+ *
+ * - For an add: the root insert, then the child inserts in reference order.
+ * - For an update: the root update, then the child deletes in reverse
+ *   reference order, then the child updates and the child inserts, each in
+ *   reference order. The root update runs for an empty change set too. If
+ *   it matches no row, no child statement runs.
+ * - For a remove: the child deletes in reverse reference order, then the
+ *   root remove. A table deletes the rows that it held at the baseline,
+ *   unless its `removalCascade` is `"schema"`.
+ *
+ * The root statements behave as in `versionedFlush`. The error of a child
+ * statement reaches `mapError` unchanged: `isDuplicate` classifies the
+ * errors of the root insert only.
+ *
+ * @throws TypeError if a table has an unknown `removalCascade`, if a
+ * reference names no child table, if the references form a cycle, or if a
+ * table that another table references has no update statement.
  */
 export function relationalPersistence<
 	TAggregate extends Aggregate<Id<string>, AnyDomainEvent>,
@@ -181,14 +362,17 @@ export function relationalPersistence<
 			TRootRow,
 			TChildRows
 		>,
-	): RelationalPersistence<TAggregate, TRootRow, TChildRows> => {
+	): RelationalPersistence<TCtx, TAggregate, TRootRow, TChildRows> => {
 		type Rows = RelationalRows<TRootRow, TChildRows>;
 		type ChangeSet = RelationalChangeSet<TRootRow, TChildRows>;
+		type Table = ReadChildTable<TCtx, keyof TChildRows & string>;
 
 		const { rows } = definition;
-		const tables = childTableComparisons<keyof TChildRows & string>(
+		const tables = childTablesInReferenceOrder<TCtx, keyof TChildRows & string>(
 			definition.children,
 		);
+		const tablesInReverseOrder = [...tables].reverse();
+		const flushRoot = versionedFlush(definition.root);
 
 		const changesBetween = (
 			baseline: Rows | undefined,
@@ -196,6 +380,9 @@ export function relationalPersistence<
 		): ChangeSet => {
 			const children: Partial<
 				Record<keyof TChildRows & string, ChildRowChanges<unknown>>
+			> = {};
+			const baselineChildren: Partial<
+				Record<keyof TChildRows & string, readonly unknown[]>
 			> = {};
 			for (const { name, key, equals } of tables) {
 				const { inserted, updated, removed } = childRowChanges({
@@ -210,12 +397,18 @@ export function relationalPersistence<
 					updated: Object.freeze(updated),
 					removed: Object.freeze(removed),
 				});
+				baselineChildren[name] = Object.freeze([
+					...(baseline?.children[name] ?? []),
+				]);
 			}
 			const rootChanged =
 				baseline === undefined || !deepEqual(baseline.root, current.root);
 			return Object.freeze({
 				root: rootChanged ? current.root : undefined,
 				children: Object.freeze(children) as ChangeSet["children"],
+				baselineChildren: Object.freeze(
+					baselineChildren,
+				) as ChangeSet["baselineChildren"],
 			});
 		};
 
@@ -228,6 +421,67 @@ export function relationalPersistence<
 				);
 			});
 
+		const run = async (
+			statement: ChildRowStatement<TCtx, unknown>,
+			transaction: TCtx,
+			statementRows: readonly unknown[],
+		): Promise<void> => {
+			if (statementRows.length > 0) await statement(transaction, statementRows);
+		};
+
+		// The remove statement receives the baseline row, never the current
+		// row: a key function can give one key for two values of a column.
+		const replacedRows = (
+			{ name, key }: Table,
+			updated: readonly unknown[],
+			baselineRows: readonly unknown[],
+		): readonly unknown[] => {
+			const updatedKeys = new Set(
+				updated.map((row) => encodeChildRowKey(key(row), name)),
+			);
+			return baselineRows.filter((row) =>
+				updatedKeys.has(encodeChildRowKey(key(row), name)),
+			);
+		};
+
+		const flush = async (
+			transaction: TCtx,
+			write: AggregatePersistenceWrite<TAggregate, ChangeSet>,
+		): Promise<void> => {
+			const { children, baselineChildren } = write.changes.value;
+			if (write.intent === "remove") {
+				for (const { name, remove, removalCascade } of tablesInReverseOrder) {
+					if (removalCascade === "definition") {
+						await run(remove, transaction, baselineChildren[name]);
+					}
+				}
+				return flushRoot(transaction, write);
+			}
+
+			await flushRoot(transaction, write);
+			for (const table of tablesInReverseOrder) {
+				const { removed, updated } = children[table.name];
+				const replaced =
+					table.update === undefined
+						? replacedRows(table, updated, baselineChildren[table.name])
+						: [];
+				await run(table.remove, transaction, [...removed, ...replaced]);
+			}
+			for (const { name, update } of tables) {
+				if (update !== undefined) {
+					await run(update, transaction, children[name].updated);
+				}
+			}
+			for (const { name, insert, update } of tables) {
+				const { inserted, updated } = children[name];
+				await run(
+					insert,
+					transaction,
+					update === undefined ? [...inserted, ...updated] : inserted,
+				);
+			}
+		};
+
 		return {
 			persistence: {
 				capture: rows,
@@ -236,6 +490,7 @@ export function relationalPersistence<
 					changesBetween(baseline, rows(aggregate)),
 				isEmpty,
 			},
+			flush,
 		};
 	};
 }

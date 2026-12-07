@@ -107,6 +107,16 @@ export type {
 	UnitOfWorkIdentityMap,
 } from "./application/unit-of-work/persistence-contract";
 export {
+	type ChildRowStatement,
+	type ChildRowsByTable,
+	type ChildTable,
+	type RelationalChangeSet,
+	type RelationalPersistence,
+	type RelationalPersistenceDefinition,
+	type RelationalRows,
+	relationalPersistence,
+} from "./application/unit-of-work/relational-persistence";
+export {
 	type DomainEventStampFactory,
 	type DomainEventStampProvider,
 	type SharedDomainEventStampOptions,

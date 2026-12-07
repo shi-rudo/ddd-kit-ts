@@ -262,6 +262,7 @@ const INDEX_SURFACE = [
 	"reconstituteAggregateFromHistory",
 	"reconstituteAggregateFromSnapshot",
 	"reconstituteAggregateFromStreamPages",
+	"relationalPersistence",
 	"removeEntityById",
 	"replaceEntityById",
 	"routeEventsToCommandOutbox",
