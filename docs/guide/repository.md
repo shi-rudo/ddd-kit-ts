@@ -769,15 +769,21 @@ reference order is `menu_items`, `menu_item_allergens`, `opening_hours`.
 | Write | Statements, in this order |
 | --- | --- |
 | add | The root insert. Then the child inserts in reference order. |
-| update | The root update. Then the child deletes in reverse reference order. Then the child updates in reference order. Then the child inserts in reference order. |
+| update | The root update. Then the child removes of each table that no table references, in reverse reference order. Then, for each table in reference order, the child update and the child insert. Then the child removes of each table that another table references, in reverse reference order. |
 | remove | The root lock. Then the child deletes in reverse reference order. Then the root remove. |
 
 If the root update, the root lock, or the root remove matches no row, the
 flush throws `ConcurrencyConflictError`. No child statement runs before that
 error.
 
-In an update, each delete runs before the first insert. A row can thus release
-a key, and a new row can take that key in the same write.
+In an update, the removes of a table that no table references run before the
+first insert. A row of that table can thus release a unique value, and a new
+row can take that value in the same write.
+
+The update of a table runs after the insert of each table that it references.
+A changed row can thus reference a row that the same write inserts. The
+removes of a table that another table references run last. A changed row can
+thus leave a row that the same write removes.
 
 When the repository removes the aggregate, each `remove` statement receives
 the baseline rows of its table. A table with `removalCascade: "schema"` gets no
@@ -906,6 +912,11 @@ names the absent part, for example `root` or `children.menu_items`.
   between two rows. Examples are two rows that swap a position, and a row that
   goes into the middle of an ordered list. Make the position the key, or make
   the constraint deferrable.
+- **A removed row of a referenced table keeps its unique values until the
+  update ends.** The removes of a table that another table references run
+  last. If a new row or a changed row takes a unique value of that removed
+  row in the same write, the statement fails. PostgreSQL gives the error
+  `23505`. Make the constraint `DEFERRABLE INITIALLY DEFERRED`.
 - **`removalCascade: "schema"` needs the cascade in the schema.** If the
   foreign key has no cascade, the root remove fails on the foreign key. If the
   table has no foreign key, its rows stay as orphans without an error.

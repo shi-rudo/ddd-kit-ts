@@ -776,6 +776,48 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 }
 
 /**
+ * A definition whose child statements record their calls. "a_rows"
+ * references "b_rows", and "b_rows" references "c_rows". Each table holds
+ * one row for each line of the order.
+ */
+function recordingChainPersistence() {
+	const calls: (readonly [statement: string, table: string])[] = [];
+	const lineRows = (order: Order): OrderLineRow[] =>
+		order.lines.map((line) => ({ orderId: order.id, ...line }));
+	const statementsOf = (table: string) => ({
+		key: (row: OrderLineRow) => row.lineId,
+		insert: (): void => {
+			calls.push(["insert", table]);
+		},
+		update: (_transaction: Transaction, rows: readonly OrderLineRow[]) => {
+			calls.push(["update", table]);
+			return rows.length;
+		},
+		remove: (_transaction: Transaction, rows: readonly OrderLineRow[]) => {
+			calls.push(["remove", table]);
+			return rows.length;
+		},
+	});
+	const definition = relationalPersistence<Order, Transaction>()({
+		rows: (order) => ({
+			root: { orderId: order.id },
+			children: {
+				a_rows: lineRows(order),
+				b_rows: lineRows(order),
+				c_rows: lineRows(order),
+			},
+		}),
+		root: { ...noRootStatements, update: () => 1, currentVersion: () => 1 },
+		children: {
+			a_rows: { references: ["b_rows"], ...statementsOf("a_rows") },
+			b_rows: { references: ["c_rows"], ...statementsOf("b_rows") },
+			c_rows: statementsOf("c_rows"),
+		},
+	});
+	return { definition, calls };
+}
+
+/**
  * The write that the Unit of Work hands to `flush`. `loaded` is the order at
  * the baseline. A write without it is the write of a new order.
  */
@@ -961,7 +1003,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 		]);
 	});
 
-	it("runs the root update, all deletes in reverse reference order, then the updates and the inserts in reference order", async () => {
+	it("runs the root update, the removes of the tables that no table references, the update and the insert of each table in reference order, then the removes of the referenced tables", async () => {
 		const { definition, calls } = recordingOrderPersistence();
 		const loaded = loadedOrder({
 			lines: [tuna, eel],
@@ -983,12 +1025,36 @@ describe("relationalPersistence: the statement order of the flush", () => {
 			["update", "orders"],
 			["remove", "order_notes", [farewellRow]],
 			["remove", "order_line_discounts", [eelLoyalRow]],
-			["remove", "order_lines", [eelRow]],
 			["update", "order_lines", [{ ...tunaRow, quantity: 5 }]],
-			["update", "order_notes", [{ ...greetingRow, text: "Welcome" }]],
 			["insert", "order_lines", [squidRow]],
 			["insert", "order_line_discounts", [squidLaunchRow]],
+			["update", "order_notes", [{ ...greetingRow, text: "Welcome" }]],
 			["insert", "order_notes", [thanksRow]],
+			["remove", "order_lines", [eelRow]],
+		]);
+	});
+
+	it("removes the rows of the referenced tables in reverse reference order, across a chain of three tables", async () => {
+		const { definition, calls } = recordingChainPersistence();
+
+		await definition.flush(
+			transaction,
+			orderWrite(definition.persistence, "update", {
+				loaded: loadedOrder({ lines: [tuna, eel] }),
+				current: loadedOrder({ lines: [{ ...tuna, quantity: 5 }, squid] }),
+			}),
+		);
+
+		expect(calls).toEqual([
+			["remove", "a_rows"],
+			["update", "c_rows"],
+			["insert", "c_rows"],
+			["update", "b_rows"],
+			["insert", "b_rows"],
+			["update", "a_rows"],
+			["insert", "a_rows"],
+			["remove", "b_rows"],
+			["remove", "c_rows"],
 		]);
 	});
 
@@ -1634,6 +1700,7 @@ describe("relationalPersistence: the row count of a child statement", () => {
 			});
 			expect(calls).toEqual([
 				["update", "orders"],
+				["update", "order_lines", [{ ...tunaRow, quantity: 5 }]],
 				["remove", "order_lines", [eelRow]],
 			]);
 		},

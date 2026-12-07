@@ -364,10 +364,12 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * `flush` runs the statements of one write in this order:
  *
  * - For an add: the root insert, then the child inserts in reference order.
- * - For an update: the root update, then the child deletes in reverse
- *   reference order, then the child updates and the child inserts, each in
- *   reference order. The root update runs for an empty change set too. If
- *   it matches no row, no child statement runs.
+ * - For an update: the root update, then the removes of the child tables
+ *   that no table references, in reverse reference order. Then, for each
+ *   child table in reference order, the update and then the insert. Then
+ *   the removes of the child tables that another table references, in
+ *   reverse reference order. The root update runs for an empty change set
+ *   too. If it matches no row, no child statement runs.
  * - For a remove: the root lock, then the remove statement of each child
  *   table in reverse reference order, then the root remove. A table
  *   removes the rows that it held at the baseline, unless its
@@ -456,6 +458,15 @@ export function relationalPersistence<
 			return given as Rows;
 		};
 		const tablesInReverseOrder = [...tables].reverse();
+		const referencedNames = new Set(
+			tables.flatMap(({ references }) => references),
+		);
+		const referencedTablesInReverseOrder = tablesInReverseOrder.filter(
+			({ name }) => referencedNames.has(name),
+		);
+		const unreferencedTablesInReverseOrder = tablesInReverseOrder.filter(
+			({ name }) => !referencedNames.has(name),
+		);
 		const tablesWithRemovalByDefinition = tablesInReverseOrder.filter(
 			({ removalCascade }) => removalCascade === "definition",
 		);
@@ -612,7 +623,9 @@ export function relationalPersistence<
 			}
 
 			await flushRoot(transaction, write);
-			for (const table of tablesInReverseOrder) {
+			// No row references a row of these tables. Their removes run first,
+			// so a removed row releases its unique values for the inserts.
+			for (const table of unreferencedTablesInReverseOrder) {
 				const { removed, updatedBaseline } = children[table.name];
 				await runCounted(
 					table,
@@ -625,20 +638,25 @@ export function relationalPersistence<
 				);
 			}
 			for (const table of tables) {
-				await runCounted(
-					table,
-					"update",
+				const { inserted, updated } = children[table.name];
+				await runCounted(table, "update", transaction, write, updated);
+				await run(
+					table.insert,
 					transaction,
-					write,
-					children[table.name].updated,
+					table.update === undefined ? [...inserted, ...updated] : inserted,
 				);
 			}
-			for (const { name, insert, update } of tables) {
-				const { inserted, updated } = children[name];
-				await run(
-					insert,
+			// A row of another table references a removed row until the update
+			// of that table runs. The removes of a referenced table thus run
+			// last. A referenced table has an update statement, so it removes no
+			// changed row.
+			for (const table of referencedTablesInReverseOrder) {
+				await runCounted(
+					table,
+					"remove",
 					transaction,
-					update === undefined ? [...inserted, ...updated] : inserted,
+					write,
+					children[table.name].removed,
 				);
 			}
 		};

@@ -495,13 +495,18 @@ immutable. Run one kit version per process during a cutover.
     smallest name comes next. The order of the properties of `children` has
     no effect.
   - An add runs the root insert, then the child inserts in reference order.
-    An update runs the root update, then the child deletes in reverse
-    reference order, then the child updates and the child inserts in
-    reference order. A remove runs the root lock, then the child deletes
-    in reverse reference order, then the root remove. The root update runs
-    for an empty change set too. If it matches no row, no child statement
-    runs. A remove of a definition without a root `remove` statement runs
-    no child statement.
+    An update runs the root update, then the child removes of each table
+    that no table references, in reverse reference order. Then, for each
+    table in reference order, it runs the child update and the child
+    insert. Then it runs the child removes of each table that another
+    table references, in reverse reference order. A changed row can thus
+    reference a row that the same write inserts, and it can leave a row
+    that the same write removes. A removed row of a referenced table
+    keeps its unique values until the update ends. A remove runs the root
+    lock, then the child deletes in reverse reference order, then the
+    root remove. The root update runs for an empty change set too. If it
+    matches no row, no child statement runs. A remove of a definition
+    without a root `remove` statement runs no child statement.
   - A table without an `update` statement replaces a changed row: the flush
     removes the baseline row and inserts the current row. A remove statement
     receives the rows as they were at the baseline.

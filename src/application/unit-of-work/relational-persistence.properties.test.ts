@@ -19,8 +19,16 @@ interface LineDiscount {
 	readonly percent: number;
 }
 
+interface OrderShipment {
+	readonly shipmentId: number;
+	readonly carrier: string;
+	readonly trackingCode: string;
+}
+
 interface OrderLine {
 	readonly lineId: number;
+	/** `null` for a line without a shipment. */
+	readonly shipmentId: number | null;
 	readonly quantity: number;
 	readonly discounts: readonly LineDiscount[];
 }
@@ -33,6 +41,7 @@ interface OrderNote {
 /** The place of a note in `notes` is its position. */
 interface OrderState {
 	readonly customer: string;
+	readonly shipments: readonly OrderShipment[];
 	readonly lines: readonly OrderLine[];
 	readonly notes: readonly OrderNote[];
 }
@@ -64,9 +73,14 @@ interface StoredOrderRow extends OrderRow {
 	readonly version: number;
 }
 
+interface OrderShipmentRow extends OrderShipment {
+	readonly orderId: string;
+}
+
 interface OrderLineRow {
 	readonly orderId: string;
 	readonly lineId: number;
+	readonly shipmentId: number | null;
 	readonly quantity: number;
 }
 
@@ -82,6 +96,8 @@ interface OrderNoteRow extends OrderNote {
 
 const orderId = "order-1" as OrderId;
 
+const shipmentKey = (row: OrderShipmentRow): string =>
+	`${row.orderId}/${row.shipmentId}`;
 const lineKey = (row: OrderLineRow): string => `${row.orderId}/${row.lineId}`;
 const discountKey = (row: OrderLineDiscountRow): string =>
 	`${row.orderId}/${row.lineId}/${row.code}`;
@@ -96,8 +112,16 @@ function sortedBy<TRow>(
 
 function childRowsOf(state: OrderState) {
 	return {
+		order_shipments: state.shipments.map(
+			(shipment): OrderShipmentRow => ({ orderId, ...shipment }),
+		),
 		order_lines: state.lines.map(
-			({ lineId, quantity }): OrderLineRow => ({ orderId, lineId, quantity }),
+			({ lineId, shipmentId, quantity }): OrderLineRow => ({
+				orderId,
+				lineId,
+				shipmentId,
+				quantity,
+			}),
 		),
 		order_line_discounts: state.lines.flatMap(({ lineId, discounts }) =>
 			discounts.map(
@@ -119,6 +143,7 @@ function storedRowsOf(state: OrderState, version: number) {
 	const children = childRowsOf(state);
 	return {
 		orders: [{ orderId, customer: state.customer, version }],
+		order_shipments: sortedBy(children.order_shipments, shipmentKey),
 		order_lines: sortedBy(children.order_lines, lineKey),
 		order_line_discounts: sortedBy(children.order_line_discounts, discountKey),
 		order_notes: sortedBy(children.order_notes, noteKey),
@@ -127,6 +152,7 @@ function storedRowsOf(state: OrderState, version: number) {
 
 const noStoredRows = {
 	orders: [],
+	order_shipments: [],
 	order_lines: [],
 	order_line_discounts: [],
 	order_notes: [],
@@ -136,7 +162,9 @@ type Constraint =
 	| "orders_pkey"
 	| "child_row_pkey"
 	| "child_row_order_fkey"
+	| "order_lines_shipment_fkey"
 	| "order_line_discounts_line_fkey"
+	| "order_shipments_tracking_code_key"
 	| "order_notes_position_key";
 
 class ConstraintViolation extends Error {
@@ -207,11 +235,15 @@ class ModelTable<TRow> {
 
 /**
  * A store with the constraints of a relational schema. Each child row
- * references its order. Each discount row references its line. No two notes
- * of one order have the same position.
+ * references its order. Each line row references its shipment, or none.
+ * Each discount row references its line. No two shipments of one order have
+ * the same tracking code. No two notes of one order have the same position.
  */
 class ModelOrderStore {
 	readonly orders = new Map<string, StoredOrderRow>();
+	readonly shipments = new ModelTable<OrderShipmentRow>(shipmentKey, () =>
+		this.assertConstraints(),
+	);
 	readonly lines = new ModelTable<OrderLineRow>(lineKey, () =>
 		this.assertConstraints(),
 	);
@@ -225,6 +257,7 @@ class ModelOrderStore {
 	get rows() {
 		return {
 			orders: [...this.orders.values()],
+			order_shipments: this.shipments.rows,
 			order_lines: this.lines.rows,
 			order_line_discounts: this.discounts.rows,
 			order_notes: this.notes.rows,
@@ -232,8 +265,10 @@ class ModelOrderStore {
 	}
 
 	assertConstraints(): void {
-		const { order_lines, order_line_discounts, order_notes } = this.rows;
+		const { order_shipments, order_lines, order_line_discounts, order_notes } =
+			this.rows;
 		for (const row of [
+			...order_shipments,
 			...order_lines,
 			...order_line_discounts,
 			...order_notes,
@@ -241,6 +276,20 @@ class ModelOrderStore {
 			if (!this.orders.has(row.orderId)) {
 				throw new ConstraintViolation("child_row_order_fkey");
 			}
+		}
+		for (const { orderId: order, shipmentId } of order_lines) {
+			if (
+				shipmentId !== null &&
+				!this.shipments.has(`${order}/${shipmentId}`)
+			) {
+				throw new ConstraintViolation("order_lines_shipment_fkey");
+			}
+		}
+		const trackingCodes = new Set(
+			order_shipments.map((row) => `${row.orderId}/${row.trackingCode}`),
+		);
+		if (trackingCodes.size !== order_shipments.length) {
+			throw new ConstraintViolation("order_shipments_tracking_code_key");
 		}
 		for (const { orderId: order, lineId } of order_line_discounts) {
 			if (!this.lines.has(`${order}/${lineId}`)) {
@@ -269,9 +318,10 @@ interface OrderPersistenceOptions {
 }
 
 /**
- * By default the definition fits the store: "order_line_discounts"
- * references "order_lines", and "order_notes", the table with the unique
- * column, has no update statement.
+ * By default the definition fits the store: "order_lines" references
+ * "order_shipments", "order_line_discounts" references "order_lines", and
+ * "order_notes", the table with the unique position, has no update
+ * statement.
  */
 function orderPersistence({
 	namesForeignKey = true,
@@ -321,7 +371,14 @@ function orderPersistence({
 				store.orders.get(aggregateId)?.version,
 		},
 		children: {
+			order_shipments: {
+				key: (row) => row.shipmentId,
+				insert: (store, rows) => store.shipments.insert(rows),
+				update: (store, rows) => store.shipments.update(rows),
+				remove: (store, rows) => store.shipments.remove(rows),
+			},
 			order_lines: {
+				references: ["order_shipments"],
 				key: (row) => row.lineId,
 				insert: (store, rows) => store.lines.insert(rows),
 				update: (store, rows) => store.lines.update(rows),
@@ -372,33 +429,63 @@ function orderWrite<TBaseline, TChangeSet>(
 	});
 }
 
+const trackingCodeOf = (shipmentId: number): string => `track-${shipmentId}`;
+
 // Small id ranges make two states share keys often, so one flush holds
 // inserted, updated, and removed rows together. The order of the notes is
-// free, so two states often give one note two different positions.
-const stateArb: fc.Arbitrary<OrderState> = fc.record({
-	customer: fc.constantFrom("Ada", "Grace"),
-	lines: fc.uniqueArray(
-		fc.record({
-			lineId: fc.integer({ min: 1, max: 4 }),
-			quantity: fc.integer({ min: 1, max: 3 }),
-			discounts: fc.uniqueArray(
-				fc.record({
-					code: fc.constantFrom("SPRING", "LOYAL"),
-					percent: fc.integer({ min: 5, max: 7 }),
-				}),
-				{ selector: (discount) => discount.code },
-			),
-		}),
-		{ selector: (line) => line.lineId },
-	),
-	notes: fc.uniqueArray(
-		fc.record({
-			noteId: fc.integer({ min: 1, max: 5 }),
-			text: fc.constantFrom("Hello", "Goodbye"),
-		}),
-		{ selector: (note) => note.noteId },
-	),
-});
+// free, so two states often give one note two different positions. A line
+// picks one of the shipments of its state, so two states often give one
+// line two different shipments. The tracking code follows from the id of
+// the shipment, so no two shipments of two states share a code.
+const stateArb: fc.Arbitrary<OrderState> = fc
+	.record({
+		customer: fc.constantFrom("Ada", "Grace"),
+		shipments: fc.uniqueArray(
+			fc.record({
+				shipmentId: fc.integer({ min: 1, max: 3 }),
+				carrier: fc.constantFrom("DHL", "UPS"),
+			}),
+			{ selector: (shipment) => shipment.shipmentId },
+		),
+		lines: fc.uniqueArray(
+			fc.record({
+				lineId: fc.integer({ min: 1, max: 4 }),
+				// 0 is a line without a shipment.
+				shipmentPick: fc.nat({ max: 3 }),
+				quantity: fc.integer({ min: 1, max: 3 }),
+				discounts: fc.uniqueArray(
+					fc.record({
+						code: fc.constantFrom("SPRING", "LOYAL"),
+						percent: fc.integer({ min: 5, max: 7 }),
+					}),
+					{ selector: (discount) => discount.code },
+				),
+			}),
+			{ selector: (line) => line.lineId },
+		),
+		notes: fc.uniqueArray(
+			fc.record({
+				noteId: fc.integer({ min: 1, max: 5 }),
+				text: fc.constantFrom("Hello", "Goodbye"),
+			}),
+			{ selector: (note) => note.noteId },
+		),
+	})
+	.map(({ shipments, lines, ...state }) => ({
+		...state,
+		shipments: shipments.map((shipment) => ({
+			...shipment,
+			trackingCode: trackingCodeOf(shipment.shipmentId),
+		})),
+		lines: lines.map(({ shipmentPick, ...line }) => ({
+			...line,
+			shipmentId:
+				shipmentPick === 0 || shipments.length === 0
+					? null
+					: (shipments[(shipmentPick - 1) % shipments.length]?.shipmentId ??
+						null),
+		})),
+	}));
 
 const hello: OrderNote = { noteId: 1, text: "Hello" };
 const goodbye: OrderNote = { noteId: 2, text: "Goodbye" };
@@ -406,9 +493,53 @@ const thanks: OrderNote = { noteId: 3, text: "Thanks" };
 
 const withNotes = (notes: readonly OrderNote[]): OrderState => ({
 	customer: "Ada",
+	shipments: [],
 	lines: [],
 	notes,
 });
+
+const shipment = (shipmentId: number): OrderShipment => ({
+	shipmentId,
+	carrier: "DHL",
+	trackingCode: trackingCodeOf(shipmentId),
+});
+
+/** An order whose one line, the line 1, is in the shipment `shipmentId`. */
+const withLineInShipment = (
+	shipmentId: number,
+	shipments: readonly OrderShipment[],
+): OrderState => ({
+	customer: "Ada",
+	shipments,
+	lines: [{ lineId: 1, shipmentId, quantity: 1, discounts: [] }],
+	notes: [],
+});
+
+/**
+ * The rows of the store after the add of `loadedState` and the update to
+ * `currentState`.
+ */
+async function rowsAfterUpdate(
+	loadedState: OrderState,
+	currentState: OrderState,
+) {
+	const { persistence, flush } = orderPersistence();
+	const store = new ModelOrderStore();
+	await flush(
+		store,
+		orderWrite(persistence, "add", {
+			current: Order.place(orderId, loadedState),
+		}),
+	);
+	await flush(
+		store,
+		orderWrite(persistence, "update", {
+			loaded: loadedOrder(loadedState),
+			current: loadedOrder(currentState),
+		}),
+	);
+	return store.rows;
+}
 
 const statePairExamples: [OrderState, OrderState][] = [
 	// A note goes into the middle of the list: the note behind it moves.
@@ -446,6 +577,24 @@ describe("relationalPersistence: the flush against a store with constraints", ()
 			),
 			{ examples: statePairExamples, numRuns: 1000 },
 		);
+	});
+
+	it("moves a line to a shipment that the same write inserts", async () => {
+		const loadedState = withLineInShipment(1, [shipment(1)]);
+		const currentState = withLineInShipment(2, [shipment(1), shipment(2)]);
+
+		const rows = await rowsAfterUpdate(loadedState, currentState);
+
+		expect(rows).toEqual(storedRowsOf(currentState, 2));
+	});
+
+	it("moves a line away from a shipment that the same write removes", async () => {
+		const loadedState = withLineInShipment(1, [shipment(1), shipment(3)]);
+		const currentState = withLineInShipment(3, [shipment(3)]);
+
+		const rows = await rowsAfterUpdate(loadedState, currentState);
+
+		expect(rows).toEqual(storedRowsOf(currentState, 2));
 	});
 
 	it("leaves the rows of the state after an add, for each state", async () => {
@@ -503,8 +652,14 @@ describe("relationalPersistence: what the store with constraints rejects", () =>
 		const store = new ModelOrderStore();
 		const order = Order.place(orderId, {
 			customer: "Ada",
+			shipments: [],
 			lines: [
-				{ lineId: 1, quantity: 1, discounts: [{ code: "SPRING", percent: 5 }] },
+				{
+					lineId: 1,
+					shipmentId: null,
+					quantity: 1,
+					discounts: [{ code: "SPRING", percent: 5 }],
+				},
 			],
 			notes: [],
 		});
@@ -516,6 +671,19 @@ describe("relationalPersistence: what the store with constraints rejects", () =>
 
 		await expect(flushed).rejects.toMatchObject({
 			constraint: "order_line_discounts_line_fkey",
+		});
+	});
+
+	it("rejects a new row that takes the unique value of a removed row of a referenced table", async () => {
+		const loadedState = withLineInShipment(1, [shipment(1)]);
+		const currentState = withLineInShipment(2, [
+			{ ...shipment(2), trackingCode: shipment(1).trackingCode },
+		]);
+
+		const rows = rowsAfterUpdate(loadedState, currentState);
+
+		await expect(rows).rejects.toMatchObject({
+			constraint: "order_shipments_tracking_code_key",
 		});
 	});
 
