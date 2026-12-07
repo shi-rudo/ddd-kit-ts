@@ -770,7 +770,7 @@ reference order is `menu_items`, `menu_item_allergens`, `opening_hours`.
 | --- | --- |
 | add | The root insert. Then the child inserts in reference order. |
 | update | The root update. Then the child removes of each table that no table references, in reverse reference order. Then, for each table in reference order, the child update and the child insert. Then the child removes of each table that another table references, in reverse reference order. |
-| remove | The root lock. Then the child deletes in reverse reference order. Then the root remove. |
+| remove | The root lock. Then the child removes in reverse reference order. Then the root remove. |
 
 If the root update, the root lock, or the root remove matches no row, the
 flush throws `ConcurrencyConflictError`. No child statement runs before that
@@ -793,7 +793,7 @@ as `opening_hours` has.
 ### The lock of a remove
 
 An update writes the root row first and the child rows after it. A remove
-without a lock deletes the child rows first and the root row after them. Two
+without a lock removes the child rows first and the root row after them. Two
 transactions that update and remove one aggregate can then wait for each
 other. PostgreSQL stops one of them with the error `40P01`, a deadlock.
 
@@ -803,7 +803,7 @@ example has one. It locks the root row where the stored version equals
 that it matched. In PostgreSQL, it is a `SELECT ... FOR UPDATE` with the
 version predicate.
 
-A remove runs the lock before the first child delete. The update and the
+A remove runs the lock before the first child remove. The update and the
 remove then both lock the root row first, and one of them waits. At the
 isolation level `READ COMMITTED`, the statement that waited then matches no
 row, and the flush throws `ConcurrencyConflictError`.
@@ -900,7 +900,7 @@ names the absent part, for example `root` or `children.menu_items`.
   `WHEN (OLD.name IS DISTINCT FROM NEW.name)`.
 - **A table that another table references needs an `update` statement.**
   Without one, the flush removes a changed row and inserts it again. The
-  delete then fails on the foreign key, or a cascade removes the rows that
+  remove then fails on the foreign key, or a cascade removes the rows that
   reference it. A deferred foreign key does not change this rule.
 - **The definition knows no schema.** If a foreign key connects two child
   tables, name it with `references`. A foreign key that `references` does not

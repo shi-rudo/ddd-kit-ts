@@ -503,7 +503,7 @@ immutable. Run one kit version per process during a cutover.
     reference a row that the same write inserts, and it can leave a row
     that the same write removes. A removed row of a referenced table
     keeps its unique values until the update ends. A remove runs the root
-    lock, then the child deletes in reverse reference order, then the
+    lock, then the child removes in reverse reference order, then the
     root remove. The root update runs for an empty change set too. If it
     matches no row, no child statement runs. A remove of a definition
     without a root `remove` statement runs no child statement.
@@ -517,7 +517,7 @@ immutable. Run one kit version per process during a cutover.
     the stored version equals `write.expectedVersion`. It writes nothing,
     and it returns the count of rows that it matched. In PostgreSQL, it is
     a `SELECT ... FOR UPDATE`. A remove runs the lock before the first
-    child delete. A concurrent update and remove of one aggregate then do
+    child remove. A concurrent update and remove of one aggregate then do
     not end in a deadlock. If the lock matches no row, the flush throws
     `ConcurrencyConflictError` and runs no child statement. If the lock
     returns no row count, the flush throws `INVALID_FLUSH_STATEMENT`, and
