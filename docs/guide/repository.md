@@ -917,8 +917,10 @@ names the absent part, for example `root` or `children.menu_items`.
   last. If a new row or a changed row takes a unique value of that removed
   row in the same write, the statement fails. PostgreSQL gives the error
   `23505`. Make the constraint `DEFERRABLE INITIALLY DEFERRED`.
-- **`removalCascade: "schema"` needs the cascade in the schema.** If the
-  foreign key has no cascade, the root remove fails on the foreign key. If the
+- **`removalCascade: "schema"` needs the cascade in the schema.** If a
+  foreign key of the table has no cascade, the statement that removes the
+  referenced row fails on that foreign key. That statement is the root remove,
+  or the `remove` statement of a child table that the table references. If the
   table has no foreign key, its rows stay as orphans without an error.
 
 ## Event-sourced flush
