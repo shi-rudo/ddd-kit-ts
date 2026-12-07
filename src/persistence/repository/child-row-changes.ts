@@ -27,6 +27,7 @@ export interface ChildRowChangesOptions<TRow> {
 	readonly equals?: (baselineRow: TRow, currentRow: TRow) => boolean;
 }
 
+// #region child-row-changes
 /** The row changes of one child table; see {@link childRowChanges}. */
 export interface ChildRowChanges<TRow> {
 	/** The current rows whose key the baseline does not hold. */
@@ -42,6 +43,7 @@ export interface ChildRowChanges<TRow> {
 	/** The baseline rows whose key the current rows do not hold. */
 	readonly removed: readonly TRow[];
 }
+// #endregion child-row-changes
 
 /**
  * Compares the baseline rows of one child table with its current rows and

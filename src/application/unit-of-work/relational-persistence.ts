@@ -38,6 +38,7 @@ export interface RelationalRows<
 	readonly children: TChildRows;
 }
 
+// #region relational-change-set
 /** The change set that {@link relationalPersistence} derives. It is frozen. */
 export interface RelationalChangeSet<
 	TRootRow extends object,
@@ -61,6 +62,7 @@ export interface RelationalChangeSet<
 		readonly [TName in keyof TChildRows]: readonly TChildRows[TName][number][];
 	};
 }
+// #endregion relational-change-set
 
 /**
  * One statement of a child table. It receives all rows of one kind in one

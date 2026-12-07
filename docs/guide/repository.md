@@ -723,28 +723,11 @@ The root statements are the statements of `versionedFlush`, and `lock`. See
 [The lock of a remove](#the-lock-of-a-remove). The root statements read the
 change set from `write.changes.value`:
 
-```ts
-interface RelationalChangeSet<TRootRow, TChildRows> {
-  readonly root: TRootRow;
-  readonly rootChanged: boolean;
-  readonly children: {
-    readonly [TName in keyof TChildRows]: {
-      readonly inserted: readonly TChildRows[TName][number][];
-      readonly updated: readonly TChildRows[TName][number][];
-      readonly updatedBaseline: readonly TChildRows[TName][number][];
-      readonly removed: readonly TChildRows[TName][number][];
-    };
-  };
-  readonly baselineChildren: {
-    readonly [TName in keyof TChildRows]: readonly TChildRows[TName][number][];
-  };
-}
-```
+<<< ../../src/application/unit-of-work/relational-persistence.ts#relational-change-set{ts}
 
-`root` is the current root row. If the root row differs from the baseline, or
-if the aggregate is new, `rootChanged` is `true`. `updatedBaseline` holds the
-baseline row of each row of `updated`, in the same order. `baselineChildren`
-holds the rows of each child table at the baseline.
+Each entry of `children` holds the row changes of one child table:
+
+<<< ../../src/persistence/repository/child-row-changes.ts#child-row-changes{ts}
 
 The root update runs for an empty change set too. It carries the version
 predicate, and it writes the new version. The example writes each column of
