@@ -468,6 +468,99 @@ immutable. Run one kit version per process during a cutover.
   store undoes the writes of `claim` and `complete`; the lease operations of
   the leased store keep their writes on every other key. The in-memory references pass the rollback tests of the outbox, deadline, and
   checkpoint contract suites.
+- `childRowChanges` compares the baseline rows of one child table with its
+  current rows. It returns the rows to insert, to update, and to remove.
+  `updatedBaseline` holds the baseline row of each updated row, in the same
+  order. A
+  row has a key of the type `ChildRowKey`: one string, number, or bigint, or
+  a tuple of these. The type of each part belongs to the key, so `1`, `"1"`,
+  and `1n` are three keys. The default row equality is the structural
+  equality of the package, and the `equals` option replaces it. Two rows of
+  one row list with the same key throw the wiring error
+  `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`, an object, or
+  an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name the table.
+  `KitErrorCode` and `KitWiringErrorCode` list the two codes.
+- `relationalPersistence<Aggregate, Tx>()({ rows, root, children })` gives
+  the `persistence` and the `flush` of a repository definition for an
+  aggregate that a root row and the rows of its child tables store. Spread
+  the result into `defineRepository`. `rows` maps the aggregate to its rows.
+  `root` holds the statements of `versionedFlush`. `children` holds one entry
+  for each child table, by the name of the table: a `key`, an `insert`
+  statement, a `remove` statement, and optionally an `update` statement and
+  a row equality. A child statement receives all rows of one kind in one
+  call, and it never receives an empty list.
+  - A child table names with `references` the child tables that its foreign
+    key points to. The reference order places a table after each table that
+    it references. Of the tables that can come next, the table with the
+    smallest name comes next. The order of the properties of `children` has
+    no effect.
+  - An add runs the root insert, then the child inserts in reference order.
+    An update runs the root update, then the child removes of each table
+    that no table references, in reverse reference order. Then, for each
+    table in reference order, it runs the child update and the child
+    insert. Then it runs the child removes of each table that another
+    table references, in reverse reference order. A changed row can thus
+    reference a row that the same write inserts, and it can leave a row
+    that the same write removes. A removed row of a referenced table
+    keeps its unique values until the update ends. A remove runs the root
+    lock, then the child removes in reverse reference order, then the
+    root remove. The root update runs for an empty change set too. If it
+    matches no row, no child statement runs. A remove of a definition
+    without a root `remove` statement runs no child statement.
+  - A table without an `update` statement replaces a changed row: the flush
+    removes the baseline row and inserts the current row. A remove statement
+    receives the rows as they were at the baseline.
+  - `removalCascade: "schema"` on a child table skips its remove statement
+    when the repository removes the aggregate. The foreign key of the table
+    must then have `ON DELETE CASCADE`. The default is `"definition"`.
+  - `root` takes one more statement, `lock`. It locks the root row where
+    the stored version equals `write.expectedVersion`. It writes nothing,
+    and it returns the count of rows that it matched. In PostgreSQL, it is
+    a `SELECT ... FOR UPDATE`. A remove runs the lock before the first
+    child remove. A concurrent update and remove of one aggregate then do
+    not end in a deadlock. If the lock matches no row, the flush throws
+    `ConcurrencyConflictError` and runs no child statement. If the lock
+    returns no row count, the flush throws `INVALID_FLUSH_STATEMENT`, and
+    `details.statement` is `"lock"`. If the aggregate has no child row to
+    remove, the flush does not run the lock.
+  - A definition with a root `remove` statement and a child table with the
+    `removalCascade` `"definition"` must have `lock`. Without it, the
+    definition throws a `TypeError` when it is built.
+  - The definition throws a `TypeError` when it is built for a reference to
+    a table that `children` does not have, for references that form a
+    cycle, for a referenced table without an `update` statement, and for an
+    unknown `removalCascade` value. The compiler rejects a reference to an
+    unknown table and a table that references itself.
+  - `isDuplicate` classifies the errors of the root insert only. The error
+    of a child statement reaches `mapError` unchanged.
+  - The `update` statement and the `remove` statement of a child table
+    return the count of the rows that they matched. The `insert` statement
+    returns no value. If the count is not the count of the rows that the
+    statement received, the flush throws the wiring error
+    `CHILD_ROW_COUNT_MISMATCH` and runs no later statement. `details` names
+    the table, the statement, the expected count, and the received value.
+    `mapError` does not receive the error. `KitErrorCode` and
+    `KitWiringErrorCode` list the code.
+  - The root statements read the change set from `write.changes.value`.
+    `root` is the current root row. `rootChanged` is `true` for a new
+    aggregate and for a changed root row. `children` holds the row changes
+    of each child table. `baselineChildren` holds the rows of each child
+    table at the baseline.
+  - The `persistence` checks the result of `rows` on each call. `rows` can
+    give no root row, no array for a child table, or the rows of a table
+    that `children` does not declare. The `persistence` then throws the
+    wiring error `INVALID_RELATIONAL_ROWS`. `details.reason` names the
+    fault, and `details.table` names the table. `KitErrorCode` and
+    `KitWiringErrorCode` list the code.
+  - The flush reads only a change set that the `persistence` of the same
+    definition derived. A change set of another model has no root row, no
+    `children`, no `baselineChildren`, or no entry of a child table. The
+    flush then throws the wiring error `INVALID_RELATIONAL_CHANGE_SET` and
+    runs no statement. `details.missing` names the absent part.
+    `KitErrorCode` and `KitWiringErrorCode` list the code.
+  - The section "A root row and child tables" of the repository guide shows
+    the definition and states its limits. `examples/relational-persistence`
+    holds the code of the guide.
 
 #### Aggregates and events
 
