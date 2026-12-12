@@ -762,7 +762,7 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 				...removalCascadeOf("order_notes"),
 			},
 			order_line_discounts: {
-				references: ["order_lines"],
+				references: { order_lines: (row) => row.lineId },
 				key: (row) => [row.lineId, row.code],
 				insert: insertStatement("order_line_discounts"),
 				remove: countedStatement("remove", "order_line_discounts"),
@@ -814,8 +814,14 @@ function recordingChainPersistence() {
 		}),
 		root: { ...noRootStatements, update: () => 1, currentVersion: () => 1 },
 		children: {
-			a_rows: { references: ["b_rows"], ...statementsOf("a_rows") },
-			b_rows: { references: ["c_rows"], ...statementsOf("b_rows") },
+			a_rows: {
+				references: { b_rows: (row) => row.lineId },
+				...statementsOf("a_rows"),
+			},
+			b_rows: {
+				references: { c_rows: (row) => row.lineId },
+				...statementsOf("b_rows"),
+			},
 			c_rows: statementsOf("c_rows"),
 		},
 	});
@@ -1859,7 +1865,12 @@ function definitionWithReferences(
 					remove: matchEachRow,
 					// The names are not literal types, so the compiler cannot
 					// check the references.
-					references: referenced as readonly never[],
+					references: Object.fromEntries(
+						referenced.map((referencedName) => [
+							referencedName,
+							(row: { readonly id: number }) => row.id,
+						]),
+					) as Record<never, never>,
 				},
 			]),
 		),
@@ -2002,6 +2013,84 @@ describe("relationalPersistence: the reference order", () => {
 		},
 	);
 
+	it.each([
+		["a list of table names", ["b_rows"], "an array"],
+		["a text", "b_rows", 'a value of the type "string"'],
+		["a function", () => 1, 'a value of the type "function"'],
+	])(
+		"rejects references that is %s, when the definition is built",
+		(_case, references, received) => {
+			const define = () =>
+				relationalPersistence<Order, Transaction>()({
+					rows: (order: Order) => ({
+						root: { orderId: order.id },
+						children: { a_rows: [{ id: 1 }], b_rows: [{ id: 1 }] },
+					}),
+					root: noRootStatements,
+					children: {
+						a_rows: {
+							// @ts-expect-error references is an object by table name
+							references,
+							key: (row) => row.id,
+							insert: noStatement,
+							remove: matchEachRow,
+						},
+						b_rows: {
+							key: (row) => row.id,
+							insert: noStatement,
+							update: matchEachRow,
+							remove: matchEachRow,
+						},
+					},
+				});
+
+			expect(define).toThrow(
+				new TypeError(
+					`relationalPersistence: the references of the child table "a_rows" is ${received}. It must be an object that holds one function for each referenced child table, by the name of that table.`,
+				),
+			);
+		},
+	);
+
+	it.each([
+		["a table name", "b_rows"],
+		["undefined", undefined],
+		["null", null],
+	])(
+		"rejects a references entry that is %s, when the definition is built",
+		(_case, entry) => {
+			const define = () =>
+				relationalPersistence<Order, Transaction>()({
+					rows: (order: Order) => ({
+						root: { orderId: order.id },
+						children: { a_rows: [{ id: 1 }], b_rows: [{ id: 1 }] },
+					}),
+					root: noRootStatements,
+					children: {
+						a_rows: {
+							// @ts-expect-error an entry of references is a function
+							references: { b_rows: entry },
+							key: (row) => row.id,
+							insert: noStatement,
+							remove: matchEachRow,
+						},
+						b_rows: {
+							key: (row) => row.id,
+							insert: noStatement,
+							update: matchEachRow,
+							remove: matchEachRow,
+						},
+					},
+				});
+
+			expect(define).toThrow(
+				new TypeError(
+					'relationalPersistence: the references of the child table "a_rows" holds no function for "b_rows". The function gives the key of the referenced row. For a row that references no row, it gives null or undefined.',
+				),
+			);
+		},
+	);
+
 	it("rejects a table that another table references and that has no update statement, when the definition is built", () => {
 		const define = () =>
 			relationalPersistence<Order, Transaction>()({
@@ -2014,7 +2103,7 @@ describe("relationalPersistence: the reference order", () => {
 						remove: matchEachRow,
 					},
 					order_line_discounts: {
-						references: ["order_lines"],
+						references: { order_lines: (row) => row.lineId },
 						key: (row) => [row.lineId, row.code],
 						insert: noStatement,
 						remove: matchEachRow,
@@ -2396,7 +2485,7 @@ describe("relationalPersistence: the types of the definition", () => {
 					},
 					order_line_discounts: {
 						// @ts-expect-error the definition has no child table order_line
-						references: ["order_line"],
+						references: { order_line: (row) => row.lineId },
 						key: (row) => [row.lineId, row.code],
 						insert: noStatement,
 						remove: matchEachRow,
@@ -2418,7 +2507,7 @@ describe("relationalPersistence: the types of the definition", () => {
 				children: {
 					order_lines: {
 						// @ts-expect-error a table does not reference itself
-						references: ["order_lines"],
+						references: { order_lines: (row) => row.lineId },
 						key: (row) => row.lineId,
 						insert: noStatement,
 						update: matchEachRow,
@@ -2430,9 +2519,139 @@ describe("relationalPersistence: the types of the definition", () => {
 		expect(define).toBeTypeOf("function");
 	});
 
+	it("does not compile when a references function reads a column that the row does not have", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: {
+						order_lines: [...order.lines],
+						order_line_discounts: [...order.discounts],
+					},
+				}),
+				root: noRootStatements,
+				children: {
+					order_lines: {
+						key: (row) => row.lineId,
+						insert: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
+					},
+					order_line_discounts: {
+						// @ts-expect-error a row of order_line_discounts has no sku
+						references: { order_lines: (row) => row.sku },
+						key: (row) => [row.lineId, row.code],
+						insert: noStatement,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).toBeTypeOf("function");
+	});
+
+	it("does not compile when a references function returns a value that is no key", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: {
+						order_lines: [...order.lines],
+						order_line_discounts: [...order.discounts],
+					},
+				}),
+				root: noRootStatements,
+				children: {
+					order_lines: {
+						key: (row) => row.lineId,
+						insert: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
+					},
+					order_line_discounts: {
+						// @ts-expect-error an object is no key
+						references: { order_lines: (row) => ({ id: row.lineId }) },
+						key: (row) => [row.lineId, row.code],
+						insert: noStatement,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).toBeTypeOf("function");
+	});
+
+	it("does not compile when references is a list of table names", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: {
+						order_lines: [...order.lines],
+						order_line_discounts: [...order.discounts],
+					},
+				}),
+				root: noRootStatements,
+				children: {
+					order_lines: {
+						key: (row) => row.lineId,
+						insert: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
+					},
+					order_line_discounts: {
+						// @ts-expect-error references is an object by table name
+						references: ["order_lines"],
+						key: (row) => [row.lineId, row.code],
+						insert: noStatement,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).toThrow(TypeError);
+	});
+
+	it("types a references function that gives a tuple key, and no key for a row that references no row", () => {
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order) => ({
+					root: { orderId: order.id },
+					children: {
+						order_notes: [...order.notes],
+						order_note_replies: order.notes.map((note) => ({
+							replyId: note.position,
+							author: note.position > 1 ? note.author : null,
+							position: note.position,
+						})),
+					},
+				}),
+				root: noRootStatements,
+				children: {
+					order_notes: {
+						key: (row) => [row.author, row.position],
+						insert: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
+					},
+					order_note_replies: {
+						references: {
+							order_notes: (row) =>
+								row.author === null ? null : [row.author, row.position],
+						},
+						key: (row) => row.replyId,
+						insert: noStatement,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).not.toThrow();
+	});
+
 	it("types the rows of a child table that a variable holds with its references", () => {
 		const discountsTable = {
-			references: ["order_lines"],
+			references: { order_lines: (row: OrderLineDiscount) => row.lineId },
 			key: (row: OrderLineDiscount) => [row.lineId, row.code],
 			insert: noStatement,
 			remove: matchEachRow,

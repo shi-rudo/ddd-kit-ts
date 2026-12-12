@@ -399,7 +399,7 @@ function orderRepository({
 					},
 				},
 				order_line_discounts: {
-					references: ["order_lines"],
+					references: { order_lines: (row) => row.lineId },
 					key: (row) => [row.lineId, row.code],
 					insert: async (executor, rows) => {
 						await executor.query(

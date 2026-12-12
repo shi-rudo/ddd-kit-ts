@@ -689,8 +689,11 @@ name. An entry has these properties:
   `insert` returns no value.
 - `equals` is optional. It replaces the default row equality, which is the
   structural equality of the package.
-- `references` names the child tables that a foreign key of this table points
-  to. The root row is never an entry, because each child table belongs to it.
+- `references` holds one function for each child table that a foreign key of
+  this table points to, by the name of that table. The function gives the key
+  of the referenced row. For a row that references no row, it gives `null` or
+  `undefined`. The root row is never an entry, because each child table
+  belongs to it.
 - `removalCascade` selects what removes the rows at the removal of the
   aggregate. The default is `"definition"`.
 
@@ -808,6 +811,7 @@ The lock is one more statement for each remove that removes child rows.
 If a definition has one of these faults, `relationalPersistence` throws a
 `TypeError` at build time:
 
+- `references` is no object, or an entry of `references` is no function.
 - A table references a table that `children` does not have.
 - The references form a cycle.
 - A table references a table that has no `update` statement.
@@ -816,7 +820,8 @@ If a definition has one of these faults, `relationalPersistence` throws a
   has the `removalCascade` `"definition"`.
 
 The compiler also rejects a reference to an unknown table and a table that
-references itself.
+references itself. It rejects a function of `references` whose result is no
+key.
 
 `rows` can give two rows of one table with the same key. The kit then throws
 the wiring error `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`,

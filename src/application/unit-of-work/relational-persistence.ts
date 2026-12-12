@@ -101,11 +101,17 @@ export interface ChildTable<TCtx, TRow, TReferenced extends string = never> {
 	 */
 	readonly remove: ChildRowStatement<TCtx, TRow, MatchedRows>;
 	/**
-	 * The child tables that a foreign key of this table points to. The
-	 * reference order places this table after each of them. The root row is
-	 * never an entry.
+	 * The child tables that a foreign key of this table points to, by the
+	 * name of the table. The function of a table gives the key of the row
+	 * that a row of this table references. It gives `null` or `undefined`
+	 * for a row that references no row. The reference order places this
+	 * table after each of these tables. The root row is never an entry.
 	 */
-	readonly references?: readonly TReferenced[];
+	readonly references?: {
+		readonly [TOther in TReferenced]?: (
+			row: TRow,
+		) => ChildRowKey | null | undefined;
+	};
 	/**
 	 * What removes the rows of this table when the repository removes the
 	 * aggregate. With `"definition"`, the `remove` statement removes them.
@@ -237,6 +243,7 @@ interface ReadChildTable<TCtx, TName extends string> {
 	readonly insert: ChildRowStatement<TCtx, unknown>;
 	readonly update: ChildRowStatement<TCtx, unknown, MatchedRows> | undefined;
 	readonly remove: ChildRowStatement<TCtx, unknown, MatchedRows>;
+	/** The names of the child tables that the table references. */
 	readonly references: readonly string[];
 	readonly removalCascade: "definition" | "schema";
 }
@@ -244,7 +251,8 @@ interface ReadChildTable<TCtx, TName extends string> {
 /**
  * Reads each child table one time and gives the tables in reference order.
  *
- * @throws TypeError if a table has an unknown `removalCascade`, if a
+ * @throws TypeError if a table has an unknown `removalCascade`, if
+ * `references` is no object or holds an entry that is no function, if a
  * reference names no child table, if the references form a cycle, or if a
  * referenced table has no update statement.
  */
@@ -270,7 +278,7 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
 			insert: table.insert as Table["insert"],
 			update: table.update as Table["update"],
 			remove: table.remove as Table["remove"],
-			references: [...(table.references ?? [])],
+			references: Object.keys(referenceFunctionsOf(name, table)),
 			removalCascade,
 		};
 	});
@@ -317,6 +325,38 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
 	}
 
 	return inReferenceOrder;
+}
+
+/**
+ * The `references` of one child table, by the name of the referenced table.
+ *
+ * @throws TypeError if `references` is no object, or if an entry is no
+ * function. The compiler finds both faults. A definition without types has
+ * only this check.
+ */
+function referenceFunctionsOf(
+	name: string,
+	table: ChildTable<never, never, string>,
+): Readonly<Record<string, unknown>> {
+	const references: unknown = table.references ?? {};
+	if (typeof references !== "object" || Array.isArray(references)) {
+		const received = Array.isArray(references)
+			? "an array"
+			: `a value of the type "${typeof references}"`;
+		throw new TypeError(
+			`relationalPersistence: the references of the child table "${name}" is ${received}. It must be an object that holds one function for each referenced child table, by the name of that table.`,
+		);
+	}
+	for (const [referenced, referencedKey] of Object.entries(
+		references as object,
+	)) {
+		if (typeof referencedKey !== "function") {
+			throw new TypeError(
+				`relationalPersistence: the references of the child table "${name}" holds no function for "${referenced}". The function gives the key of the referenced row. For a row that references no row, it gives null or undefined.`,
+			);
+		}
+	}
+	return references as Readonly<Record<string, unknown>>;
 }
 
 /**
@@ -401,7 +441,8 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * `children` does not declare. `persistence` then throws
  * `INVALID_RELATIONAL_ROWS`.
  *
- * @throws TypeError if a table has an unknown `removalCascade`, if a
+ * @throws TypeError if a table has an unknown `removalCascade`, if
+ * `references` is no object or holds an entry that is no function, if a
  * reference names no child table, if the references form a cycle, or if a
  * table that another table references has no update statement.
  * @throws TypeError if the root has a remove statement and no lock

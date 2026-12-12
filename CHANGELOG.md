@@ -490,7 +490,10 @@ immutable. Run one kit version per process during a cutover.
   a row equality. A child statement receives all rows of one kind in one
   call, and it never receives an empty list.
   - A child table names with `references` the child tables that its foreign
-    key points to. The reference order places a table after each table that
+    key points to. `references` holds one function for each of these
+    tables, by the name of the table. The function gives the key of the
+    referenced row. For a row that references no row, it gives `null` or
+    `undefined`. The reference order places a table after each table that
     it references. Of the tables that can come next, the table with the
     smallest name comes next. The order of the properties of `children` has
     no effect.
@@ -526,11 +529,14 @@ immutable. Run one kit version per process during a cutover.
   - A definition with a root `remove` statement and a child table with the
     `removalCascade` `"definition"` must have `lock`. Without it, the
     definition throws a `TypeError` when it is built.
-  - The definition throws a `TypeError` when it is built for a reference to
-    a table that `children` does not have, for references that form a
-    cycle, for a referenced table without an `update` statement, and for an
-    unknown `removalCascade` value. The compiler rejects a reference to an
-    unknown table and a table that references itself.
+  - The definition throws a `TypeError` when it is built for a
+    `references` that is no object, for an entry of `references` that is no
+    function, for a reference to a table that `children` does not have, for
+    references that form a cycle, for a referenced table without an
+    `update` statement, and for an unknown `removalCascade` value. The
+    compiler rejects a reference to an unknown table, a table that
+    references itself, and a function of `references` whose result is no
+    key.
   - `isDuplicate` classifies the errors of the root insert only. The error
     of a child statement reaches `mapError` unchanged.
   - The `update` statement and the `remove` statement of a child table

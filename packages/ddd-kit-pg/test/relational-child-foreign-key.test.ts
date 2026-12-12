@@ -259,7 +259,7 @@ const shippedOrders = defineRepository<ForStoringShippedOrders>()({
 				},
 			},
 			order_lines: {
-				references: ["order_shipments"],
+				references: { order_shipments: (row) => row.shipmentId },
 				key: (row) => row.lineId,
 				insert: async (executor, rows) => {
 					await executor.query(

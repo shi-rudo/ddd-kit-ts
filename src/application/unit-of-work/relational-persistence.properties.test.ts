@@ -378,14 +378,20 @@ function orderPersistence({
 				remove: (store, rows) => store.shipments.remove(rows),
 			},
 			order_lines: {
-				references: ["order_shipments"],
+				references: { order_shipments: (row) => row.shipmentId },
 				key: (row) => row.lineId,
 				insert: (store, rows) => store.lines.insert(rows),
 				update: (store, rows) => store.lines.update(rows),
 				remove: (store, rows) => store.lines.remove(rows),
 			},
 			order_line_discounts: {
-				...(namesForeignKey ? { references: ["order_lines"] as const } : {}),
+				...(namesForeignKey
+					? {
+							references: {
+								order_lines: (row: OrderLineDiscountRow) => row.lineId,
+							},
+						}
+					: {}),
 				key: (row) => [row.lineId, row.code],
 				insert: (store, rows) => store.discounts.insert(rows),
 				update: (store, rows) => store.discounts.update(rows),
