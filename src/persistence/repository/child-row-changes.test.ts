@@ -565,7 +565,7 @@ describe("childRowChanges keys", () => {
 		expect(diff).toThrow(/NaN \(number\)/);
 	});
 
-	it("gives the details of an invalid key of a row no referenced table", () => {
+	it("leaves referencedTable out of the details of an invalid key that the key function gives", () => {
 		const diff = () =>
 			childRowChanges({
 				table: "order_lines",
