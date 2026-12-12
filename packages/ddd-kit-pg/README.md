@@ -192,6 +192,10 @@ database. If the caller aborts a claim before its `COMMIT`, the claim rolls back
 An abort during the `COMMIT` cannot stop it, and the records then wait for the
 end of their lease.
 
+If the codec of a dispatcher cannot decode a record, its poll fails with
+`PgEventDecodeError` and claims nothing. A dispatcher whose codec decodes the
+record can claim the records of that poll at once.
+
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of
 `ddd_kit_outbox_source_head` whose `ended` is true: the removed aggregate could

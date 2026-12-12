@@ -225,18 +225,18 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		if (limit < 1) return [];
-		const { rows } =
-			this.leaseMs === undefined
-				? await this.poll.query<OutboxRow>(
-						`SELECT ${OUTBOX_COLUMNS}
-						FROM ddd_kit_outbox AS outbox
-						WHERE outbox.status = 'pending'
-						ORDER BY outbox.position
-						LIMIT $1`,
-						[limit],
-						context,
-					)
-				: await this.claimPending(limit, this.leaseMs, context);
+		if (this.leaseMs !== undefined) {
+			return this.claimPending(limit, this.leaseMs, context);
+		}
+		const { rows } = await this.poll.query<OutboxRow>(
+			`SELECT ${OUTBOX_COLUMNS}
+			FROM ddd_kit_outbox AS outbox
+			WHERE outbox.status = 'pending'
+			ORDER BY outbox.position
+			LIMIT $1`,
+			[limit],
+			context,
+		);
 		return rows.map((row) => this.toRecord(row));
 	}
 
@@ -245,6 +245,11 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	 * statement a new snapshot. In one statement, the snapshot would come before
 	 * the lock. The poll would then miss the claim of the poll before it, and hand
 	 * a later event of a source to another dispatcher.
+	 *
+	 * The decode runs before the commit. A codec failure then rolls the claims
+	 * back, and a dispatcher whose codec decodes the records can claim them at
+	 * once. After the commit, the records would stay claimed for the lease, and
+	 * no dispatcher would hold them.
 	 */
 	private claimPending(
 		limit: number,
@@ -262,7 +267,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			// a late markFailed after its lease. A later event of that source must
 			// then wait too, so chosen keeps an event only after every earlier
 			// pending event of its source in the same claim.
-			return tx.query<OutboxRow>(
+			const { rows } = await tx.query<OutboxRow>(
 				`WITH locked AS (
 					SELECT candidate.position, candidate.aggregate_type, candidate.aggregate_id
 					FROM ddd_kit_outbox AS candidate
@@ -309,6 +314,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				ORDER BY outbox.position`,
 				[limit, leaseMs],
 			);
+			return rows.map((row) => this.toRecord(row));
 		};
 		return context === undefined
 			? this.claimScope.transactional(claim)

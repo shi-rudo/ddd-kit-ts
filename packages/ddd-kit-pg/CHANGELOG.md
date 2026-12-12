@@ -55,7 +55,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the default of the database. A failure message with a NUL byte still counts as
   an attempt. A partial index supports the order check of the claim. A
   dispatcher deadline cancels a poll in the database, and a claim that its
-  caller aborted before the `COMMIT` rolls back.
+  caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
+  decode a record claims nothing, so a dispatcher with a newer codec can claim
+  the records at once.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

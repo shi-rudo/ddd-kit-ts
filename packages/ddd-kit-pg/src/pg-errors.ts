@@ -132,8 +132,8 @@ export class PgEventStreamCorruptError extends InfrastructureError<"PG_EVENT_STR
 /**
  * The codec threw for a stored event. A read of its stream and a poll of the
  * outbox stop at this event until a codec decodes it, for example after the
- * deploy of a new event type reaches every process. The codec failure is the
- * `cause`.
+ * deploy of a new event type reaches every process. A poll that fails with this
+ * error claims no record. The codec failure is the `cause`.
  */
 export class PgEventDecodeError extends InfrastructureError<"PG_EVENT_DECODE_FAILED"> {
 	readonly eventId: string;

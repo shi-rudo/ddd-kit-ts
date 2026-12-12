@@ -667,6 +667,57 @@ describe("PgOutbox", () => {
 			await teardown();
 		});
 
+		it.each([
+			["without a context", () => undefined],
+			[
+				"with a context",
+				() => ({
+					signal: new AbortController().signal,
+					deadlineAt: Date.now() + 5_000,
+				}),
+			],
+		])(
+			"leaves the records of a poll %s to another dispatcher when the codec cannot decode one of them",
+			async (_name, context) => {
+				const { add, database, outbox, teardown } = await openOutbox({
+					claim: { leaseMs: 60_000 },
+				});
+				const dispatcherWithOldCodec = new PgOutbox<ThingHappened>({
+					pool: database.pool,
+					maxDeliveryAttempts: ATTEMPT_CEILING,
+					claim: { leaseMs: 60_000 },
+					codec: {
+						encode: (event) => event,
+						decode: (stored) => {
+							if (stored.eventId === "event-3") {
+								throw new Error("unknown event type");
+							}
+							return stored as ThingHappened;
+						},
+					},
+				});
+				await add([candidate(eventNamed("event-1"), 1, "a-1")]);
+				await add([candidate(eventNamed("event-2"), 1, "a-2")]);
+				await add([candidate(eventNamed("event-3"), 1, "a-3")]);
+
+				const failedPoll = await dispatcherWithOldCodec
+					.getPending(10, context())
+					.catch((error: unknown) => error);
+
+				expect(failedPoll).toMatchObject({
+					code: "PG_EVENT_DECODE_FAILED",
+					eventId: "event-3",
+				});
+				const polled = await outbox.getPending(10);
+				expect(polled.map((r) => r.dispatchId)).toEqual([
+					"event-1",
+					"event-2",
+					"event-3",
+				]);
+				await teardown();
+			},
+		);
+
 		it("keeps the claim of another dispatcher when a failure report comes after the lease", async () => {
 			const { add, database, outbox, teardown } = await openOutbox({
 				claim: { leaseMs: 1 },
