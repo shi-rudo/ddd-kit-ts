@@ -34,6 +34,7 @@ interface StoredDeadline<TPayload> {
 	deliverableAt: Date;
 	payload: TPayload;
 	attempts: number;
+	postponements: number;
 	/** Monotonic tie-breaker: scheduling order for equal deliverable times. */
 	sequence: number;
 	lastError?: string;
@@ -170,6 +171,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 			deliverableAt: dueAt,
 			payload,
 			attempts: 0,
+			postponements: 0,
 			sequence,
 		};
 		this.recordCommittedVersion(deadlineAddress);
@@ -298,6 +300,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 			this.pendingByDeliveryId(deliveryId) ??
 			this.committedVersionByDeliveryId(deliveryId);
 		if (deadline === undefined) return;
+		deadline.postponements += 1;
 		deadline.deliverableAt = new Date(
 			Math.max(deadline.dueAt.getTime(), until.getTime()),
 		);
@@ -350,6 +353,7 @@ function toRecord<TPayload>(
 		dueAt: new Date(deadline.dueAt),
 		payload: structuredClone(deadline.payload),
 		attempts: deadline.attempts,
+		postponements: deadline.postponements,
 	};
 }
 

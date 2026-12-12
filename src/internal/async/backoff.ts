@@ -16,7 +16,9 @@ export function computeBackoffDelay(
 	attempt: number,
 	opts: { baseDelayMs: number; maxDelayMs: number; random: () => number },
 ): number {
-	const exponential = opts.baseDelayMs * 2 ** (attempt - 1);
+	// A large attempt makes the factor Infinity, and 0 * Infinity is NaN.
+	const exponential =
+		opts.baseDelayMs === 0 ? 0 : opts.baseDelayMs * 2 ** (attempt - 1);
 	const capped = Math.min(opts.maxDelayMs, exponential);
 	const jitter = 0.8 + opts.random() * 0.4; // [0.8, 1.2)
 	return Math.max(0, Math.min(opts.maxDelayMs, Math.round(capped * jitter)));

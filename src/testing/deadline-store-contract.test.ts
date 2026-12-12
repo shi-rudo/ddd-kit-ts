@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { InMemoryDeadlineStore } from "../application/deadlines/adapters/in-memory-deadline-store";
-import type { DueDeadline } from "../application/deadlines/deadline-store";
+import type {
+	DeadLetterDeadline,
+	DueDeadline,
+} from "../application/deadlines/deadline-store";
 import { InMemoryTransactionScope } from "../persistence/repository/adapters/in-memory-transaction-scope";
 import type { InMemoryTransaction } from "../persistence/repository/in-memory-transaction";
 import {
@@ -49,6 +52,56 @@ class DeadlineStoreKeepingTheLaterPostponement extends InMemoryDeadlineStore<Dea
 				: until;
 		this.postponedUntil.set(deliveryId, later);
 		await super.postpone(deliveryId, later);
+	}
+}
+
+/** A store that returns a count of 0 for each deadline: the count tests must reject it. */
+class DeadlineStoreNotCountingPostponements extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override async due(
+		now: Date,
+		limit: number,
+	): Promise<ReadonlyArray<DueDeadline<DeadlineStoreContractPayload>>> {
+		const page = await super.due(now, limit);
+		return page.map((deadline) => ({ ...deadline, postponements: 0 }));
+	}
+
+	override async deadLetters(): Promise<
+		ReadonlyArray<DeadLetterDeadline<DeadlineStoreContractPayload>>
+	> {
+		const deadLetters = await super.deadLetters();
+		return deadLetters.map((deadline) => ({ ...deadline, postponements: 0 }));
+	}
+}
+
+/** A store that counts for the address, not for the incarnation: the reschedule test must reject it. */
+class DeadlineStoreCountingPostponementsByAddress extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	private readonly addressByDeliveryId = new Map<string, string>();
+	private readonly countByAddress = new Map<string, number>();
+
+	override async due(
+		now: Date,
+		limit: number,
+	): Promise<ReadonlyArray<DueDeadline<DeadlineStoreContractPayload>>> {
+		const page = await super.due(now, limit);
+		return page.map((deadline) => {
+			const address = `${deadline.processName}/${deadline.key}`;
+			this.addressByDeliveryId.set(deadline.deliveryId, address);
+			return {
+				...deadline,
+				postponements: this.countByAddress.get(address) ?? 0,
+			};
+		});
+	}
+
+	override async postpone(deliveryId: string, until: Date): Promise<void> {
+		const address = this.addressByDeliveryId.get(deliveryId);
+		if (address !== undefined) {
+			this.countByAddress.set(
+				address,
+				(this.countByAddress.get(address) ?? 0) + 1,
+			);
+		}
+		await super.postpone(deliveryId, until);
 	}
 }
 
@@ -284,6 +337,8 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 
 		expect(results.rejected).toEqual([
 			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
+			"each postponement counts, and due returns the count",
+			"a failure report keeps the count of postponements, also in the dead letter",
 			"a postponed deadline rejoins behind a deadline that became due during the postponement",
 			"a failure report keeps the postponement",
 		]);
@@ -299,6 +354,33 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 
 		expect(results.rejected).toEqual([
 			"a later postponement replaces the earlier one",
+		]);
+	});
+
+	it("the postponement tests reject a store that does not count the postponements", async () => {
+		const results = await runPostponementTests(
+			() =>
+				new DeadlineStoreNotCountingPostponements({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"each postponement counts, and due returns the count",
+			"a failure report keeps the count of postponements, also in the dead letter",
+		]);
+	});
+
+	it("the postponement tests reject a store that counts the postponements for the address", async () => {
+		const results = await runPostponementTests(
+			() =>
+				new DeadlineStoreCountingPostponementsByAddress({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"a reschedule starts the count of postponements at 0",
 		]);
 	});
 
@@ -323,6 +405,9 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 			"schedule on an occupied address replaces it, and a stale ack cannot consume the successor",
 			"attempts surface on redelivery, and a poison deadline does not block its neighbors",
 			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
+			"each postponement counts, and due returns the count",
+			"a reschedule starts the count of postponements at 0",
+			"a failure report keeps the count of postponements, also in the dead letter",
 			"a postponed deadline rejoins behind a deadline that became due during the postponement",
 			"a later postponement replaces the earlier one",
 			"a postponement cannot make a deadline due before its due time",

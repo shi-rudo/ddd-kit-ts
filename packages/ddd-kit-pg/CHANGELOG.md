@@ -74,4 +74,5 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   an attempt. A deadline failure report without an error keeps the reason of an
   earlier report. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
-  postponed.
+  postponed. The column `postponements` counts the postponements of a
+  deadline, and the count stops at the largest value of the column.
