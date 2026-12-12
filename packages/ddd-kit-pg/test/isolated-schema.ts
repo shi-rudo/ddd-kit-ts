@@ -5,6 +5,8 @@ import { inject } from "vite-plus/test";
 import { ClientRejectingConcurrentStatements } from "./client-rejecting-concurrent-statements";
 
 export interface IsolatedSchema {
+	/** The name of the schema, for a statement on a connection of another pool. */
+	readonly name: string;
 	/** A pool whose connections resolve unqualified names in this schema. */
 	readonly pool: Pool;
 	/** Runs a shipped DDL file of `sql/` in this schema. */
@@ -39,6 +41,7 @@ export async function openIsolatedSchema({
 		options: `-c search_path=${schema}${isolationOption}`,
 	});
 	return {
+		name: schema,
 		pool,
 		applySql: async (fileName) => {
 			const file = new URL(`../sql/${fileName}`, import.meta.url);

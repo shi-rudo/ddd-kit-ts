@@ -4,6 +4,8 @@
 claims an idempotency key before running the use case, stores the plain-data
 result, and replays that result when the same key and fingerprint arrive again.
 The aggregate write and outbox still follow the ordinary `withCommit` lifecycle.
+A use case that works with repositories gets the same protection from
+`IdempotentUnitOfWork`; see [With a unit of work](#with-a-unit-of-work).
 
 ## Choose the storage family first
 
@@ -59,6 +61,51 @@ The fingerprint is part of the safety contract. Hash the complete business
 intention. Reusing a key for different content throws
 `IdempotencyKeyReuseError` instead of replaying the answer to a different
 command.
+
+## With a unit of work
+
+`IdempotentUnitOfWork` is a [unit of work](./unit-of-work.md) that claims an
+idempotency key in its transaction. Its deps are the deps of a `UnitOfWork`
+and the idempotency store. `run()` takes the request before the work:
+
+```ts
+const uow = new IdempotentUnitOfWork({ ...deps, idempotency });
+
+const outcome = await uow.run(
+  {
+    key: qualifiedCommandKey(CONFIRM_ORDER_COMMAND_NAME, actorId, clientKey),
+    fingerprint: stableHash(intention),
+  },
+  async ({ repositories }) => {
+    const order = await repositories.orders.getById(intention.orderId);
+    order.confirm();
+    repositories.orders.update(order, { expectedVersion: versionAtLoad });
+    return { orderId: order.id };
+  },
+);
+```
+
+- **One transaction holds everything.** The claim, the writes of the
+  repositories, the outcome, and the outbox records commit together. The
+  store writes the outcome after the flush of the repositories.
+- **A replay does no work.** `outcome.replayed` is `true` when the result
+  comes from an earlier run of the key. That run calls neither the work nor
+  a repository factory.
+- **The work gets the execution.** Its second argument is the
+  `IdempotentExecution`: the key, the fingerprint, and the claim token.
+- **A leased store needs its deps.** The deps then also take
+  `reconcileIdempotency` and `onIdempotencyError`, with the meaning that they
+  have for `withIdempotentCommit`.
+- **A failure of the store reaches the caller unchanged.** This applies to a
+  failure of `claim` and of `complete`, for example
+  `IdempotencyKeyReuseError`. The transaction rolls back.
+- **A lost lease is a failed commit.** If a leased store loses its lease
+  before the commit, `run()` rejects with a `CommitError` whose
+  `commitOutcome` is `"not-committed"`.
+
+Each other failure has the label that `UnitOfWork.run()` gives it; see
+[Errors and retries](./unit-of-work.md#errors-and-retries). Construct one
+`IdempotentUnitOfWork` for each operation, as for a `UnitOfWork`.
 
 ## Leases and fencing
 

@@ -4,6 +4,7 @@ import {
 	type EventCommitCandidate,
 	OutboxDispatcher,
 	type OutboxDispatcherObservers,
+	type OutboxWriter,
 } from "@shirudo/ddd-kit";
 import { createOutboxContractTests } from "@shirudo/ddd-kit/testing";
 import type { Pool } from "pg";
@@ -685,5 +686,368 @@ describe("PgOutbox", () => {
 			expect(await otherDispatcher.getPending(10)).toEqual([]);
 			await teardown();
 		});
+	});
+});
+
+describe("PgOutbox.addForDeliveryByCaller", () => {
+	const rejection = { code: "EVENT_COLLECTION_FAILED" };
+
+	async function openOutboxOfACaller(
+		options: Parameters<typeof openOutbox>[0] = {},
+	) {
+		const opened = await openOutbox(options);
+		return {
+			...opened,
+			addForDeliveryByCaller: (
+				candidates: ReadonlyArray<EventCommitCandidate<ThingHappened>>,
+			) =>
+				opened.scope.transactional((tx) =>
+					opened.outbox.addForDeliveryByCaller(candidates, tx),
+				),
+			storedRecords: async () =>
+				(
+					await opened.database.pool.query(
+						"SELECT event_id, status FROM ddd_kit_outbox ORDER BY position",
+					)
+				).rows,
+		};
+	}
+
+	it("returns each new record with the predecessor link of its commit", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		const first = candidate(eventNamed("event-1"), 1);
+		const commitOfTwo = [0, 1].map((commitSequence) => ({
+			...candidate(eventNamed(`event-3-${commitSequence}`), 3),
+			position: { aggregateVersion: 3, commitSequence, commitSize: 2 },
+		}));
+
+		const firstRecords = await addForDeliveryByCaller([first]);
+		const nextRecords = await addForDeliveryByCaller(commitOfTwo);
+
+		expect(firstRecords).toEqual([
+			{
+				...first,
+				position: { ...first.position, previousEventfulAggregateVersion: null },
+			},
+		]);
+		expect(nextRecords).toEqual(
+			commitOfTwo.map((member) => ({
+				...member,
+				position: { ...member.position, previousEventfulAggregateVersion: 1 },
+			})),
+		);
+		await teardown();
+	});
+
+	it("serializes two transactions of one source, so each record links to its predecessor", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+
+		const results = await Promise.allSettled(
+			Array.from({ length: 10 }, (_, index) =>
+				addForDeliveryByCaller([
+					candidate(eventNamed(`event-${index + 1}`), index + 1),
+				]),
+			),
+		);
+
+		const positions = results
+			.flatMap((result) => (result.status === "fulfilled" ? result.value : []))
+			.map((record) => record.position)
+			.sort((a, b) => a.aggregateVersion - b.aggregateVersion);
+		expect(positions.length).toBeGreaterThan(0);
+		positions.forEach((position, index) => {
+			expect(position.previousEventfulAggregateVersion).toBe(
+				positions[index - 1]?.aggregateVersion ?? null,
+			);
+		});
+		await teardown();
+	});
+
+	it("returns no record for an exact retry, and stores no second record", async () => {
+		const { addForDeliveryByCaller, storedRecords, teardown } =
+			await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"))]);
+
+		const retried = await addForDeliveryByCaller([
+			candidate(eventNamed("event-1")),
+		]);
+
+		expect(retried).toEqual([]);
+		expect(await storedRecords()).toHaveLength(1);
+		await teardown();
+	});
+
+	it("returns only the new records of a commit that holds a retry and a new event", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+
+		const records = await addForDeliveryByCaller([
+			candidate(eventNamed("event-1"), 1),
+			candidate(eventNamed("event-2"), 2),
+		]);
+
+		expect(records.map((record) => record.event.eventId)).toEqual(["event-2"]);
+		await teardown();
+	});
+
+	it("returns no record for a retry at the head after the purge of its record", async () => {
+		const { addForDeliveryByCaller, database, storedRecords, teardown } =
+			await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-5"), 5)]);
+		await database.pool.query("DELETE FROM ddd_kit_outbox");
+
+		const retried = await addForDeliveryByCaller([
+			candidate(eventNamed("event-5"), 5),
+		]);
+
+		expect(retried).toEqual([]);
+		expect(await storedRecords()).toEqual([]);
+		await teardown();
+	});
+
+	it("rejects an event id that another source already holds", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"))]);
+
+		await expect(
+			addForDeliveryByCaller([candidate(eventNamed("event-1"), 1, "a-2")]),
+		).rejects.toMatchObject(rejection);
+
+		await teardown();
+	});
+
+	it("rejects an event of a source that ended", async () => {
+		const { addForDeliveryByCaller, outbox, scope, teardown } =
+			await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+		await scope.transactional((tx) =>
+			outbox.endEventSources(
+				[{ aggregateType: "Thing", aggregateId: "a-1" }],
+				tx,
+			),
+		);
+
+		await expect(
+			addForDeliveryByCaller([candidate(eventNamed("event-2"), 2)]),
+		).rejects.toMatchObject(rejection);
+
+		await teardown();
+	});
+
+	it("rejects an event below the head of its source", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 5)]);
+
+		await expect(
+			addForDeliveryByCaller([candidate(eventNamed("event-2"), 4)]),
+		).rejects.toMatchObject(rejection);
+
+		await teardown();
+	});
+
+	it("rejects another commit size at one aggregate version", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+
+		await expect(
+			addForDeliveryByCaller([
+				{
+					...candidate(eventNamed("event-2"), 1),
+					position: { aggregateVersion: 1, commitSequence: 1, commitSize: 2 },
+				},
+			]),
+		).rejects.toMatchObject(rejection);
+
+		await teardown();
+	});
+
+	it("rejects a second event at one source position", async () => {
+		const { addForDeliveryByCaller, teardown } = await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+
+		await expect(
+			addForDeliveryByCaller([candidate(eventNamed("event-2"), 1)]),
+		).rejects.toMatchObject(rejection);
+
+		await teardown();
+	});
+
+	describe("behind a writer that delivers the returned records", () => {
+		async function openWriterAndDeliveries() {
+			const opened = await openOutboxOfACaller();
+			await opened.database.pool.query(
+				"CREATE TABLE caller_delivery (event_id text NOT NULL)",
+			);
+			const writer: OutboxWriter<ThingHappened, PgQueryExecutor> = {
+				add: async (candidates, tx) => {
+					const records = await opened.outbox.addForDeliveryByCaller(
+						candidates,
+						tx,
+					);
+					for (const record of records) {
+						await tx.query("INSERT INTO caller_delivery VALUES ($1)", [
+							record.event.eventId,
+						]);
+					}
+				},
+				endEventSources: (sources, tx) =>
+					opened.outbox.endEventSources(sources, tx),
+			};
+			const deliveries = async () =>
+				(
+					await opened.database.pool.query(
+						"SELECT event_id FROM caller_delivery",
+					)
+				).rows;
+			return { ...opened, writer, deliveries };
+		}
+
+		it("commits the record together with the delivery of the writer", async () => {
+			const { deliveries, scope, storedRecords, teardown, writer } =
+				await openWriterAndDeliveries();
+
+			await scope.transactional((tx) =>
+				writer.add([candidate(eventNamed("event-1"))], tx),
+			);
+
+			expect(await deliveries()).toEqual([{ event_id: "event-1" }]);
+			expect(await storedRecords()).toEqual([
+				{ event_id: "event-1", status: "dispatched" },
+			]);
+			await teardown();
+		});
+
+		it("keeps no record and no delivery after a rollback, so the next attempt delivers the event", async () => {
+			const { deliveries, scope, storedRecords, teardown, writer } =
+				await openWriterAndDeliveries();
+			await scope
+				.transactional(async (tx) => {
+					await writer.add([candidate(eventNamed("event-1"))], tx);
+					throw ROLLBACK;
+				})
+				.catch((error: unknown) => {
+					if (error !== ROLLBACK) throw error;
+				});
+			const afterTheRollback = [await deliveries(), await storedRecords()];
+
+			await scope.transactional((tx) =>
+				writer.add([candidate(eventNamed("event-1"))], tx),
+			);
+
+			expect(afterTheRollback).toEqual([[], []]);
+			expect(await deliveries()).toEqual([{ event_id: "event-1" }]);
+			await teardown();
+		});
+
+		it("delivers an event one time when its commit runs two times", async () => {
+			const { deliveries, scope, teardown, writer } =
+				await openWriterAndDeliveries();
+			const commit = () =>
+				scope.transactional((tx) =>
+					writer.add([candidate(eventNamed("event-1"))], tx),
+				);
+			await commit();
+
+			await commit();
+
+			expect(await deliveries()).toEqual([{ event_id: "event-1" }]);
+			await teardown();
+		});
+	});
+
+	describe.each([
+		["without claiming", undefined],
+		["with claiming", { leaseMs: 60_000 }],
+	])("next to a dispatcher %s", (_name, claim) => {
+		it("never gives a record of the call to the dispatcher, also when its source has a pending record", async () => {
+			const { add, addForDeliveryByCaller, outbox, teardown } =
+				await openOutboxOfACaller({ claim });
+			await add([candidate(eventNamed("event-1"), 1)]);
+			await addForDeliveryByCaller([candidate(eventNamed("event-2"), 2)]);
+
+			const firstPoll = await outbox.getPending(10);
+			await outbox.markDispatched(firstPoll.map((record) => record.dispatchId));
+			const nextPoll = await outbox.getPending(10);
+
+			expect(firstPoll.map((record) => record.dispatchId)).toEqual(["event-1"]);
+			expect(nextPoll).toEqual([]);
+			await teardown();
+		});
+
+		it("does not hold back a later pending record of the source", async () => {
+			const { add, addForDeliveryByCaller, outbox, teardown } =
+				await openOutboxOfACaller({ claim });
+			await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+			await add([candidate(eventNamed("event-2"), 2)]);
+
+			const [record] = await outbox.getPending(10);
+
+			expect(record).toMatchObject({
+				dispatchId: "event-2",
+				position: { previousEventfulAggregateVersion: 1 },
+			});
+			await teardown();
+		});
+	});
+
+	it("keeps a record of the call as it is after a failure report", async () => {
+		const { addForDeliveryByCaller, outbox, storedRecords, teardown } =
+			await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"))]);
+
+		const deadLetter = await outbox.markFailed("event-1", new Error("late"));
+
+		expect(deadLetter).toBeUndefined();
+		expect(await storedRecords()).toEqual([
+			{ event_id: "event-1", status: "dispatched" },
+		]);
+		await teardown();
+	});
+
+	it("deletes the records of the call when their source ends", async () => {
+		const { addForDeliveryByCaller, outbox, scope, storedRecords, teardown } =
+			await openOutboxOfACaller();
+		await addForDeliveryByCaller([candidate(eventNamed("event-1"), 1)]);
+		await addForDeliveryByCaller([candidate(eventNamed("other-1"), 1, "a-2")]);
+
+		await scope.transactional((tx) =>
+			outbox.endEventSources(
+				[{ aggregateType: "Thing", aggregateId: "a-1" }],
+				tx,
+			),
+		);
+
+		expect(await storedRecords()).toEqual([
+			{ event_id: "other-1", status: "dispatched" },
+		]);
+		await teardown();
+	});
+
+	it("stores the event that the codec encoded, and returns the event of the caller", async () => {
+		const at = new Date("2026-01-05T10:20:30.456Z");
+		const { addForDeliveryByCaller, database, teardown } =
+			await openOutboxOfACaller({
+				codec: {
+					encode: (event) => ({
+						...event,
+						payload: { at: (event.payload as { at: Date }).at.toISOString() },
+					}),
+					decode: (stored) => ({
+						...stored,
+						type: "ThingHappened",
+						payload: { at: new Date((stored.payload as { at: string }).at) },
+					}),
+				},
+			});
+		const event = eventNamed("event-1", { at });
+
+		const [record] = await addForDeliveryByCaller([candidate(event)]);
+
+		expect(record?.event).toBe(event);
+		const { rows } = await database.pool.query(
+			"SELECT payload FROM ddd_kit_outbox",
+		);
+		expect(rows[0].payload).toEqual({ at: at.toISOString() });
+		await teardown();
 	});
 });

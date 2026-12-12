@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import { nearestRetryableMarker } from "../errors/retryable-marker";
 import { classifyDeliveryFailure } from "./delivery-failure";
 
 function failure(
@@ -40,6 +41,16 @@ describe("classifyDeliveryFailure", () => {
 		const error = new DOMException("publish timed out", "TimeoutError");
 
 		expect(classifyDeliveryFailure(error)).toBe("transient");
+	});
+
+	it("treats a TimeoutError without a marker as transient when its cause states retryable false, where the nearest marker alone answers false", () => {
+		const error = new DOMException("publish timed out", "TimeoutError");
+		Object.defineProperty(error, "cause", {
+			value: failure("rejected for good", { retryable: false }),
+		});
+
+		expect(classifyDeliveryFailure(error)).toBe("transient");
+		expect(nearestRetryableMarker(error)).toBe(false);
 	});
 
 	it("treats an error without a marker as unknown", () => {

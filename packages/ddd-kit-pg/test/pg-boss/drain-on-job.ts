@@ -1,0 +1,28 @@
+import type { Job } from "pg-boss";
+
+// #region drain-on-job
+/** The part of `OutboxDispatcher` and `DeadlineProcessor` that a job starts. */
+export interface PollLoopPass {
+	drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped">;
+}
+
+/**
+ * A pg-boss handler that runs one pass of a poll loop of the kit.
+ *
+ * The pass gets the signal of the job, so it ends when pg-boss expires the job
+ * or shuts down. A pass that stopped rejects the job. pg-boss then runs the job
+ * again by the retry options of the queue, which paces the retry as `run` does
+ * with its backoff.
+ */
+export function drainOnJob(loop: PollLoopPass) {
+	return async (jobs: ReadonlyArray<Pick<Job, "signal">>): Promise<void> => {
+		const signal = AbortSignal.any(jobs.map((job) => job.signal));
+		const outcome = await loop.drainOnce(signal);
+		if (outcome === "stopped") {
+			throw new Error(
+				"The pass stopped before the backlog was empty. The work that remains stays pending for the next job.",
+			);
+		}
+	};
+}
+// #endregion drain-on-job

@@ -109,6 +109,7 @@ export default defineConfig({
 						{ text: "Event Upcasting", link: "/guide/event-upcasting" },
 						{ text: "Concurrency", link: "/guide/concurrency" },
 						{ text: "Edge Runtimes", link: "/guide/edge-runtimes" },
+						{ text: "Job Queues", link: "/guide/job-queues" },
 					],
 				},
 				{

@@ -136,7 +136,9 @@ deadline pending, and does not consume the poison-message ceiling.
 `"transient"`, `"permanent"`, or `"unknown"`; permanent and unknown failures
 consume attempts. Without a custom classifier, the nearest marker in the
 cause chain decides: native `TimeoutError` and `retryable: true` are
-transient, `retryable: false` is permanent, and unmapped errors are unknown. A broken
+transient, `retryable: false` is permanent, and unmapped errors are unknown.
+`classifyDeliveryFailure` is this default rule. A custom classifier calls it
+for each error that it does not name. A broken
 classifier cannot break the worker: the original handler error is preserved,
 the assessment falls back to unknown, and `onDeliveryError` receives the
 classifier failure in its optional third argument.
@@ -162,7 +164,8 @@ competing poll. One caveat for bounded invocations: a pass loops batch by
 batch until nothing is due, which can outlast a serverless deadline after
 downtime left a large backlog. Pass a signal wired to your runtime's budget
 (`drainOnce(AbortSignal.timeout(remainingMs))`) so the pass ends cleanly;
-acknowledged work stays done, the rest waits for the next tick.
+acknowledged work stays done, the rest waits for the next tick. [Job
+Queues](./job-queues.md) shows a schedule of pg-boss that sends such a tick.
 
 The delivery semantics are simpler than the outbox dispatcher's, on purpose.
 Deadlines carry no ordering obligation between addresses, so a handler that
@@ -234,7 +237,8 @@ callback registration. Those belong to scheduler infrastructure, and the kit
 stops at the port: durable storage for "wake this process at this time with
 this payload" plus the delivery bookkeeping. If you need "every night at
 three", use your platform's scheduler to run the poll loop; the deadlines
-themselves stay single-shot inputs.
+themselves stay single-shot inputs. [Job Queues](./job-queues.md) shows this
+with pg-boss.
 
 `InMemoryDeadlineStore` is the reference implementation for tests and demos.
 It rolls back only when you register it with an `InMemoryTransactionScope`;
