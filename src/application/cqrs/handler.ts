@@ -1,4 +1,5 @@
 import type { Aggregate, Version } from "../../domain/aggregate/aggregate";
+import { EventSourcedAggregate } from "../../domain/aggregate/event-sourced-aggregate";
 import {
 	type PendingEventLifecycleCapability,
 	requirePendingEventLifecycleCapability,
@@ -21,7 +22,10 @@ import {
 } from "../../internal/async/execution";
 import { reportToObserver } from "../../internal/observer";
 import { assertTimerDelay } from "../../internal/validate";
-import type { EventCommitCandidate } from "../../messaging/committed-event";
+import type {
+	EventCommitCandidate,
+	EventCommitCandidatePosition,
+} from "../../messaging/committed-event";
 import type { EventBus, PublishChain } from "../../messaging/event-bus/ports";
 import type { OutboxWriter } from "../../messaging/outbox/ports";
 import type { TransactionScope } from "../../persistence/repository/scope";
@@ -185,6 +189,35 @@ function registrationDiverged<Evt extends AnyDomainEvent>(
 		pending.length !== record.events.length ||
 		record.events.some((event, index) => event !== pending[index])
 	);
+}
+
+/**
+ * The position of the event at `index` in the batch of `record`.
+ *
+ * Each event of an event-sourced aggregate advances the version by one. So
+ * each event gets its own stream position, as a commit of one event. An event
+ * store keeps no commit boundary, and a replay from the store can thus
+ * compose this same position. The events of a state-stored aggregate share
+ * the version that the commit reached.
+ */
+function commitPositionOf<Evt extends AnyDomainEvent>(
+	record: AggregateCommitRecord<Evt>,
+	index: number,
+): EventCommitCandidatePosition {
+	const commitSize = record.events.length;
+	const committedVersion = record.version as number;
+	if (record.aggregate instanceof EventSourcedAggregate) {
+		return {
+			aggregateVersion: committedVersion - commitSize + index + 1,
+			commitSequence: 0,
+			commitSize: 1,
+		};
+	}
+	return {
+		aggregateVersion: committedVersion,
+		commitSequence: index,
+		commitSize,
+	};
 }
 
 interface CommitRegistry<Evt extends AnyDomainEvent> {
@@ -546,7 +579,6 @@ export async function withCheckedCommit<Evt extends AnyDomainEvent, R, TCtx>(
 					const registeredId = registered.aggregateId;
 					const registeredType = registered.aggregateType;
 					return record.events.map((event, index) => {
-						const commitSize = record.events.length;
 						const aggregateId = event.aggregateId;
 						const aggregateType = event.aggregateType;
 						const missing: string[] = [];
@@ -586,11 +618,7 @@ export async function withCheckedCommit<Evt extends AnyDomainEvent, R, TCtx>(
 						return Object.freeze({
 							event,
 							source: Object.freeze({ aggregateId, aggregateType }),
-							position: Object.freeze({
-								aggregateVersion: record.version as number,
-								commitSequence: index,
-								commitSize,
-							}),
+							position: Object.freeze(commitPositionOf(record, index)),
 						}) as EventCommitCandidate<Evt>;
 					});
 				});

@@ -224,6 +224,32 @@ describe("an event created from a definition", () => {
 		});
 	});
 
+	it("leaves no unhandled rejection when the Promise of an asynchronous schema rejects", async () => {
+		const failsLater = defineDomainEvent("CheckFailsLater", {
+			payload: standardSchema<unknown, unknown>(() =>
+				Promise.reject(new Error("refinement failed")),
+			),
+		});
+		const unhandled: unknown[] = [];
+		const onUnhandled = (reason: unknown): void => {
+			unhandled.push(reason);
+		};
+		// @ts-expect-error Node's process exists in the test runtime; the package stays Node-type-free.
+		process.on("unhandledRejection", onUnhandled);
+
+		try {
+			const rejection = rejectionOf(() => createDomainEvent(failsLater, {}));
+			// A macrotask tick lets a rejection without a handler surface.
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(rejection).toMatchObject({ code: "EVENT_PAYLOAD_SCHEMA_ASYNC" });
+			expect(unhandled).toEqual([]);
+		} finally {
+			// @ts-expect-error Node's process exists in the test runtime; the package stays Node-type-free.
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
+
 	it("rejects schema output that is no plain data and names its path", () => {
 		class Money {
 			constructor(readonly cents: number) {}

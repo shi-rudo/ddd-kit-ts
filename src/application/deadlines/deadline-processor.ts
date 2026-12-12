@@ -35,9 +35,9 @@ import type {
  */
 export interface DeadlineProcessorObservers<TPayload> {
 	/**
-	 * A handler, acknowledgement, or failure-tracking operation failed.
-	 * Handler failures include their accounting assessment; store failures do
-	 * not consume poison-message attempts and have no assessment.
+	 * A handler, acknowledgement, failure-tracking, or postponement operation
+	 * failed. Handler failures include their accounting assessment; store
+	 * failures do not consume poison-message attempts and have no assessment.
 	 */
 	readonly onDeliveryError: (
 		error: unknown,
@@ -60,8 +60,9 @@ export interface DeadlineProcessorOptions<TPayload> {
 
 	/**
 	 * Receives each due deadline as an input. A throw signals delivery
-	 * failure: the processor reports it via `markFailed` (the store
-	 * dead-letters past its ceiling) and moves on to the next deadline;
+	 * failure: the processor reports a failure that counts via `markFailed`
+	 * (the store dead-letters past its ceiling), postpones a deadline that
+	 * stays pending, and moves on to the next deadline;
 	 * neighbors are independent. Remember the guide's discipline: a
 	 * delivered deadline is a proposal, so check it against current
 	 * state before acting. Pass `context.signal` to I/O adapters or enforce a
@@ -81,8 +82,9 @@ export interface DeadlineProcessorOptions<TPayload> {
 	pollIntervalMs?: number;
 
 	/**
-	 * First backoff delay after a failed cycle; grows exponentially with
-	 * the processor's consecutive-failure streak and is jittered.
+	 * First backoff delay after a cycle in which the store or the clock
+	 * failed; grows exponentially with the processor's consecutive-failure
+	 * streak and is jittered. A handler failure does not start this backoff.
 	 * Default `50`ms.
 	 */
 	baseDelayMs?: number;
@@ -91,27 +93,37 @@ export interface DeadlineProcessorOptions<TPayload> {
 	maxDelayMs?: number;
 
 	/**
+	 * How long a deadline whose delivery failed stays postponed before the
+	 * processor delivers it again. The delay starts at the failure and is the
+	 * same for each failure of each deadline. A pass delivers a deadline at
+	 * most one time, so `0` means the next pass. Default `1000`ms.
+	 */
+	redeliveryDelayMs?: number;
+
+	/**
 	 * Maximum time to await one deadline handler. The handler receives the same
 	 * deadline as an AbortSignal and an absolute `deadlineAt`. Default `30000`ms.
 	 */
 	deliveryTimeoutMs?: number;
 
 	/**
-	 * Maximum time to await one poll-store read, acknowledgement, or failure
-	 * update. The store receives the same cooperative context. This bounds the
-	 * worker's wait; production adapters must also cancel or natively bound the
-	 * underlying I/O. Default `30000`ms.
+	 * Maximum time to await one poll-store read, acknowledgement, failure
+	 * update, or postponement. The store receives the same cooperative context.
+	 * This bounds the worker's wait; production adapters must also cancel or
+	 * natively bound the underlying I/O. Default `30000`ms.
 	 */
 	storageTimeoutMs?: number;
 
 	/**
 	 * Classifies handler failures as transient, permanent, or unknown. Transient
-	 * failures back off without consuming the poison ceiling; permanent and
-	 * unknown failures count. The default walks the cause chain, and the nearest
-	 * marker decides: native `TimeoutError` and `retryable: true` are transient,
-	 * `retryable: false` is permanent, and unmapped errors are unknown. A throwing or invalid custom
-	 * classifier becomes unknown and is exposed through the observer assessment
-	 * without replacing the original handler error.
+	 * failures do not consume the poison ceiling; permanent and unknown
+	 * failures count. A deadline that keeps failing as transient stays pending
+	 * and never reaches the dead letters. The default walks the cause chain, and
+	 * the nearest marker decides: native `TimeoutError` and `retryable: true` are
+	 * transient, `retryable: false` is permanent, and unmapped errors are
+	 * unknown. A throwing or invalid custom classifier becomes unknown and is
+	 * exposed through the observer assessment without replacing the original
+	 * handler error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 
@@ -125,7 +137,9 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * The clock the poll passes to {@link DeadlineStore.due}. Omit it to use
 	 * `() => new Date()`. An injected clock that throws or returns an invalid
 	 * `Date` fails the cycle before the store is read, reports through
-	 * `onPollError`, and participates in the normal failure backoff.
+	 * `onPollError`, and participates in the normal failure backoff. The
+	 * processor reads the clock again to postpone a failed deadline. A failure
+	 * of that read ends the pass as a failed postponement does.
 	 */
 	clock?: () => Date;
 }
@@ -135,8 +149,11 @@ export interface DeadlineProcessorOptions<TPayload> {
  * deadlines, hand each one to the handler, acknowledge or report the
  * failure. The delivery semantics are deliberately simpler than the
  * outbox dispatcher's, because deadlines carry no ordering: a HANDLER
- * failure never stops the batch; the failing deadline is reported via
- * `markFailed` and its neighbors keep flowing in the same cycle.
+ * failure never stops the pass. The processor reports a failure that
+ * counts via `markFailed`, postpones the deadline by `redeliveryDelayMs`
+ * when it stays pending, and its neighbors keep flowing in the same pass.
+ * So a deadline that keeps failing delays only itself, also when a full
+ * batch of such deadlines is due.
  *
  * What it shares with the dispatcher is the loop hardening, which is
  * exactly the part hand-rolled loops get wrong:
@@ -144,9 +161,15 @@ export interface DeadlineProcessorOptions<TPayload> {
  * - **Never rejects.** Clock and poll errors, handler throws, ack failures,
  *   and observer bugs are absorbed and reported; `run(signal)` resolves on
  *   abort and never becomes an unhandled rejection.
- * - **Backs off under failure.** A cycle containing any failure grows
- *   the jittered exponential backoff toward `maxDelayMs` (one step per
- *   cycle); an empty backlog or a clean cycle resets the streak.
+ * - **Backs off when the store fails.** A cycle in which the clock, the
+ *   poll, the acknowledgement, a failure update, or a postponement failed
+ *   ends the pass and grows the jittered exponential backoff toward
+ *   `maxDelayMs` (one step per cycle); an empty backlog or a cycle without
+ *   such a failure resets the streak. A handler failure is not a store
+ *   failure: it changes neither the pass nor the backoff.
+ * - **One delivery per pass.** A pass delivers a deadline at most one time.
+ *   If a postponement ends while the pass runs, the deadline waits for the
+ *   next pass, and that pass returns `"stopped"` without a backoff step.
  * - **Reentrancy-safe.** A `drainOnce` call while a pass is in flight
  *   joins that pass instead of starting a competing poll (overlapping
  *   cron ticks would double-deliver); a joining call still honors its
@@ -179,6 +202,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private readonly observers: DeadlineProcessorObservers<TPayload>;
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
+	private readonly redeliveryDelayMs: number;
 	private readonly classifyFailure?: DeliveryFailureClassifier;
 
 	constructor(options: DeadlineProcessorOptions<TPayload>) {
@@ -206,18 +230,25 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			"storageTimeoutMs",
 			this.storageTimeoutMs,
 		);
+		this.redeliveryDelayMs = options.redeliveryDelayMs ?? 1000;
+		assertTimerDelay(
+			"DeadlineProcessor",
+			"redeliveryDelayMs",
+			this.redeliveryDelayMs,
+		);
 	}
 
 	/**
 	 * One full delivery pass (the `run`/`drainOnce` shell lives on the
 	 * shared poll loop): delivers due deadlines batch by batch until
-	 * nothing is due or a cycle contained a failure.
+	 * nothing is due or the store failed.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
+		const failedInThisPass = new Set<string>();
 		while (!signal?.aborted) {
-			let batch: ReadonlyArray<DueDeadline<TPayload>>;
+			let page: ReadonlyArray<DueDeadline<TPayload>>;
 			try {
-				batch = await runBoundedExecution(
+				page = await runBoundedExecution(
 					"DeadlineProcessor.due",
 					{ signal, timeoutMs: this.storageTimeoutMs },
 					(context) => this.store.due(this.now(), this.batchSize, context),
@@ -228,15 +259,25 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				reportToObserver(() => this.observers.onPollError(error));
 				return "stopped";
 			}
-			if (batch.length === 0) {
+			if (page.length === 0) {
 				this.consecutiveFailures = 0;
 				return "drained";
+			}
+			// A postponement can end while the pass runs. The deadline then
+			// waits for the next pass, so one pass cannot spin on it.
+			const batch = page.filter(
+				(deadline) => !failedInThisPass.has(deadline.deliveryId),
+			);
+			if (batch.length === 0) {
+				this.consecutiveFailures = 0;
+				return "stopped";
 			}
 
 			// Handler failures do NOT stop the batch: deadlines carry no
 			// cross-address ordering, so a poison deadline blocks only
-			// itself and is reported to the store's bounded retries.
-			let handlerFailed = false;
+			// itself. A store failure does: it signals the write path, and
+			// each later handler would run against it.
+			let storeFailed = false;
 			const delivered: DueDeadline<TPayload>[] = [];
 			for (const deadline of batch) {
 				if (signal?.aborted) break;
@@ -253,7 +294,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					delivered.push(deadline);
 				} catch (error) {
 					if (signal?.aborted) break;
-					handlerFailed = true;
+					failedInThisPass.add(deadline.deliveryId);
 					const assessment = assessDeliveryFailure(error, this.classifyFailure);
 					reportToObserver(() =>
 						this.observers.onDeliveryError(error, deadline, assessment),
@@ -263,27 +304,23 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					// transient infrastructure hiccup: without consuming an
 					// attempt, a handler that permanently ignores
 					// context.signal never reaches the dead letter and every
-					// poll re-serves it and spawns another zombie execution.
+					// redelivery spawns another zombie execution.
 					const ownBudgetExpired =
 						!signal?.aborted && boundedContext?.signal.aborted === true;
-					if (assessment.kind !== "transient" || ownBudgetExpired) {
-						try {
-							const deadLetter = await runBoundedExecution(
-								"DeadlineProcessor.markFailed",
-								{ signal, timeoutMs: this.storageTimeoutMs },
-								(context) =>
-									this.store.markFailed(deadline.deliveryId, error, context),
-							);
-							if (deadLetter !== undefined) {
-								reportToObserver(() => this.observers.onDeadLetter(deadLetter));
-							}
-						} catch (markError) {
-							if (!signal?.aborted) {
-								reportToObserver(() =>
-									this.observers.onDeliveryError(markError, deadline),
-								);
-							}
-						}
+					try {
+						await this.settleFailedDelivery(
+							deadline,
+							error,
+							{ counts: assessment.kind !== "transient" || ownBudgetExpired },
+							signal,
+						);
+					} catch (storeError) {
+						if (signal?.aborted) break;
+						storeFailed = true;
+						reportToObserver(() =>
+							this.observers.onDeliveryError(storeError, deadline),
+						);
+						break;
 					}
 				}
 			}
@@ -324,7 +361,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				}
 			}
 
-			if (handlerFailed || !acked) {
+			if (storeFailed || !acked) {
 				// One streak bump per failed cycle; run()'s backoff sleep
 				// paces the retry (a bare drainOnce loop gets its pacing
 				// from the tick cadence instead).
@@ -340,8 +377,42 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	}
 
 	/**
-	 * Reads and validates the poll clock before the store is consulted.
-	 * The caller's poll-error path reports any throw and applies backoff.
+	 * Records the failed delivery in the store: counts the attempt when the
+	 * failure counts, and postpones the deadline when it stays pending.
+	 * Rejects with the store failure.
+	 */
+	private async settleFailedDelivery(
+		deadline: DueDeadline<TPayload>,
+		error: unknown,
+		failure: { readonly counts: boolean },
+		signal: AbortSignal | undefined,
+	): Promise<void> {
+		if (failure.counts) {
+			const deadLetter = await runBoundedExecution(
+				"DeadlineProcessor.markFailed",
+				{ signal, timeoutMs: this.storageTimeoutMs },
+				(context) => this.store.markFailed(deadline.deliveryId, error, context),
+			);
+			if (deadLetter !== undefined) {
+				reportToObserver(() => this.observers.onDeadLetter(deadLetter));
+				return;
+			}
+		}
+		await runBoundedExecution(
+			"DeadlineProcessor.postpone",
+			{ signal, timeoutMs: this.storageTimeoutMs },
+			(context) =>
+				this.store.postpone(
+					deadline.deliveryId,
+					new Date(this.now().getTime() + this.redeliveryDelayMs),
+					context,
+				),
+		);
+	}
+
+	/**
+	 * Reads and validates the clock before the store is consulted.
+	 * The caller reports any throw and applies backoff.
 	 */
 	private now(): Date {
 		const value = this.clock();

@@ -3,6 +3,7 @@ import { KitWiringError, type TransactionScope } from "@shirudo/ddd-kit";
 import type { PoolClient, QueryResult } from "pg";
 import {
 	classifyTransactionFailure,
+	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgRollbackFailedError,
 } from "./pg-errors";
@@ -47,6 +48,10 @@ export interface PgTransactionScopeOptions {
  * deadlock. A failed `ROLLBACK` reaches the caller as a
  * `PgRollbackFailedError`, which names both failures. `UnitOfWork` reports it as
  * a `RollbackError`.
+ *
+ * A `COMMIT` without an answer reaches the caller as a
+ * `PgCommitOutcomeUnknownError`: the transaction can be durable. `UnitOfWork`
+ * reports its `commitOutcome` on the `CommitError`.
  *
  * The scope sends the `BEGIN` when the callback runs its first statement. If
  * that statement has values and the client is the JavaScript client of pg, the
@@ -116,7 +121,9 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 				try {
 					await commit(session);
 				} catch (commitFailure) {
-					connectionClean = answeredByServer(commitFailure);
+					connectionClean = !(
+						commitFailure instanceof PgCommitOutcomeUnknownError
+					);
 					throw commitFailure;
 				}
 			}
@@ -146,17 +153,11 @@ async function commit(session: TransactionSession): Promise<void> {
 	try {
 		({ command } = await session.queryInTurn("COMMIT"));
 	} catch (commitFailure) {
-		throw classifyTransactionFailure(commitFailure);
+		throw findInCauseChain(commitFailure, isErrorResponse) === undefined
+			? new PgCommitOutcomeUnknownError({ cause: commitFailure })
+			: classifyTransactionFailure(commitFailure);
 	}
 	if (command === "ROLLBACK") throw new PgCommitRolledBackError();
-}
-
-/** PostgreSQL answered the `COMMIT` with an error, or with the tag `ROLLBACK`. */
-function answeredByServer(commitFailure: unknown): boolean {
-	return (
-		commitFailure instanceof PgCommitRolledBackError ||
-		findInCauseChain(commitFailure, isErrorResponse) !== undefined
-	);
 }
 
 /** An error response of PostgreSQL. A failure of the socket has no severity. */

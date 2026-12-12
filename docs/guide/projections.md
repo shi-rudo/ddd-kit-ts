@@ -286,6 +286,24 @@ throws `ForeignEventError` before the transaction starts. Missing optional
 event stamps are allowed because the committed envelope already supplies the
 identity.
 
+### The cursor of an event-sourced aggregate
+
+The cursor follows how the aggregate stores its state.
+
+- A state-stored aggregate bumps its version one time for each commit. All
+  events of the commit share `aggregateVersion`. `commitSequence` orders
+  them, and `commitSize` is the number of events of the commit.
+- An event-sourced aggregate bumps its version one time for each event. Each
+  event holds its own stream position as `aggregateVersion`, with
+  `commitSequence: 0` and `commitSize: 1`. The predecessor is the stream
+  position before it, or `null` for the first event.
+
+An event store keeps the stream position of each event, but no commit
+boundary. So the stream position is the one cursor of an event-sourced
+aggregate. `withCommit` writes it to the outbox, and a replay from the event
+store composes the same cursor. A projection can thus take its input from
+the two sources in any order.
+
 `commitSize` proves that every event of the current commit was consumed.
 `previousEventfulAggregateVersion` links the next eventful commit to the
 checkpoint. State-only aggregate commits are intentionally absent from that
@@ -501,7 +519,10 @@ await projector.project(committed);
 ```
 
 Use this when an event store's stream position and predecessor link are the
-authority. A missing or malformed envelope cursor rejects with
+authority. For a stream of an `EventSourcedAggregate`, `storePosition` is the
+position of the event in the stream, which starts at 1, and
+`previousStorePosition` is the position before it, or `null` for the first
+event. This is the same cursor that `withCommit` writes to the outbox. A missing or malformed envelope cursor rejects with
 `UNPROJECTABLE_EVENT` because it cannot be safely deduped. A valid cursor
 that does not continue the stored chain rejects with `ProjectionGapError`
 (`INFRASTRUCTURE`) so retry/reconciliation can distinguish a delivery gap from
@@ -642,9 +663,11 @@ const caughtUp = await projector.hasProcessed(
 );
 ```
 
-Pass the position of the last event your command emitted. Version alone is not
-enough because several events in one commit can share the same
-`aggregateVersion`.
+Pass the position of the last event your command emitted. For a state-stored
+aggregate, the version alone is not sufficient, because the events of one
+commit share the same `aggregateVersion`. For an event-sourced aggregate, the
+position of the last event is the version of the aggregate after the commit,
+with `commitSequence: 0` and `commitSize: 1`.
 
 ## Rebuilds
 
@@ -664,7 +687,12 @@ for await (const batch of eventHistory.readBatches()) {
 
 The reset is only the start. You still need a history source:
 
-- Event-sourced aggregates can replay from the event store.
+- Event-sourced aggregates can replay from the event store. Compose each
+  event with its stream position, as
+  [The cursor of an event-sourced aggregate](#the-cursor-of-an-event-sourced-aggregate)
+  states. The outbox can still hold records of events that the replay
+  applied. The projector skips them as duplicates when the live consumer
+  starts again, because the two sources carry the same cursor.
 - State-stored aggregates need a separate event archive if you want full
   historical rebuilds.
 - Without history, you can seed a read model from current aggregate state, but

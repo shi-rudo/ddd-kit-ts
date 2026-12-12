@@ -4,7 +4,7 @@ import {
 	type DeadlineStoreContractPayload,
 } from "@shirudo/ddd-kit/testing";
 import type { Pool } from "pg";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { openIsolatedSchema } from "../test/isolated-schema";
 import { PgDeadlineStore } from "./pg-deadline-store";
 import { fromPgPool } from "./pg-pool-executor";
@@ -52,6 +52,8 @@ describe("PgDeadlineStore contract suite", () => {
 						pollStore.markDelivered(ids, context),
 					markFailed: (id, error, context) =>
 						pollStore.markFailed(id, error, context),
+					postpone: (id, until, context) =>
+						pollStore.postpone(id, until, context),
 					deadLetters: () => pollStore.deadLetters(),
 				},
 				run: inTransaction,
@@ -195,6 +197,100 @@ describe("PgDeadlineStore", () => {
 		expect(delivered).toEqual([{ kind: "timeout" }]);
 		expect(await store.due(at, 1)).toEqual([]);
 		await database.teardown();
+	});
+
+	it("delivers a healthy deadline in the pass in which a full batch fails as transient", async () => {
+		const { database, store } = await openStore();
+		for (const key of ["sick-1", "sick-2", "healthy"]) {
+			await store.schedule({
+				processName: "saga",
+				key,
+				dueAt: at,
+				payload: null,
+			});
+		}
+		const delivered: string[] = [];
+		const processor = new DeadlineProcessor<unknown>({
+			store,
+			batchSize: 2,
+			deliveryTimeoutMs: 5_000,
+			storageTimeoutMs: 5_000,
+			classifyFailure: () => "transient",
+			handler: async (deadline) => {
+				if (deadline.key !== "healthy") {
+					throw new Error("dependency unavailable");
+				}
+				delivered.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(delivered).toEqual(["healthy"]);
+		expect(outcome).toBe("drained");
+		await database.teardown();
+	});
+
+	it("delivers a new deadline at the poll interval while another deadline keeps failing as transient", async () => {
+		const { database, store } = await openStore();
+		await store.schedule({
+			processName: "saga",
+			key: "sick",
+			dueAt: at,
+			payload: null,
+		});
+		let sickFailures = 0;
+		const delivered: string[] = [];
+		const processor = new DeadlineProcessor<unknown>({
+			store,
+			pollIntervalMs: 20,
+			baseDelayMs: 2_000,
+			maxDelayMs: 2_000,
+			redeliveryDelayMs: 20,
+			deliveryTimeoutMs: 5_000,
+			storageTimeoutMs: 5_000,
+			classifyFailure: () => "transient",
+			handler: async (deadline) => {
+				if (deadline.key === "sick") {
+					sickFailures += 1;
+					throw new Error("dependency unavailable");
+				}
+				delivered.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.waitFor(() => expect(sickFailures).toBeGreaterThanOrEqual(3), {
+				timeout: 1_500,
+				interval: 10,
+			});
+			await store.schedule({
+				processName: "saga",
+				key: "healthy",
+				dueAt: new Date(),
+				payload: null,
+			});
+			await vi.waitFor(() => expect(delivered).toEqual(["healthy"]), {
+				timeout: 1_000,
+				interval: 10,
+			});
+		} finally {
+			stop.abort();
+			await loop;
+			await database.teardown();
+		}
 	});
 
 	it("keeps the scheduling order for an equal due time", async () => {

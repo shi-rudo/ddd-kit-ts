@@ -286,6 +286,7 @@ export {
 	SnapshotSchemaMismatchError,
 	type SnapshotSchemaMismatchErrorOptions,
 } from "./errors/kit-errors";
+export { nearestRetryableMarker } from "./errors/retryable-marker";
 export type { ExecutionContext } from "./internal/async/execution";
 export type {
 	DeliveryFailureAssessment,
@@ -404,6 +405,7 @@ export {
 	type RetryPolicy,
 } from "./persistence/repository/retrying-scope";
 export type {
+	CommitOutcome,
 	TransactionalOptions,
 	TransactionScope,
 } from "./persistence/repository/scope";

@@ -605,6 +605,285 @@ export function createDeadlineStoreContractTests(
 				);
 			}),
 		},
+		// Each postponement test polls a deadline and polls it again without
+		// an acknowledgement. A claiming adapter holds it back until the
+		// claim expires, so the tests end the claims before each re-poll.
+		gatedContractTest(claimExpiryGate, {
+			name: "a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				await env.store.postpone(polled.deliveryId, at(T2));
+				await expireClaims(env);
+
+				assertEqual(
+					(await env.store.due(new Date(at(T2).getTime() - 1), 10)).length,
+					0,
+					"a postponed deadline must not be due before the postponement ends",
+				);
+				const [redelivered] = await env.store.due(at(T2), 10);
+				assert(
+					redelivered !== undefined,
+					"a postponed deadline must be due when the postponement ends",
+				);
+				assertEqual(
+					redelivered.deliveryId,
+					polled.deliveryId,
+					"a postponement must keep the incarnation",
+				);
+				assertEqual(
+					redelivered.dueAt.getTime(),
+					at(T0).getTime(),
+					"a postponement must keep dueAt",
+				);
+				assertEqual(
+					redelivered.attempts,
+					0,
+					"a postponement must not count an attempt",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a postponed deadline rejoins behind a deadline that became due during the postponement",
+			run: inEnv(async (env) => {
+				await env.run(async () => {
+					await env.store.schedule({
+						processName: "s",
+						key: "postponed",
+						dueAt: at(T0),
+						payload: { kind: "postponed" },
+					});
+					await env.store.schedule({
+						processName: "s",
+						key: "later",
+						dueAt: at(T1),
+						payload: { kind: "later" },
+					});
+				});
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected the earliest due deadline");
+
+				await env.store.postpone(polled.deliveryId, at(T2));
+				await expireClaims(env);
+
+				const [head] = await env.store.due(at(T2), 1);
+				assertEqual(
+					head?.key,
+					"later",
+					"due must order by the time at which each deadline became deliverable",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a later postponement replaces the earlier one",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				await env.store.postpone(polled.deliveryId, at(T2));
+				await env.store.postpone(polled.deliveryId, at(T1));
+				await expireClaims(env);
+
+				assertEqual(
+					(await env.store.due(at(T1), 10)).length,
+					1,
+					"the last postponement decides, also when it ends earlier",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a postponement cannot make a deadline due before its due time",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T1),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				await env.store.postpone(polled.deliveryId, at(T0));
+				await expireClaims(env);
+
+				assertEqual(
+					(await env.store.due(new Date(at(T1).getTime() - 1), 10)).length,
+					0,
+					"a postponement that ends before dueAt must not make the deadline due early",
+				);
+				assertEqual(
+					(await env.store.due(at(T1), 10)).length,
+					1,
+					"a postponement that ends before dueAt must leave the deadline due at dueAt",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a postponement of a replaced incarnation does not hide its successor",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "first", step: 1 },
+					}),
+				);
+				const [first] = await env.store.due(at(T0), 10);
+				assert(first !== undefined, "expected the first incarnation");
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "second", step: 2 },
+					}),
+				);
+
+				await env.store.postpone(first.deliveryId, at(T2));
+				await expireClaims(env);
+
+				const [successor] = await env.store.due(at(T1), 10);
+				assert(
+					successor !== undefined &&
+						deepEqual(successor.payload, { kind: "second", step: 2 }),
+					"a late postponement of a replaced incarnation must not hide the successor",
+				);
+			}),
+		}),
+		{
+			name: "a postponement of an unknown, delivered, or dead-lettered incarnation changes nothing",
+			run: inEnv(async (env) => {
+				await env.run(async () => {
+					await env.store.schedule({
+						processName: "s",
+						key: "delivered",
+						dueAt: at(T0),
+						payload: { kind: "delivered" },
+					});
+					await env.store.schedule({
+						processName: "s",
+						key: "dead",
+						dueAt: at(T0),
+						payload: { kind: "dead" },
+					});
+				});
+				const polled = await env.store.due(at(T0), 10);
+				const delivered = polled.find((d) => d.key === "delivered");
+				const dead = polled.find((d) => d.key === "dead");
+				assert(
+					delivered !== undefined && dead !== undefined,
+					"expected both due deadlines",
+				);
+				await env.store.markDelivered([delivered.deliveryId]);
+				for (let i = 0; i < ceiling; i++) {
+					await env.store.markFailed(dead.deliveryId, new Error("boom"));
+				}
+
+				await env.store.postpone(delivered.deliveryId, at(T1));
+				await env.store.postpone(dead.deliveryId, at(T1));
+				await env.store.postpone("no-such-id", at(T1));
+
+				assertEqual(
+					(await env.store.due(at(T2), 10)).length,
+					0,
+					"a late postponement must not bring a deadline back",
+				);
+				const deadLetters = await env.store.deadLetters();
+				assertEqual(
+					deadLetters.length,
+					1,
+					"a late postponement must not change the dead-letter set",
+				);
+				assertEqual(
+					deadLetters[0]?.deliveryId,
+					dead.deliveryId,
+					"the dead letter must stay the incarnation that failed",
+				);
+			}),
+		},
+		gatedContractTest(claimExpiryGate, {
+			name: "a reschedule ends the postponement",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "first", step: 1 },
+					}),
+				);
+				const [first] = await env.store.due(at(T0), 10);
+				assert(first !== undefined, "expected the first incarnation");
+				await env.store.postpone(first.deliveryId, at(T2));
+
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "second", step: 2 },
+					}),
+				);
+				await expireClaims(env);
+
+				const [successor] = await env.store.due(at(T1), 10);
+				assert(
+					successor !== undefined && successor.deliveryId !== first.deliveryId,
+					"a reschedule must create an incarnation without the postponement",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a failure report keeps the postponement",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.postpone(polled.deliveryId, at(T2));
+
+				await env.store.markFailed(polled.deliveryId, new Error("boom"));
+				await expireClaims(env);
+
+				assertEqual(
+					(await env.store.due(at(T1), 10)).length,
+					0,
+					"a failure report must not end the postponement",
+				);
+				const [redelivered] = await env.store.due(at(T2), 10);
+				assertEqual(
+					redelivered?.attempts,
+					1,
+					"the failure report must count on the postponed deadline",
+				);
+			}),
+		}),
 		gatedContractTest(
 			{
 				capability: "providesRolledBackRuns",

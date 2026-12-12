@@ -1883,6 +1883,40 @@ describe("InProcessEventBus", () => {
 			]);
 		});
 
+		it("calls the observers of a class instance on that instance", async () => {
+			class RecordingObservers implements EventBusObservers {
+				readonly signals: string[] = [];
+				onSubscriptionThresholdExceeded(): void {
+					this.signals.push("subscription threshold exceeded");
+				}
+				onHandlerError(): void {
+					this.signals.push("handler error");
+				}
+				onPublishAborted(): void {
+					this.signals.push("publish aborted");
+				}
+			}
+			const observers = new RecordingObservers();
+			const bus = new InProcessEventBus<OrderEvent>({
+				maxSubscriptionsPerEventType: 1,
+				observers,
+			});
+
+			bus.subscribe("OrderCreated", () => {
+				throw new Error("handler failed");
+			});
+			bus.subscribe("OrderCreated", () => new Promise<void>(() => {}));
+			await expect(
+				bus.publish([created()], { timeoutMs: 30 }),
+			).rejects.toThrow();
+
+			expect(observers.signals).toEqual([
+				"subscription threshold exceeded",
+				"handler error",
+				"publish aborted",
+			]);
+		});
+
 		it("reports nothing when the abort finds every handler settled", async () => {
 			const controller = new AbortController();
 			let reported = false;

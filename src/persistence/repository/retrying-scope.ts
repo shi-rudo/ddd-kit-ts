@@ -1,4 +1,4 @@
-import { someChainRetryable } from "@shirudo/base-error";
+import { nearestRetryableMarker } from "../../errors/retryable-marker";
 import { abortReason } from "../../internal/async/abort";
 import { computeBackoffDelay } from "../../internal/async/backoff";
 import { sleepRejectingOnAbort } from "../../internal/async/sleep";
@@ -22,14 +22,18 @@ export interface RetryPolicy {
 	/** Ceiling for the backoff delay. Default `1000`ms. */
 	maxDelayMs?: number;
 	/**
-	 * Classifier deciding whether an error is worth retrying. Default
-	 * `someChainRetryable` of `@shirudo/base-error` (walks the cause chain for the loose
-	 * `retryable === true` marker, so a `ConcurrencyConflictError` matches
-	 * even when an adapter wraps it, unless its reason is
-	 * `version_unchanged`, which names a defect a retry repeats). Override
-	 * to add driver-specific
-	 * serialization codes (Postgres 40001, MySQL 1213, SQLite SQLITE_BUSY)
-	 * that your adapter has not mapped to a retryable kit error.
+	 * Classifier deciding whether an error is worth retrying. By default,
+	 * the nearest error in the cause chain that states a `retryable` marker
+	 * decides, and only `retryable: true` is retried. So a
+	 * `ConcurrencyConflictError` matches when an adapter wraps it in an
+	 * error without a marker, unless its reason is `version_unchanged`,
+	 * which names a defect a retry repeats. An error that states
+	 * `retryable: false` is not retried, whatever its cause states: a kit
+	 * wiring error with a retryable cause surfaces on the first attempt.
+	 * An error chain without a marker is not retried. Override to add
+	 * driver-specific serialization codes (Postgres 40001, MySQL 1213,
+	 * SQLite SQLITE_BUSY) that your adapter has not mapped to a retryable
+	 * kit error.
 	 *
 	 * Guarded like `onRetry`: a THROWING classifier counts as "not
 	 * retryable" and the transaction's ORIGINAL error surfaces, never the
@@ -126,7 +130,8 @@ export class RetryingTransactionScope<TCtx> implements TransactionScope<TCtx> {
 			this.baseDelayMs,
 		);
 		assertTimerDelay("RetryingTransactionScope", "maxDelayMs", this.maxDelayMs);
-		this.isRetryable = policy.isRetryable ?? someChainRetryable;
+		this.isRetryable =
+			policy.isRetryable ?? ((error) => nearestRetryableMarker(error) === true);
 		this.sleep = policy.sleep ?? defaultSleep;
 		this.random = policy.random ?? Math.random;
 		this.onRetry = policy.onRetry;
@@ -157,10 +162,9 @@ export class RetryingTransactionScope<TCtx> implements TransactionScope<TCtx> {
 				// Exhausted, or a failure retrying cannot fix: surface it
 				// unchanged so the caller keeps the original error type.
 				// The classifier itself is guarded like the onRetry observer
-				// below: a throwing classifier (a custom predicate bug, or
-				// the default someChainRetryable on a circular cause chain)
-				// must not replace the transaction's failure, so its throw
-				// counts as "not retryable" and the ORIGINAL error surfaces.
+				// below: a throwing classifier (a custom predicate bug) must
+				// not replace the transaction's failure, so its throw counts
+				// as "not retryable" and the ORIGINAL error surfaces.
 				if (attempt === maxAttempts || !isRetryableSafe(error)) {
 					throw error;
 				}

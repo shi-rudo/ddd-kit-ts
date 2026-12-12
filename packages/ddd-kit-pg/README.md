@@ -68,6 +68,16 @@ without an error. If your callback catches that failure and resolves, the scope
 rejects with `PgCommitRolledBackError`. Rethrow the failure, or run the statement
 in a savepoint.
 
+If no answer arrives for the `COMMIT`, for example because the connection
+fails, the scope rejects with `PgCommitOutcomeUnknownError` and destroys the
+connection. PostgreSQL possibly committed the transaction. Run the work again
+only if it is idempotent, or read the state first. `UnitOfWork` reports this
+case as a `CommitError` with `commitOutcome: "unknown"`. After a `COMMIT` that
+rolled back, and after a serialization failure or a deadlock at the `COMMIT`,
+the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
+the answer to the `COMMIT`, for example for a deferred constraint, reaches
+the caller unchanged, and its `commitOutcome` is `"unknown"`.
+
 ## The tables
 
 The package ships each table as a SQL file in `sql/`. Run the files that you need

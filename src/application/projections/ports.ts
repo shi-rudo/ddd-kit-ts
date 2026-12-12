@@ -123,10 +123,10 @@ export interface ProjectionCheckpointStore<TCtx = unknown> {
 	 * watermark for `(projection, identity)` is at or past
 	 * `position`. Runs OUTSIDE any transaction (a query-side poll).
 	 *
-	 * Pass the position of the LAST event your commit emitted: all
-	 * events of one commit share the `aggregateVersion`, so comparing
-	 * on the version alone would report "reached" while later events
-	 * of the same commit are still unapplied.
+	 * Pass the position of the LAST event your commit emitted. The events
+	 * of one commit of a state-stored aggregate share the
+	 * `aggregateVersion`, so a comparison on the version alone reports
+	 * "reached" while later events of the same commit are still unapplied.
 	 */
 	hasReached(
 		projection: string,

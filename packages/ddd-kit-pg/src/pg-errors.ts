@@ -1,5 +1,9 @@
 import { findInCauseChain } from "@shirudo/base-error";
-import { type AggregateIdentity, InfrastructureError } from "@shirudo/ddd-kit";
+import {
+	type AggregateIdentity,
+	type CommitOutcome,
+	InfrastructureError,
+} from "@shirudo/ddd-kit";
 
 /** PostgreSQL ended the transaction, and a new transaction can succeed. */
 const RETRYABLE_SQLSTATES: ReadonlySet<string> = new Set([
@@ -34,6 +38,8 @@ export class PgRetryableTransactionFailureError extends InfrastructureError<"PG_
  * callback caught the failure of that statement and resolved.
  */
 export class PgCommitRolledBackError extends InfrastructureError<"PG_COMMIT_ROLLED_BACK"> {
+	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
+
 	constructor() {
 		super({
 			code: "PG_COMMIT_ROLLED_BACK",
@@ -42,6 +48,27 @@ export class PgCommitRolledBackError extends InfrastructureError<"PG_COMMIT_ROLL
 				"statement failed inside the transaction, and the callback resolved. " +
 				"Rethrow the failure of a statement, or run the statement in a " +
 				"savepoint.",
+		});
+	}
+}
+
+/**
+ * No answer arrived for the `COMMIT` of a transaction, for example because the
+ * connection failed. PostgreSQL possibly committed the transaction, so its
+ * writes can be durable. The driver error is the `cause`.
+ */
+export class PgCommitOutcomeUnknownError extends InfrastructureError<"PG_COMMIT_OUTCOME_UNKNOWN"> {
+	readonly commitOutcome = "unknown" satisfies CommitOutcome;
+
+	constructor(options: { readonly cause: unknown }) {
+		super({
+			code: "PG_COMMIT_OUTCOME_UNKNOWN",
+			message:
+				"PgTransactionScope sent the COMMIT, and no answer arrived. " +
+				"PostgreSQL possibly committed the transaction, so its writes can be " +
+				"durable. Run the work again only if it is idempotent, or read the " +
+				"state first. The cause is the failure of the driver.",
+			cause: options.cause,
 		});
 	}
 }

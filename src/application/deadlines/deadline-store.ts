@@ -60,8 +60,8 @@ export interface DeadLetterDeadline<TPayload = unknown>
  *   payment" committed without its deadline is a process that never
  *   wakes up, and a deadline scheduled for a rolled-back state change
  *   is a ghost input.
- * - **`due`, `markDelivered`, `markFailed`, and `deadLetters` are the
- *   poll surface** and run out of band, in the consumer's loop.
+ * - **`due`, `markDelivered`, `markFailed`, `postpone`, and `deadLetters`
+ *   are the poll surface** and run out of band, in the consumer's loop.
  *
  * Delivery is at-least-once: a crash between processing and
  * `markDelivered` redelivers, so consumers make deadline handling
@@ -71,7 +71,9 @@ export interface DeadLetterDeadline<TPayload = unknown>
  * itself; bounded retries still matter, which is why failure tracking
  * is part of the port rather than an extension: report failed
  * deliveries via `markFailed`, and the store dead-letters a deadline
- * past its attempt ceiling.
+ * past its attempt ceiling. A deadline that failed and stays pending
+ * must not hold the head of the next page: the poll loop postpones it
+ * via `postpone`, and `due` returns the other deadlines in the meantime.
  *
  * Run one logical poller per store unless your adapter's `due` claims
  * records for competing pollers; the same rule as the outbox
@@ -117,7 +119,9 @@ export interface DeadlineStore<TPayload = unknown> {
 
 	/**
 	 * Up to `limit` deadlines with `dueAt <= now` that are neither
-	 * delivered nor dead-lettered, ordered by `dueAt` (earliest first;
+	 * delivered nor dead-lettered nor postponed beyond `now`. The order
+	 * is the time at which each deadline became deliverable: its `dueAt`,
+	 * or the end of its postponement when that is later (earliest first;
 	 * ties in scheduling order). A `limit` of `0` is legal and yields an
 	 * empty page (poll loops computing a remaining capacity may pass
 	 * it). `now` is a parameter on purpose: the poll loop owns the
@@ -162,6 +166,21 @@ export interface DeadlineStore<TPayload = unknown> {
 		error?: unknown,
 		context?: ExecutionContext,
 	): Promise<DeadLetterDeadline<TPayload> | undefined>;
+
+	/**
+	 * Postpones the incarnation: `due` does not return it before `until`.
+	 * The call counts no attempt and keeps `dueAt`. A later call replaces
+	 * the postponement, and `until` at or before `dueAt` ends it. A no-op
+	 * for unknown, delivered, replaced, and dead-lettered ids. A
+	 * reschedule creates an incarnation without a postponement. A failure
+	 * report keeps the postponement, also when it completes late. The
+	 * bundled processor always supplies `context`.
+	 */
+	postpone(
+		deliveryId: string,
+		until: Date,
+		context?: ExecutionContext,
+	): Promise<void>;
 
 	/**
 	 * Deadlines that exhausted their delivery attempts. Wire this to durable

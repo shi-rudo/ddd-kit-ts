@@ -370,19 +370,34 @@ Common repository errors:
 - `DuplicateAggregateError`: insert collided with an existing id; do not retry
   the same insert.
 
-For retry classification, use the cause-chain helpers from
-`@shirudo/base-error`:
+### Retry classification
+
+The kit has one rule: the nearest `retryable` marker in the cause chain
+decides. `nearestRetryableMarker` applies it:
 
 ```ts
-import { someChainRetryable } from "@shirudo/base-error";
+import { nearestRetryableMarker } from "@shirudo/ddd-kit";
 
-if (someChainRetryable(error)) {
+if (nearestRetryableMarker(error) === true) {
   return retryInFreshUnitOfWork();
 }
 ```
 
-`ConcurrencyConflictError` sets `retryable: true`, so it participates in that
-check even when wrapped.
+The function walks from the error to its causes. It returns the marker of
+the first error that states one, and `undefined` when no error states one.
+`ConcurrencyConflictError` sets `retryable: true`, so an error without a
+marker that wraps it is retryable. An error that states `retryable: false`
+overrules a retryable cause, because the wrapper knows more than its cause.
+A kit wiring error states `retryable: false`, so a wiring error with a
+retryable cause is not retried.
+
+`RetryingTransactionScope`, `OutboxDispatcher`, and `DeadlineProcessor` use
+this rule by default. The two delivery workers also treat a native
+`TimeoutError` as transient. `RetryingTransactionScope` does not: a timeout
+at the commit leaves the commit outcome unknown.
+
+`CommitError` and `RollbackError` take their marker from their cause; see
+[The commit outcome](./unit-of-work.md#the-commit-outcome).
 
 For logging, use `toJSON()` or `toLogObject()` on structured errors. Do not
 return technical messages or stack traces to clients.

@@ -124,6 +124,29 @@ raised it. `RetryingTransactionScope` calls it. A scope that opens one
 transaction per call ignores it. A scope that wraps another scope passes the
 options object on unchanged: a copy such as `{ signal }` drops the hook.
 
+A scope can reject after `fn` resolved although the commit is durable, for
+example when the connection fails after the scope sent the commit. A scope
+that knows how its commit ended states it: an error in the cause chain of the
+rejection carries a `commitOutcome` property. The type `CommitOutcome` has
+the two values. `"not-committed"` states that no write of the transaction is
+durable. `"unknown"` states that the writes can be durable.
+
+```ts
+import type { CommitOutcome } from "@shirudo/ddd-kit";
+
+class CommitWithoutAnswerError extends Error {
+  readonly commitOutcome = "unknown" satisfies CommitOutcome;
+}
+```
+
+Without that property, the nearest `retryable` marker in the cause chain of
+the rejection decides. `retryable: true` states that nothing committed, and
+each other rejection leaves the outcome unknown. So mark a rejection as
+retryable only when the transaction did not commit:
+`RetryingTransactionScope` runs the callback again after a retryable
+rejection. `UnitOfWork.run` reports the outcome as
+[`CommitError.commitOutcome`](/guide/unit-of-work#the-commit-outcome).
+
 `TCtx` is whatever your persistence layer exposes inside a transaction:
 Drizzle `tx`, Prisma `tx`, a Mongo session, or `undefined` for a fake test
 scope. Name it explicitly. A context-free scope should be
@@ -311,10 +334,13 @@ The envelope fields have a specific meaning:
 
 - `envelope.event.schemaVersion` is the event payload schema version used for upcasting.
 - `envelope.position.aggregateVersion` is the producing aggregate's state version at
-  commit time.
+  commit time. For an event-sourced aggregate, it is the stream position of
+  the event.
 - `envelope.position.commitSequence` is the zero-based order of that event within the
-  aggregate's commit batch.
+  aggregate's commit batch. It is always 0 for an event-sourced aggregate.
 - `envelope.position.commitSize` is the total number of events in that commit.
+  It is always 1 for an event-sourced aggregate: each event holds its own
+  version, so one `add` can carry successive versions of one source.
 - `envelope.position.previousEventfulAggregateVersion` links to the aggregate
   version of the immediately preceding eventful commit (`null` for the
   source's first eventful commit). State-only saves do not appear in this
@@ -579,7 +605,10 @@ const dispatcher = new OutboxDispatcher({
 `permanent` and safely conservative `unknown` failures do. The shared default
 walks the error cause chain, and the nearest marker decides: native
 `TimeoutError` and `retryable: true` are transient, while `retryable: false`
-is permanent. Unmapped errors remain unknown. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
+is permanent. Unmapped errors remain unknown. A sink that runs a unit of work
+can reject with a `CommitError` or a `RollbackError`. Each takes its marker
+from its cause, so a commit that failed with a retryable conflict is
+transient. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid value, the
 original delivery error remains the primary error, the failure counts as

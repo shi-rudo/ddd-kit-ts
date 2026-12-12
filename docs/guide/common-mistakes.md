@@ -547,7 +547,7 @@ buffered event run again, and one new subscription sends a hundred emails.
 
 Older pre-v3 advice said that strict `base-error` helpers could not see kit errors. That is no longer true.
 
-Kit errors now carry `code`, `category`, and `retryable`. Helpers such as `isStructuredError`, `isChainRetryable`, and `getFirstRetryableCause` work with kit errors. `RetryingTransactionScope` uses the tolerant `someChainRetryable(err)` helper so wrapped retryable errors still count.
+Kit errors now carry `code`, `category`, and `retryable`. Helpers such as `isStructuredError`, `isChainRetryable`, and `getFirstRetryableCause` work with kit errors. `RetryingTransactionScope` lets the nearest `retryable` marker in the cause chain decide, so a retryable error inside a wrapper without a marker still counts. See [Retry classification](./result-vs-throw.md#retry-classification).
 
 The practical point: do not collapse kit errors into plain strings or generic `Error` instances at the boundary where retry, redaction, or user-facing mapping still matters. Preserve the structured error as the cause or return it through the result path your application uses.
 

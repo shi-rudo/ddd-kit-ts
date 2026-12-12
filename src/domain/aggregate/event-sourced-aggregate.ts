@@ -1,6 +1,7 @@
 import { err, ok, type Result } from "@shirudo/result";
 import {
 	type DomainError,
+	directEventRecordingError,
 	directStateMutationError,
 	ForeignEventError,
 	foldReturnedNoStateError,
@@ -50,7 +51,8 @@ export type Fold<TState, TEvent extends AnyDomainEvent> = (
  * `setState()`, and the inherited `setState()` throws
  * `DIRECT_STATE_MUTATION`: the only way to change state is an event
  * folded through `apply()`, so the instance never runs ahead
- * of its stream.
+ * of its stream. The inherited `addDomainEvent()` throws
+ * `DIRECT_EVENT_RECORDING`, so the stream never runs ahead of the instance.
  *
  * `apply()` and `validateEvent()` throw `DomainError`-derived exceptions
  * on invariant violations. Subclasses override `validateEvent()` to
@@ -132,6 +134,15 @@ export abstract class EventSourcedAggregate<
 	 */
 	protected override setState(_newState: TState): void {
 		throw directStateMutationError({ identity: this.aggregateIdentity });
+	}
+
+	/**
+	 * Always throws `DIRECT_EVENT_RECORDING`. An event-sourced aggregate
+	 * records a new event only through `apply()`, where the fold changes the
+	 * state and the version advances with the event.
+	 */
+	protected override addDomainEvent(_event: PendingDomainEvent<TEvent>): void {
+		throw directEventRecordingError({ identity: this.aggregateIdentity });
 	}
 
 	/**

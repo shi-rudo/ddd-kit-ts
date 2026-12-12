@@ -1,4 +1,5 @@
 import type {
+	IdempotencyReconciliation,
 	LeasedIdempotencyClaim,
 	LeasedIdempotencyClaimHandle,
 	LeasedIdempotencyStore,
@@ -108,6 +109,32 @@ export function createLeasedIdempotencyStoreContractTests<TCtx>(
 		const claim = await stage(env, key, outcome);
 		await env.store.confirm(claim);
 		return claim;
+	};
+
+	const expiredPendingClaim = async (
+		env: LeasedIdempotencyStoreContractEnvironment<TCtx>,
+		key: string,
+	): Promise<LeasedIdempotencyClaimHandle> => {
+		const claim = claimedHandle(
+			await env.run((ctx) => env.store.claim(ctx, key, "fp-1")),
+			"a fresh key must be claimed",
+		);
+		await env.expireLease(claim);
+		return claim;
+	};
+
+	const reconciliationOfExpiredStagedOutcome = async (
+		env: LeasedIdempotencyStoreContractEnvironment<TCtx>,
+		key: string,
+		outcome: unknown,
+	): Promise<IdempotencyReconciliation> => {
+		await env.expireLease(await stage(env, key, outcome));
+		const claim = await env.run((ctx) => env.store.claim(ctx, key, "fp-1"));
+		assert(
+			claim.status === "reconciliation-required",
+			"the staged outcome must expose its reconciliation receipt",
+		);
+		return claim.reconciliation;
 	};
 
 	return [
@@ -377,6 +404,152 @@ export function createLeasedIdempotencyStoreContractTests<TCtx>(
 					claim.status,
 					"claimed",
 					"an abandoned staged outcome must be claimable again",
+				);
+			}),
+		},
+		{
+			name: "a stale abandon does not release the pending claim of its successor",
+			run: inEnv(async (env) => {
+				const stale = await expiredPendingClaim(env, "key-1");
+				claimedHandle(
+					await env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+					"an expired pending claim must be reclaimed",
+				);
+
+				await env.store.abandon(stale);
+
+				const rejection = await captureRejection(
+					env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+				);
+				assertChainContainsKitError(
+					rejection,
+					["IDEMPOTENCY_IN_FLIGHT"],
+					"a stale abandon must not release the pending claim of its successor",
+				);
+			}),
+		},
+		{
+			name: "a stale abandon does not release the staged outcome of its successor",
+			run: inEnv(async (env) => {
+				const stale = await expiredPendingClaim(env, "key-1");
+				const successor = await stage(env, "key-1", "successor");
+
+				await env.store.abandon(stale);
+				await env.store.confirm(successor);
+
+				const replay = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assert(
+					replay.status === "completed" && replay.outcome === "successor",
+					"a stale abandon must not release the staged outcome of its successor",
+				);
+			}),
+		},
+		{
+			name: "a stale confirm does not confirm the staged outcome of its successor",
+			run: inEnv(async (env) => {
+				const stale = await expiredPendingClaim(env, "key-1");
+				await stage(env, "key-1", "uncommitted");
+
+				await env.store.confirm(stale);
+
+				const rejection = await captureRejection(
+					env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+				);
+				assertChainContainsKitError(
+					rejection,
+					["IDEMPOTENCY_IN_FLIGHT"],
+					"a stale confirm must not make the staged outcome of its successor replayable",
+				);
+			}),
+		},
+		{
+			name: "a stale renew rejects and does not extend the lease of its successor",
+			run: inEnv(async (env) => {
+				const stale = await expiredPendingClaim(env, "key-1");
+				const successor = claimedHandle(
+					await env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+					"an expired pending claim must be reclaimed",
+				);
+				const successorExpiry = new Date(successor.lease.expiresAt).getTime();
+				await env.advanceTimeTo(new Date(successorExpiry - 1));
+
+				const rejection = await captureRejection(env.store.renew(stale));
+
+				assertChainContainsKitError(
+					rejection,
+					["IDEMPOTENCY_CLAIM_LOST"],
+					"a stale renew must reject with IdempotencyClaimLostError",
+				);
+				await env.advanceTimeTo(new Date(successorExpiry + 1));
+				const claim = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assertEqual(
+					claim.status,
+					"claimed",
+					"a stale renew must not extend the lease of its successor",
+				);
+			}),
+		},
+		// The port does not say whether a stale reconciliation receipt rejects or
+		// is a no-op, so the two tests assert the state of the key only.
+		{
+			name: "a stale reconciliation receipt does not confirm the staged outcome of its successor",
+			run: inEnv(async (env) => {
+				const stale = await reconciliationOfExpiredStagedOutcome(
+					env,
+					"key-1",
+					"first",
+				);
+				await env.store.reconcile(stale, "not-committed");
+				const current = await reconciliationOfExpiredStagedOutcome(
+					env,
+					"key-1",
+					"successor",
+				);
+
+				await captureRejection(env.store.reconcile(stale, "committed"));
+
+				const claim = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assertEqual(
+					claim.status,
+					"reconciliation-required",
+					"a stale reconciliation receipt must not confirm the staged outcome of its successor",
+				);
+				await env.store.reconcile(current, "committed");
+				const replay = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assert(
+					replay.status === "completed" && replay.outcome === "successor",
+					"the current receipt must still settle the key after a stale reconciliation",
+				);
+			}),
+		},
+		{
+			name: "a stale reconciliation receipt does not release the staged outcome of its successor",
+			run: inEnv(async (env) => {
+				const stale = await reconciliationOfExpiredStagedOutcome(
+					env,
+					"key-1",
+					"first",
+				);
+				await env.store.reconcile(stale, "not-committed");
+				await reconciliationOfExpiredStagedOutcome(env, "key-1", "successor");
+
+				await captureRejection(env.store.reconcile(stale, "not-committed"));
+
+				const claim = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assertEqual(
+					claim.status,
+					"reconciliation-required",
+					"a stale reconciliation receipt must not release the staged outcome of its successor",
 				);
 			}),
 		},

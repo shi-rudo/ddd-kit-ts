@@ -255,6 +255,7 @@ const INDEX_SURFACE = [
 	"isPositionAfter",
 	"isWiringErrorLike",
 	"mergeMetadata",
+	"nearestRetryableMarker",
 	"outboxWriterAcceptingEventLoss",
 	"pinTargetVersion",
 	"projectionFromHandlers",

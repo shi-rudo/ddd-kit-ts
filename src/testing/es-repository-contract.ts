@@ -208,6 +208,47 @@ export function createEsRepositoryContractTests<
 			}),
 		},
 		{
+			name: "committed outbox envelopes carry the stream position of each event",
+			run: inEnvironment(async (environment) => {
+				// A projection rebuilt from the stream composes this position.
+				// The outbox must carry the same one, or the rebuilt projection
+				// rejects the records that were pending at the rebuild.
+				const aggregate = harness.createAggregate();
+				harness.mutate(aggregate);
+				harness.mutate(aggregate);
+
+				await environment.run(async ({ repository }) => {
+					repository.add(aggregate);
+				});
+
+				const stream = await environment.committedStreamEvents(
+					streamFor(aggregate.id),
+					readAll,
+				);
+				assertEqual(
+					stream.events.length,
+					3,
+					"the stream must contain the creation event and both mutations",
+				);
+				const outboxPositions = new Map(
+					(await environment.committedOutboxEvents()).map(
+						({ event, position }) => [event.eventId, position],
+					),
+				);
+				stream.events.forEach((event, index) => {
+					assert(
+						deepEqual(outboxPositions.get(event.eventId), {
+							aggregateVersion: index + 1,
+							commitSequence: 0,
+							commitSize: 1,
+							previousEventfulAggregateVersion: index === 0 ? null : index,
+						}),
+						"each outbox envelope must carry the stream position of its event, as a commit of one event",
+					);
+				});
+			}),
+		},
+		{
 			name: "MANDATORY stale append: writer B conflicts after writer A commits and appends no prefix",
 			run: inEnvironment(async (environment) => {
 				const seeded = await seed(environment);

@@ -139,6 +139,20 @@ The library does not emit creation events automatically. Some bounded contexts c
 
 `StateStoredAggregate` and `EventSourcedAggregate` use protected constructors, so application code cannot call `new Order(...)` directly. The factory is the public construction API.
 
+The factory above belongs to a `StateStoredAggregate`: the constructor receives the first state, and `addDomainEvent` records the birth event. The factory of an `EventSourcedAggregate` records the birth event through `apply(...)`, and the fold builds the first state from it:
+
+```ts
+static place(id: OrderId, customerId: string): Order {
+  const order = new Order(id, blankInitialState);
+
+  order.apply(order.createEvent("OrderPlaced", { customerId }));
+
+  return order;
+}
+```
+
+On an `EventSourcedAggregate`, `addDomainEvent` throws `DIRECT_EVENT_RECORDING`. It would record an event that the state and the version do not show, and the next load from the stream would give a different aggregate.
+
 This is the aggregate-root version of the Factory Method pattern. Vernon describes factories as the place to create whole, valid aggregates. A standalone factory class can still make sense when construction needs dependencies the aggregate should not know about, but most aggregates only need a named static method on the root.
 
 <a id="reconstitution-loading-existing-aggregates-from-persistence"></a>
