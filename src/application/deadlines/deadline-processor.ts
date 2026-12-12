@@ -171,9 +171,9 @@ export interface DeadlineProcessorOptions<TPayload> {
  *   If a postponement ends while the pass runs, the deadline waits for the
  *   next pass, and that pass returns `"stopped"` without a backoff step.
  * - **Reentrancy-safe.** A `drainOnce` call while a pass is in flight
- *   joins that pass instead of starting a competing poll (overlapping
- *   cron ticks would double-deliver); a joining call still honors its
- *   own signal.
+ *   starts no competing poll (overlapping cron ticks would
+ *   double-deliver). It waits for the next pass, which starts when the
+ *   pass in flight ends; a waiting call still honors its own signal.
  * - **At-least-once.** A crash or ack failure after handling
  *   redelivers; handlers stay idempotent (the guide shows the
  *   idempotency-store wiring). Delivered deadlines are acknowledged in

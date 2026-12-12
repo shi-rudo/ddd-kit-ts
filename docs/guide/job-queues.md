@@ -122,10 +122,10 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   at a time, in all processes. The policies `stately` and `exclusive` do not
   fit: they refuse a job while another job waits.
 - **One dispatcher runs one pass at a time.** A call of `drainOnce` during a
-  pass of the same dispatcher joins that pass and starts no new read. A record
-  that a commit stored after the last read of that pass stays pending until
-  the next job. So keep the default `localConcurrency` of 1 for the worker of
-  a dispatcher, or keep a schedule that sends a job at a fixed interval.
+  pass of the same dispatcher starts no competing read. The call waits for
+  the next pass, which starts when the pass in flight ends. All the calls
+  that arrive during one pass share the next pass. So each job gets a read
+  that starts after the job started, also with a `localConcurrency` above 1.
 
 ## pg-boss carries the events behind the outbox
 

@@ -506,7 +506,7 @@ describe("OutboxDispatcher", () => {
 		expect(await inner.deadLetters()).toHaveLength(0);
 	});
 
-	it("a drainOnce call during an in-flight pass joins it instead of double-delivering", async () => {
+	it("a drainOnce call during an in-flight pass waits for the next pass instead of double-delivering", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>();
 		await outbox.add([makeCommitted(1), makeCommitted(2)]);
 		let release!: () => void;
@@ -528,8 +528,8 @@ describe("OutboxDispatcher", () => {
 
 		expect(await first).toBe("drained");
 		expect(await second).toBe("drained");
-		// One pass, one delivery each: the joining call started no
-		// competing poll over the same un-acked records.
+		// One delivery each: the waiting call started no competing poll
+		// over the same un-acked records.
 		expect(delivered).toEqual([1, 2]);
 		expect(await outbox.getPending(10)).toHaveLength(0);
 	});
@@ -1059,6 +1059,156 @@ describe("OutboxDispatcher", () => {
 			});
 			await expect(dispatcher.drainOnce()).resolves.toBe("stopped");
 			expect(pollErrors).toHaveLength(1);
+		});
+
+		/** An outbox whose first read takes its page and returns it at `releaseFirstRead`. */
+		function withHeldFirstRead(inner: InMemoryOutbox<TestEvent>) {
+			let reads = 0;
+			let releaseFirstRead = () => {};
+			const firstReadMayReturn = new Promise<void>((resolve) => {
+				releaseFirstRead = resolve;
+			});
+			let firstReadTookItsPage = () => {};
+			const firstReadTaken = new Promise<void>((resolve) => {
+				firstReadTookItsPage = resolve;
+			});
+			const outbox = interceptOutbox(inner, {
+				getPending: async (limit) => {
+					reads += 1;
+					const page = await inner.getPending(limit);
+					if (reads === 1) {
+						firstReadTookItsPage();
+						await firstReadMayReturn;
+					}
+					return page;
+				},
+			});
+			return { outbox, reads: () => reads, firstReadTaken, releaseFirstRead };
+		}
+
+		const discardingSink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		it("delivers a record that a commit stored after the last read of a pass, before a call that arrived after the commit answers", async () => {
+			const inner = new InMemoryOutbox<TestEvent>();
+			const { outbox, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(inner);
+			const delivered: number[] = [];
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: async (record) => {
+						delivered.push(record.event.payload.n);
+					},
+				},
+			});
+			const passThatReadBeforeTheCommit = dispatcher.drainOnce();
+			await firstReadTaken;
+			await inner.add([makeCommitted(1)]);
+
+			const callAfterTheCommit = dispatcher.drainOnce();
+			releaseFirstRead();
+
+			expect(await callAfterTheCommit).toBe("drained");
+			expect(delivered).toEqual([1]);
+			expect(await passThatReadBeforeTheCommit).toBe("drained");
+		});
+
+		it("runs one next pass for all the calls that arrive during a pass", async () => {
+			const { outbox, reads, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(new InMemoryOutbox<TestEvent>());
+			const dispatcher = fastDispatcher({ outbox, sink: discardingSink });
+			const first = dispatcher.drainOnce();
+			await firstReadTaken;
+
+			const duringThePass = [
+				dispatcher.drainOnce(),
+				dispatcher.drainOnce(),
+				dispatcher.drainOnce(),
+			];
+			releaseFirstRead();
+
+			expect(await Promise.all([first, ...duringThePass])).toEqual([
+				"drained",
+				"drained",
+				"drained",
+				"drained",
+			]);
+			expect(reads()).toBe(2);
+		});
+
+		it("starts no read for a waiting call while the pass in flight runs", async () => {
+			const { outbox, reads, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(new InMemoryOutbox<TestEvent>());
+			const dispatcher = fastDispatcher({ outbox, sink: discardingSink });
+			const first = dispatcher.drainOnce();
+			await firstReadTaken;
+
+			const waiting = dispatcher.drainOnce();
+			await new Promise((resolve) => setTimeout(resolve, 5));
+			const readsWhileThePassRuns = reads();
+			releaseFirstRead();
+			await Promise.all([first, waiting]);
+
+			expect(readsWhileThePassRuns).toBe(1);
+		});
+
+		it("answers stopped to a call with an aborted signal during a pass, and runs the next pass for the call after it", async () => {
+			const { outbox, reads, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(new InMemoryOutbox<TestEvent>());
+			const dispatcher = fastDispatcher({ outbox, sink: discardingSink });
+			const first = dispatcher.drainOnce();
+			await firstReadTaken;
+
+			const aborted = await dispatcher.drainOnce(AbortSignal.abort());
+			const callAfterIt = dispatcher.drainOnce();
+			releaseFirstRead();
+			await first;
+
+			expect(aborted).toBe("stopped");
+			expect(await callAfterIt).toBe("drained");
+			expect(reads()).toBe(2);
+		});
+
+		it("answers stopped to a waiting call whose signal aborts, and runs the next pass for the other calls", async () => {
+			const inner = new InMemoryOutbox<TestEvent>();
+			const { outbox, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(inner);
+			const dispatcher = fastDispatcher({ outbox, sink: discardingSink });
+			const first = dispatcher.drainOnce();
+			await firstReadTaken;
+			await inner.add([makeCommitted(1)]);
+			const stays = dispatcher.drainOnce();
+			const stop = new AbortController();
+			const leaves = dispatcher.drainOnce(stop.signal);
+
+			stop.abort();
+
+			expect(await leaves).toBe("stopped");
+			releaseFirstRead();
+			await first;
+			expect(await stays).toBe("drained");
+			expect(await inner.getPending()).toHaveLength(0);
+		});
+
+		it("answers stopped, not drained, to a waiting call when the first waiting call aborts before the next pass", async () => {
+			const inner = new InMemoryOutbox<TestEvent>();
+			const { outbox, firstReadTaken, releaseFirstRead } =
+				withHeldFirstRead(inner);
+			const dispatcher = fastDispatcher({ outbox, sink: discardingSink });
+			const first = dispatcher.drainOnce();
+			await firstReadTaken;
+			await inner.add([makeCommitted(1)]);
+			const stop = new AbortController();
+			const firstWaiting = dispatcher.drainOnce(stop.signal);
+			const secondWaiting = dispatcher.drainOnce();
+
+			stop.abort();
+			releaseFirstRead();
+
+			expect(await firstWaiting).toBe("stopped");
+			expect(await secondWaiting).toBe("stopped");
+			await first;
+			expect(await inner.getPending()).toHaveLength(1);
 		});
 	});
 });

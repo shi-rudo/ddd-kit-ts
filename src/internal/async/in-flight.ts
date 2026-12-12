@@ -1,5 +1,5 @@
 /**
- * Awaits an in-flight pass on behalf of a joining caller without
+ * Awaits a shared pass on behalf of a joining caller without
  * letting a signal-less pass hold the joiner hostage: on the joiner's
  * abort this resolves `"stopped"` and leaves the pass running for its
  * owner. The pass promise must never reject (the pollers' documented

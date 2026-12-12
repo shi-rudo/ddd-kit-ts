@@ -155,8 +155,8 @@ describe("drainOnJob", () => {
 			},
 		};
 		await running.boss.createQueue("drain-outbox");
-		// Two dispatchers stand for two processes. One dispatcher joins its own
-		// pass and needs no claim.
+		// Two dispatchers stand for two processes. One dispatcher runs one pass
+		// at a time and needs no claim.
 		await running.boss.work(
 			"drain-outbox",
 			fastPolling,
@@ -181,6 +181,60 @@ describe("drainOnJob", () => {
 			.toEqual(["completed", "completed"]);
 		expect(deliveredByTheOtherPass).toHaveLength(2);
 		expect([...delivered].sort()).toEqual(["event-1", "event-2", "event-3"]);
+		expect(await outbox.getPending()).toEqual([]);
+	});
+
+	it("delivers an event that a commit stored after the last read of a pass, when a second job of the same worker arrives during that pass", async () => {
+		const { outbox, addEvents, dispatcherTo } = await openOutbox();
+		let releaseFirstRead = () => {};
+		const firstReadMayReturn = new Promise<void>((resolve) => {
+			releaseFirstRead = resolve;
+		});
+		let firstReadTookItsPage = () => {};
+		const firstReadTaken = new Promise<void>((resolve) => {
+			firstReadTookItsPage = resolve;
+		});
+		let reads = 0;
+		const readPending = outbox.getPending.bind(outbox);
+		outbox.getPending = async (...args: Parameters<typeof readPending>) => {
+			reads += 1;
+			const page = await readPending(...args);
+			if (reads === 1) {
+				firstReadTookItsPage();
+				await firstReadMayReturn;
+			}
+			return page;
+		};
+		const delivered: string[] = [];
+		const drain = drainOnJob(
+			dispatcherTo({
+				publish: async (record) => {
+					delivered.push(record.event.eventId);
+				},
+			}),
+		);
+		let startedJobs = 0;
+		await running.boss.createQueue("drain-outbox");
+		await running.boss.work(
+			"drain-outbox",
+			{ ...fastPolling, localConcurrency: 2 },
+			(jobs) => {
+				startedJobs += 1;
+				return drain(jobs);
+			},
+		);
+		await running.boss.send("drain-outbox");
+		await firstReadTaken;
+		await addEvents("event-1");
+
+		await running.boss.send("drain-outbox");
+		await expect.poll(() => startedJobs, { timeout: 4_000 }).toBe(2);
+		releaseFirstRead();
+
+		await expect
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
+			.toEqual(["completed", "completed"]);
+		expect(delivered).toEqual(["event-1"]);
 		expect(await outbox.getPending()).toEqual([]);
 	});
 
