@@ -390,7 +390,7 @@ export const restaurants = defineRepository<ForStoringRestaurants>()({
 				remove: deleteMenuItems,
 			},
 			menu_item_allergens: {
-				references: ["menu_items"],
+				references: { menu_items: (row) => row.itemId },
 				key: (row) => [row.itemId, row.allergen],
 				insert: insertMenuItemAllergens,
 				remove: deleteMenuItemAllergens,

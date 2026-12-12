@@ -564,4 +564,20 @@ describe("childRowChanges keys", () => {
 		expect(diff).toThrow(/"order_lines"/);
 		expect(diff).toThrow(/NaN \(number\)/);
 	});
+
+	it("leaves referencedTable out of the details of an invalid key that the key function gives", () => {
+		const diff = () =>
+			childRowChanges({
+				table: "order_lines",
+				baseline: undefined,
+				current: [{ lineId: Number.NaN }],
+				key: (row) => row.lineId,
+			});
+
+		expect(diff).toThrow(
+			expect.objectContaining({
+				details: expect.not.objectContaining({ referencedTable: undefined }),
+			}),
+		);
+	});
 });
