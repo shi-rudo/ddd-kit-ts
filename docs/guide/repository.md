@@ -691,9 +691,9 @@ name. An entry has these properties:
   structural equality of the package.
 - `references` holds one function for each child table that a foreign key of
   this table points to, by the name of that table. The function gives the key
-  of the referenced row. For a row that references no row, it gives `null` or
-  `undefined`. The root row is never an entry, because each child table
-  belongs to it.
+  of the referenced row, as the `key` function of the referenced table gives
+  it. For a row that references no row, it gives `null` or `undefined`. The
+  root row is never an entry, because each child table belongs to it.
 - `removalCascade` selects what removes the rows at the removal of the
   aggregate. The default is `"definition"`.
 
@@ -744,6 +744,33 @@ unchanged root row, select the statement with `rootChanged`.
 
 The child statements do not read the change set. The flush calls each of them
 with its rows.
+
+### The check of the references
+
+A row can reference a child row that the aggregate does not hold. An example
+is an aggregate that removes a row while a row of another table references
+it. The foreign key then rejects the write, or a cascade removes the row that
+references the removed row.
+
+The kit finds this fault before the first statement. For each current row, it
+calls each function of `references`. It then looks for the key that the
+function gives in the current rows of the referenced table. If no current row
+has that key, the change set names the reference in
+`missingReferencedChildRows`.
+
+If that list has an entry, the flush of an add or of an update throws the
+wiring error `MISSING_REFERENCED_CHILD_ROW` and runs no statement.
+`details.table` and `details.key` name the row. `details.referencedTable` and
+`details.referencedKey` name the row that the aggregate does not hold.
+`details.count` is the count of the entries. `mapError` does not receive this
+error.
+
+The kit does not check a function that gives `null` or `undefined`.
+
+A remove does not read the list, and the load of an aggregate calls no
+function of `references`. A use case can thus load an aggregate that has such
+a reference. It can then correct the aggregate, or it can remove the
+aggregate.
 
 ### The statement order
 
@@ -828,6 +855,16 @@ the wiring error `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`,
 an object, or an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name
 the table.
 
+A function of `references` can return a value that is no key and that is not
+`null` or `undefined`. The kit then throws `INVALID_CHILD_ROW_KEY` too.
+`details.table` names the table of the function, and
+`details.referencedTable` names the referenced table.
+
+A current row can reference a child row that the aggregate does not hold. The
+flush of an add or of an update then throws the wiring error
+`MISSING_REFERENCED_CHILD_ROW`. See
+[The check of the references](#the-check-of-the-references).
+
 The compiler compares the tables of `rows` with the tables of `children`. The
 kit makes the same comparison each time it calls `rows`. It throws the wiring
 error `INVALID_RELATIONAL_ROWS` with one of these values of `details.reason`:
@@ -869,7 +906,8 @@ The flush reads only a change set that the `persistence` of the same
 definition derived. A repository definition that spreads the result and then
 sets its own `persistence` breaks this rule. The flush then throws the wiring
 error `INVALID_RELATIONAL_CHANGE_SET` and runs no statement. `details.missing`
-names the absent part, for example `root` or `children.menu_items`.
+names the absent part, for example `root`, `children.menu_items`, or
+`missingReferencedChildRows`.
 
 ### Limits
 
@@ -905,15 +943,23 @@ names the absent part, for example `root` or `children.menu_items`.
   last. If a new row or a changed row takes a unique value of that removed
   row in the same write, the statement fails. PostgreSQL gives the error
   `23505`. Make the constraint `DEFERRABLE INITIALLY DEFERRED`.
+- **The check of the references needs the key of the referenced table.** The
+  kit compares the result of a function of `references` with the keys of the
+  referenced table. The foreign key must thus point to the columns that the
+  `key` function of the referenced table reads. If the foreign key points to
+  other columns, the function cannot give that key. The function must then
+  return `undefined`. The reference then gives the reference order only, and
+  the kit does not check it.
 - **A cascade between two child tables can remove a row that the aggregate
-  holds.** The fault needs an aggregate that removes a row while a row of
-  another table references it. Without a cascade, the foreign key rejects
-  that update. PostgreSQL gives the error `23503`. With `ON DELETE CASCADE`,
-  the database removes the row that references the removed row, and the
-  update gives no error. The store then does not hold a row that the
-  aggregate holds. Give a foreign key between two child tables no cascade.
-  Only a table with the `removalCascade` `"schema"` that references a table
-  with the `removalCascade` `"definition"` needs that cascade.
+  holds, if the kit does not check the reference.** The kit does not check a
+  reference whose function gives `null` or `undefined`. The fault needs an
+  aggregate that removes a row while a row of another table references it.
+  Without a cascade, the foreign key rejects that update. PostgreSQL gives the
+  error `23503`. With `ON DELETE CASCADE`, the database removes the row that
+  references the removed row, and the update gives no error. The store then
+  does not hold a row that the aggregate holds. Give such a foreign key no
+  cascade. Only a table with the `removalCascade` `"schema"` that references a
+  table with the `removalCascade` `"definition"` needs that cascade.
 - **`removalCascade: "schema"` needs the cascade in the schema.** If a
   foreign key of the table has no cascade, the statement that removes the
   referenced row fails on that foreign key. That statement is the root remove,
