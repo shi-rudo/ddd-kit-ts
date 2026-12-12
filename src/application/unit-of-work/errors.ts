@@ -412,7 +412,7 @@ export function missingReferencedChildRowError(
 			`the child table "${referencedTable}". The aggregate holds no row ` +
 			"with that key. " +
 			(count > 1
-				? `The change set names ${count} such rows in ` +
+				? `The change set names ${count} such references in ` +
 					"`missingReferencedChildRows`. "
 				: "") +
 			"Remove the reference, or keep the referenced row. If the aggregate " +
@@ -443,7 +443,7 @@ export interface MissingReferencedChildRowErrorOptions {
 	readonly referencedTable: string;
 	/** The key that no current row of `referencedTable` has. */
 	readonly referencedKey: ChildRowKey;
-	/** The count of the missing referenced child rows of the change set. */
+	/** The count of the entries of `missingReferencedChildRows`. */
 	readonly count: number;
 }
 

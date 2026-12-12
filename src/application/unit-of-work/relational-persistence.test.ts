@@ -2274,6 +2274,22 @@ describe("relationalPersistence: the flush of a missing referenced child row", (
 		});
 	});
 
+	it("states the count in the message as a count of references", async () => {
+		const { definition } = recordingOrderPersistence();
+		const order = newOrder({ lines: [], discounts: [eelLoyal, tunaSpring] });
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "add", { current: order }),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			message: expect.stringMatching(/\b2 such references\b/),
+		});
+	});
+
 	it("throws MISSING_REFERENCED_CHILD_ROW for an update of an aggregate that held the fault at the baseline, and runs no statement", async () => {
 		const { definition, calls } = recordingOrderPersistence();
 		const state = { lines: [tuna], discounts: [eelLoyal] };
