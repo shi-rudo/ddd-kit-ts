@@ -2187,6 +2187,20 @@ describe("relationalPersistence: the missing referenced child rows of the change
 			);
 		},
 	);
+
+	it("states both tables and the received value in the message of an invalid key of a references function", () => {
+		const { persistence } = recordingOrderPersistence({
+			referencedLine: () => Number.NaN,
+		}).definition;
+		const order = newOrder({ discounts: [tunaSpring] });
+
+		const derive = () => persistence.changes(undefined, order, "new");
+
+		expect(derive).toThrow(/references function/);
+		expect(derive).toThrow(/"order_line_discounts"/);
+		expect(derive).toThrow(/"order_lines"/);
+		expect(derive).toThrow(/NaN \(number\)/);
+	});
 });
 
 describe("relationalPersistence: the flush of a missing referenced child row", () => {
