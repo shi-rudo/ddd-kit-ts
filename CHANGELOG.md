@@ -530,10 +530,10 @@ immutable. Run one kit version per process during a cutover.
     `removalCascade` `"definition"` must have `lock`. Without it, the
     definition throws a `TypeError` when it is built.
   - The definition throws a `TypeError` when it is built for a
-    `references` that is no object, for an entry of `references` that is no
-    function, for a reference to a table that `children` does not have, for
-    references that form a cycle, for a referenced table without an
-    `update` statement, and for an unknown `removalCascade` value. The
+    `references` that is no plain object, for an entry of `references` that
+    is no function, for a reference to a table that `children` does not
+    have, for references that form a cycle, for a referenced table without
+    an `update` statement, and for an unknown `removalCascade` value. The
     compiler rejects a reference to an unknown table, a table that
     references itself, and a function of `references` whose result is no
     key.

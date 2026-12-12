@@ -838,7 +838,8 @@ The lock is one more statement for each remove that removes child rows.
 If a definition has one of these faults, `relationalPersistence` throws a
 `TypeError` at build time:
 
-- `references` is no object, or an entry of `references` is no function.
+- `references` is no plain object, or an entry of `references` is no
+  function.
 - A table references a table that `children` does not have.
 - The references form a cycle.
 - A table references a table that has no `update` statement.

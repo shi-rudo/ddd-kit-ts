@@ -2492,6 +2492,19 @@ describe("relationalPersistence: the reference order", () => {
 		["a list of table names", ["b_rows"], "an array"],
 		["a text", "b_rows", 'a value of the type "string"'],
 		["a function", () => 1, 'a value of the type "function"'],
+		[
+			"a Map",
+			new Map([["b_rows", () => 1]]),
+			"an object that is no plain object",
+		],
+		["a Date", new Date(0), "an object that is no plain object"],
+		[
+			"an instance of a class",
+			new (class References {
+				readonly b_rows = () => 1;
+			})(),
+			"an object that is no plain object",
+		],
 	])(
 		"rejects references that is %s, when the definition is built",
 		(_case, references, received) => {
@@ -2521,11 +2534,42 @@ describe("relationalPersistence: the reference order", () => {
 
 			expect(define).toThrow(
 				new TypeError(
-					`relationalPersistence: the references of the child table "a_rows" is ${received}. It must be an object that holds one function for each referenced child table, by the name of that table.`,
+					`relationalPersistence: the references of the child table "a_rows" is ${received}. It must be a plain object that holds one function for each referenced child table, by the name of that table.`,
 				),
 			);
 		},
 	);
+
+	it("takes references that is an object without a prototype", () => {
+		const references = Object.assign(Object.create(null), {
+			b_rows: (row: { readonly id: number }) => row.id,
+		});
+
+		const define = () =>
+			relationalPersistence<Order, Transaction>()({
+				rows: (order: Order) => ({
+					root: { orderId: order.id },
+					children: { a_rows: [{ id: 1 }], b_rows: [{ id: 1 }] },
+				}),
+				root: noRootStatements,
+				children: {
+					a_rows: {
+						references,
+						key: (row) => row.id,
+						insert: noStatement,
+						remove: matchEachRow,
+					},
+					b_rows: {
+						key: (row) => row.id,
+						insert: noStatement,
+						update: matchEachRow,
+						remove: matchEachRow,
+					},
+				},
+			});
+
+		expect(define).not.toThrow();
+	});
 
 	it.each([
 		["a table name", "b_rows"],

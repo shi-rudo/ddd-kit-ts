@@ -296,7 +296,7 @@ interface ReadChildTableReference {
  * Reads each child table one time and gives the tables in reference order.
  *
  * @throws TypeError if a table has an unknown `removalCascade`, if
- * `references` is no object or holds an entry that is no function, if a
+ * `references` is no plain object or holds an entry that is no function, if a
  * reference names no child table, if the references form a cycle, or if a
  * referenced table has no update statement.
  */
@@ -383,7 +383,7 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
 /**
  * The `references` of one child table, by the name of the referenced table.
  *
- * @throws TypeError if `references` is no object, or if an entry is no
+ * @throws TypeError if `references` is no plain object, or if an entry is no
  * function. The compiler finds both faults. A definition without types has
  * only this check.
  */
@@ -392,12 +392,10 @@ function referenceFunctionsOf(
 	table: ChildTable<never, never, string>,
 ): Readonly<Record<string, unknown>> {
 	const references: unknown = table.references ?? {};
-	if (typeof references !== "object" || Array.isArray(references)) {
-		const received = Array.isArray(references)
-			? "an array"
-			: `a value of the type "${typeof references}"`;
+	const received = notAPlainObject(references);
+	if (received !== undefined) {
 		throw new TypeError(
-			`relationalPersistence: the references of the child table "${name}" is ${received}. It must be an object that holds one function for each referenced child table, by the name of that table.`,
+			`relationalPersistence: the references of the child table "${name}" is ${received}. It must be a plain object that holds one function for each referenced child table, by the name of that table.`,
 		);
 	}
 	for (const [referenced, referencedKey] of Object.entries(
@@ -410,6 +408,22 @@ function referenceFunctionsOf(
 		}
 	}
 	return references as Readonly<Record<string, unknown>>;
+}
+
+/**
+ * What `value` is, if it is no plain object. A `Map` or an instance of a
+ * class gives no entry for a table, so the table would lose its references
+ * without an error.
+ */
+function notAPlainObject(value: unknown): string | undefined {
+	if (Array.isArray(value)) return "an array";
+	if (typeof value !== "object" || value === null) {
+		return `a value of the type "${typeof value}"`;
+	}
+	const prototype: object | null = Object.getPrototypeOf(value);
+	return prototype === null || Object.getPrototypeOf(prototype) === null
+		? undefined
+		: "an object that is no plain object";
 }
 
 /**
@@ -506,7 +520,7 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * that is no key, `persistence.changes` throws `INVALID_CHILD_ROW_KEY`.
  *
  * @throws TypeError if a table has an unknown `removalCascade`, if
- * `references` is no object or holds an entry that is no function, if a
+ * `references` is no plain object or holds an entry that is no function, if a
  * reference names no child table, if the references form a cycle, or if a
  * table that another table references has no update statement.
  * @throws TypeError if the root has a remove statement and no lock
