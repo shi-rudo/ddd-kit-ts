@@ -115,8 +115,6 @@ const orderTables = (
 
 /** SQLSTATE `unique_violation`. */
 const UNIQUE_VIOLATION = "23505";
-/** SQLSTATE `foreign_key_violation`. */
-const FOREIGN_KEY_VIOLATION = "23503";
 
 class PgShippedOrderReadAdapter {
 	constructor(
@@ -415,7 +413,7 @@ describe("relationalPersistence: a foreign key between two child tables on Postg
 		await store.teardown();
 	});
 
-	it("passes the foreign key violation to mapError when an update removes a shipment that a line references", async () => {
+	it("rejects an update that removes a shipment that a line references with MISSING_REFERENCED_CHILD_ROW, and changes no stored row", async () => {
 		const store = await openShippedOrderStore();
 		const stored = {
 			shipments: [firstShipment, secondShipment],
@@ -426,10 +424,14 @@ describe("relationalPersistence: a foreign key between two child tables on Postg
 		const change = store.change((order) => order.removeShipment("shipment-1"));
 
 		await expect(change).rejects.toMatchObject({
-			code: "SHIPPED_ORDER_STORE_FAILED",
-			cause: {
-				code: FOREIGN_KEY_VIOLATION,
-				constraint: "order_lines_shipment_id_fkey",
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: {
+				intent: "update",
+				table: "order_lines",
+				key: '"line-1" (string)',
+				referencedTable: "order_shipments",
+				referencedKey: '"shipment-1" (string)',
+				count: 1,
 			},
 		});
 		expect(await store.storedRows()).toEqual({

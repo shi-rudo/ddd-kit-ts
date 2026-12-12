@@ -8,6 +8,10 @@ import {
 	KitWiringError,
 	rewriteErrorMessage,
 } from "../../errors/kit-errors";
+import {
+	type ChildRowKey,
+	describeChildRowKey,
+} from "../../persistence/repository/child-row-key";
 import type { AggregateWriteIntent } from "./persistence-contract";
 
 /**
@@ -382,6 +386,65 @@ export interface ChildRowCountMismatchErrorOptions {
 	readonly expected: number;
 	/** The value that the statement returned. Absent if it returned none. */
 	readonly received?: string;
+}
+
+/**
+ * A current row of a child table of `relationalPersistence` references a
+ * row of another child table, and the aggregate does not hold that row.
+ *
+ * This is a wiring error, not a persistence failure. The aggregate removed
+ * a row and kept a row that references it, or the `references` function
+ * and the key function of the referenced table read different columns. A
+ * retry repeats the same outcome.
+ */
+export function missingReferencedChildRowError(
+	options: MissingReferencedChildRowErrorOptions,
+): KitWiringError<"MISSING_REFERENCED_CHILD_ROW"> {
+	const { table, referencedTable, count } = options;
+	const key = describeChildRowKey(options.key);
+	const referencedKey = describeChildRowKey(options.referencedKey);
+	return new KitWiringError({
+		code: "MISSING_REFERENCED_CHILD_ROW",
+		message:
+			`In the ${options.intent} of ` +
+			`${describeAggregateIdentity(options.identity)}, the row ${key} of ` +
+			`the child table "${table}" references the row ${referencedKey} of ` +
+			`the child table "${referencedTable}". The aggregate holds no row ` +
+			"with that key. " +
+			(count > 1
+				? `The change set names ${count} such rows in ` +
+					"`missingReferencedChildRows`. "
+				: "") +
+			"Remove the reference, or keep the referenced row. If the aggregate " +
+			"holds the referenced row, make sure that the references function " +
+			"returns the key that the key function of the referenced table " +
+			"returns.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			table,
+			key,
+			referencedTable,
+			referencedKey,
+			count,
+		},
+	});
+}
+
+/** Options of the `MISSING_REFERENCED_CHILD_ROW` error. */
+export interface MissingReferencedChildRowErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	/** The child table of the row that holds the reference. */
+	readonly table: string;
+	/** The key of the row that holds the reference. */
+	readonly key: ChildRowKey;
+	readonly referencedTable: string;
+	/** The key that no current row of `referencedTable` has. */
+	readonly referencedKey: ChildRowKey;
+	/** The count of the missing referenced child rows of the change set. */
+	readonly count: number;
 }
 
 /** What is wrong with the result of the `rows` function. */

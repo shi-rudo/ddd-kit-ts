@@ -547,6 +547,22 @@ immutable. Run one kit version per process during a cutover.
     the table, the statement, the expected count, and the received value.
     `mapError` does not receive the error. `KitErrorCode` and
     `KitWiringErrorCode` list the code.
+  - The `persistence` checks each reference of a current row. If the
+    function of `references` gives a key that no current row of the
+    referenced table has, the change set names the reference in
+    `missingReferencedChildRows`. An entry has the type
+    `MissingReferencedChildRow`. It holds the table and the key of the row,
+    the referenced table, and the referenced key. The flush of an add or of
+    an update then throws the wiring error `MISSING_REFERENCED_CHILD_ROW`
+    and runs no statement. `details` names the aggregate, the intent, both
+    tables, both keys, and the count of the entries. `mapError` does not
+    receive the error. A foreign key with `ON DELETE CASCADE` thus cannot
+    remove a row that the aggregate holds. A remove does not read the list,
+    and a capture calls no function of `references`. An aggregate with such
+    a reference can thus load, and the repository can remove it. If a
+    function of `references` returns a value that is no key, the
+    `persistence` throws `INVALID_CHILD_ROW_KEY`, and `details` names both
+    tables. `KitErrorCode` and `KitWiringErrorCode` list the new code.
   - The root statements read the change set from `write.changes.value`.
     `root` is the current root row. `rootChanged` is `true` for a new
     aggregate and for a changed root row. `children` holds the row changes
@@ -560,8 +576,8 @@ immutable. Run one kit version per process during a cutover.
     `KitWiringErrorCode` list the code.
   - The flush reads only a change set that the `persistence` of the same
     definition derived. A change set of another model has no root row, no
-    `children`, no `baselineChildren`, or no entry of a child table. The
-    flush then throws the wiring error `INVALID_RELATIONAL_CHANGE_SET` and
+    `children`, no `baselineChildren`, no entry of a child table, or no
+    `missingReferencedChildRows`. The flush then throws the wiring error `INVALID_RELATIONAL_CHANGE_SET` and
     runs no statement. `details.missing` names the absent part.
     `KitErrorCode` and `KitWiringErrorCode` list the code.
   - The section "A root row and child tables" of the repository guide shows

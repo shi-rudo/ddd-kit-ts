@@ -9,6 +9,7 @@ import {
 	InfrastructureError,
 	KitWiringError,
 } from "../../errors/kit-errors";
+import type { ChildRowKey } from "../../persistence/repository/child-row-key";
 import type { PersistenceModel } from "../../persistence/repository/persistence-model";
 import {
 	versionAtLoad,
@@ -275,6 +276,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 				order_notes: { ...noRowChanges, inserted: [greetingRow] },
 			},
 			baselineChildren: { order_lines: [], order_notes: [] },
+			missingReferencedChildRows: [],
 		});
 		expect(persistence.isEmpty(changes)).toBe(false);
 	});
@@ -291,6 +293,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 			rootChanged: false,
 			children: { order_lines: noRowChanges, order_notes: noRowChanges },
 			baselineChildren: loadedChildRows,
+			missingReferencedChildRows: [],
 		});
 		expect(persistence.isEmpty(changes)).toBe(true);
 	});
@@ -308,6 +311,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 			rootChanged: true,
 			children: { order_lines: noRowChanges, order_notes: noRowChanges },
 			baselineChildren: loadedChildRows,
+			missingReferencedChildRows: [],
 		});
 		expect(persistence.isEmpty(changes)).toBe(false);
 	});
@@ -333,6 +337,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 				order_notes: noRowChanges,
 			},
 			baselineChildren: loadedChildRows,
+			missingReferencedChildRows: [],
 		});
 		expect(persistence.isEmpty(changes)).toBe(false);
 	});
@@ -454,6 +459,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 		expect(Object.isFrozen(changes.children.order_lines.removed)).toBe(true);
 		expect(Object.isFrozen(changes.baselineChildren)).toBe(true);
 		expect(Object.isFrozen(changes.baselineChildren.order_lines)).toBe(true);
+		expect(Object.isFrozen(changes.missingReferencedChildRows)).toBe(true);
 	});
 
 	it("does not freeze the rows of the baseline", () => {
@@ -501,6 +507,7 @@ describe("relationalPersistence: the derived PersistenceModel", () => {
 				order_lines: { ...noRowChanges, inserted: [eel] },
 			},
 			baselineChildren: { order_lines: [tuna] },
+			missingReferencedChildRows: [],
 		});
 	});
 });
@@ -684,6 +691,11 @@ interface RecordingStatementOptions {
 		readonly table: OrderChildTable;
 		readonly value: unknown;
 	};
+	/**
+	 * What the references function of "order_line_discounts" gives for a
+	 * row. Without it, the function gives the `lineId` of the row.
+	 */
+	readonly referencedLine?: (row: OrderLineDiscountRow) => unknown;
 }
 
 function orderRows(order: Order) {
@@ -762,7 +774,12 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 				...removalCascadeOf("order_notes"),
 			},
 			order_line_discounts: {
-				references: { order_lines: (row) => row.lineId },
+				references: {
+					order_lines: (row) =>
+						(options.referencedLine === undefined
+							? row.lineId
+							: options.referencedLine(row)) as ChildRowKey | null | undefined,
+				},
 				key: (row) => [row.lineId, row.code],
 				insert: insertStatement("order_line_discounts"),
 				remove: countedStatement("remove", "order_line_discounts"),
@@ -941,6 +958,13 @@ describe("relationalPersistence: the statement order of the flush", () => {
 					without: (value: ChangeSetValue) => ({
 						...value,
 						baselineChildren: { ...value.baselineChildren, order_notes: null },
+					}),
+				},
+				{
+					missing: "missingReferencedChildRows",
+					without: (value: ChangeSetValue) => ({
+						...value,
+						missingReferencedChildRows: undefined,
 					}),
 				},
 			])(
@@ -1842,6 +1866,443 @@ describe("relationalPersistence: the row count of a child statement", () => {
  * table. Each table holds one row and has each statement. `inserted` holds
  * the names of the tables in the order of their insert statements.
  */
+/** A reply to a note. `author` and `position` name the note. */
+interface OrderNoteReplyRow {
+	readonly replyId: number;
+	readonly author: string;
+	readonly position: number | string;
+}
+
+/**
+ * A definition whose table "order_note_replies" references "order_notes",
+ * a table with a key of two columns. `rows` gives `replies` for each order.
+ */
+function noteRepliesPersistence(replies: readonly OrderNoteReplyRow[]) {
+	return relationalPersistence<Order, Transaction>()({
+		rows: (order) => ({
+			root: { orderId: order.id },
+			children: {
+				order_notes: [...order.notes],
+				order_note_replies: [...replies],
+			},
+		}),
+		root: noRootStatements,
+		children: {
+			order_notes: {
+				key: (row) => [row.author, row.position],
+				insert: noStatement,
+				update: matchEachRow,
+				remove: matchEachRow,
+			},
+			order_note_replies: {
+				references: { order_notes: (row) => [row.author, row.position] },
+				key: (row) => row.replyId,
+				insert: noStatement,
+				remove: matchEachRow,
+			},
+		},
+	}).persistence;
+}
+
+describe("relationalPersistence: the missing referenced child rows of the change set", () => {
+	it("gives no missing referenced child row when the aggregate holds each referenced row", () => {
+		const { persistence } = recordingOrderPersistence().definition;
+		const order = loadedOrder({ discounts: [tunaSpring, eelLoyal] });
+
+		const changes = persistence.changes(
+			persistence.capture(order),
+			order,
+			"loaded",
+		);
+
+		expect(changes.missingReferencedChildRows).toEqual([]);
+	});
+
+	it("names the row that references a row that the aggregate holds no more", () => {
+		const { persistence } = recordingOrderPersistence().definition;
+		const order = loadedOrder({ discounts: [tunaSpring, eelLoyal] });
+		const baseline = persistence.capture(order);
+
+		order.removeLine(eel.lineId);
+		const changes = persistence.changes(baseline, order, "loaded");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{
+				table: "order_line_discounts",
+				key: [2, "LOYAL"],
+				referencedTable: "order_lines",
+				referencedKey: 2,
+			},
+		]);
+	});
+
+	it("names the row of a new aggregate that references a row that the aggregate does not hold", () => {
+		const { persistence } = recordingOrderPersistence().definition;
+		const order = newOrder({
+			lines: [tuna],
+			discounts: [tunaSpring, eelLoyal],
+		});
+
+		const changes = persistence.changes(undefined, order, "new");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{
+				table: "order_line_discounts",
+				key: [2, "LOYAL"],
+				referencedTable: "order_lines",
+				referencedKey: 2,
+			},
+		]);
+	});
+
+	it("gives an empty change set for an aggregate that held the missing referenced child row at the baseline", () => {
+		const { persistence } = recordingOrderPersistence().definition;
+		const order = loadedOrder({ lines: [tuna], discounts: [eelLoyal] });
+
+		const changes = persistence.changes(
+			persistence.capture(order),
+			order,
+			"loaded",
+		);
+
+		expect(changes.missingReferencedChildRows).toHaveLength(1);
+		expect(persistence.isEmpty(changes)).toBe(true);
+	});
+
+	it.each([null, undefined])(
+		"gives no missing referenced child row for a row whose references function gives %s",
+		(noKey) => {
+			const { persistence } = recordingOrderPersistence({
+				referencedLine: () => noKey,
+			}).definition;
+			const order = newOrder({ lines: [], discounts: [eelLoyal] });
+
+			const changes = persistence.changes(undefined, order, "new");
+
+			expect(changes.missingReferencedChildRows).toEqual([]);
+		},
+	);
+
+	it("gives no missing referenced child row when a row moves its reference away from a row that the same update removes", () => {
+		const { persistence } = recordingOrderPersistence({
+			referencedLine: (row) =>
+				row.code === "LOYAL" ? tuna.lineId : row.lineId,
+		}).definition;
+		const loaded = loadedOrder({ discounts: [tunaSpring] });
+		const current = loadedOrder({ lines: [tuna], discounts: [eelLoyal] });
+
+		const changes = persistence.changes(
+			persistence.capture(loaded),
+			current,
+			"loaded",
+		);
+
+		expect(changes.children.order_lines.removed).toEqual([eelRow]);
+		expect(changes.missingReferencedChildRows).toEqual([]);
+	});
+
+	it("finds a referenced row by each part of a tuple key", () => {
+		const persistence = noteRepliesPersistence([
+			{ replyId: 1, author: "ada", position: 1 },
+			{ replyId: 2, author: "ada", position: 2 },
+			{ replyId: 3, author: "bob", position: 1 },
+		]);
+		const order = newOrder({ notes: [greeting] });
+
+		const changes = persistence.changes(undefined, order, "new");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{
+				table: "order_note_replies",
+				key: 2,
+				referencedTable: "order_notes",
+				referencedKey: ["ada", 2],
+			},
+			{
+				table: "order_note_replies",
+				key: 3,
+				referencedTable: "order_notes",
+				referencedKey: ["bob", 1],
+			},
+		]);
+	});
+
+	it("does not find a referenced row whose key part has another type", () => {
+		const persistence = noteRepliesPersistence([
+			{ replyId: 1, author: "ada", position: "1" },
+		]);
+		const order = newOrder({ notes: [greeting] });
+
+		const changes = persistence.changes(undefined, order, "new");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{
+				table: "order_note_replies",
+				key: 1,
+				referencedTable: "order_notes",
+				referencedKey: ["ada", "1"],
+			},
+		]);
+	});
+
+	it("lists the missing referenced child rows of the tables in reference order", () => {
+		interface IdRow {
+			readonly id: number;
+		}
+		const statements = {
+			key: (row: IdRow) => row.id,
+			insert: noStatement,
+			update: matchEachRow,
+			remove: matchEachRow,
+		};
+		const { persistence } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: {
+					a_rows: [{ id: 2 }],
+					b_rows: [{ id: 1 }],
+					c_rows: [] as IdRow[],
+				},
+			}),
+			root: noRootStatements,
+			children: {
+				a_rows: { ...statements, references: { b_rows: (row) => row.id } },
+				b_rows: { ...statements, references: { c_rows: (row) => row.id } },
+				c_rows: statements,
+			},
+		});
+
+		const changes = persistence.changes(undefined, newOrder(), "new");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{ table: "b_rows", key: 1, referencedTable: "c_rows", referencedKey: 1 },
+			{ table: "a_rows", key: 2, referencedTable: "b_rows", referencedKey: 2 },
+		]);
+	});
+
+	it("lists the missing referenced child rows of one table by its current rows, then by the name of the referenced table", () => {
+		interface IdRow {
+			readonly id: number;
+		}
+		const statements = {
+			key: (row: IdRow) => row.id,
+			insert: noStatement,
+			update: matchEachRow,
+			remove: matchEachRow,
+		};
+		const { persistence } = relationalPersistence<Order, Transaction>()({
+			rows: (order) => ({
+				root: { orderId: order.id },
+				children: {
+					a_rows: [] as IdRow[],
+					b_rows: [] as IdRow[],
+					c_rows: [{ id: 2 }, { id: 1 }],
+				},
+			}),
+			root: noRootStatements,
+			children: {
+				a_rows: statements,
+				b_rows: statements,
+				c_rows: {
+					...statements,
+					references: {
+						b_rows: (row) => row.id + 10,
+						a_rows: (row) => row.id + 20,
+					},
+				},
+			},
+		});
+
+		const changes = persistence.changes(undefined, newOrder(), "new");
+
+		expect(changes.missingReferencedChildRows).toEqual([
+			{ table: "c_rows", key: 2, referencedTable: "a_rows", referencedKey: 22 },
+			{ table: "c_rows", key: 2, referencedTable: "b_rows", referencedKey: 12 },
+			{ table: "c_rows", key: 1, referencedTable: "a_rows", referencedKey: 21 },
+			{ table: "c_rows", key: 1, referencedTable: "b_rows", referencedKey: 11 },
+		]);
+	});
+
+	it("returns a frozen list of frozen entries", () => {
+		const { persistence } = recordingOrderPersistence().definition;
+		const order = newOrder({ lines: [], discounts: [eelLoyal] });
+
+		const changes = persistence.changes(undefined, order, "new");
+
+		expect(changes.missingReferencedChildRows).toHaveLength(1);
+		expect(Object.isFrozen(changes.missingReferencedChildRows)).toBe(true);
+		expect(Object.isFrozen(changes.missingReferencedChildRows[0])).toBe(true);
+	});
+
+	it("calls no references function for a capture and for the equality of two captures", () => {
+		let calls = 0;
+		const { persistence } = recordingOrderPersistence({
+			referencedLine: (row) => {
+				calls += 1;
+				return row.lineId;
+			},
+		}).definition;
+		const order = loadedOrder({ lines: [], discounts: [eelLoyal] });
+
+		const capture = persistence.capture(order);
+		const equal = persistence.captureEquals?.(
+			capture,
+			persistence.capture(order),
+		);
+
+		expect(equal).toBe(true);
+		expect(calls).toBe(0);
+	});
+
+	it.each([
+		{ name: "an object", value: {}, received: "object" },
+		{ name: "NaN", value: Number.NaN, received: "NaN (number)" },
+		{ name: "a boolean", value: true, received: "true (boolean)" },
+		{ name: "an empty tuple", value: [], received: "[]" },
+		{
+			name: "a tuple with a null part",
+			value: ["a", null],
+			received: '["a" (string), null]',
+		},
+	])(
+		"throws INVALID_CHILD_ROW_KEY that names both tables when a references function gives $name",
+		({ value, received }) => {
+			const { persistence } = recordingOrderPersistence({
+				referencedLine: () => value,
+			}).definition;
+			const order = newOrder({ discounts: [tunaSpring] });
+
+			const derive = () => persistence.changes(undefined, order, "new");
+
+			expect(derive).toThrow(
+				expect.objectContaining({
+					code: "INVALID_CHILD_ROW_KEY",
+					category: "WIRING",
+					details: {
+						table: "order_line_discounts",
+						referencedTable: "order_lines",
+						received,
+					},
+				}),
+			);
+		},
+	);
+});
+
+describe("relationalPersistence: the flush of a missing referenced child row", () => {
+	const eelLoyalWithoutLine = {
+		identity: { aggregateType: "Order", aggregateId: orderId },
+		table: "order_line_discounts",
+		key: '[2 (number), "LOYAL" (string)]',
+		referencedTable: "order_lines",
+		referencedKey: "2 (number)",
+	};
+
+	it("throws MISSING_REFERENCED_CHILD_ROW for an update that removes a row that a current row references, and runs no statement", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const loaded = loadedOrder({ discounts: [tunaSpring, eelLoyal] });
+		const current = loadedOrder({
+			lines: [tuna],
+			discounts: [tunaSpring, eelLoyal],
+		});
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "update", { loaded, current }),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toBeInstanceOf(KitWiringError);
+		expect(rejection).toMatchObject({
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: { ...eelLoyalWithoutLine, intent: "update", count: 1 },
+		});
+		expect(calls).toEqual([]);
+	});
+
+	it("throws MISSING_REFERENCED_CHILD_ROW for an add of a row that references a row that the aggregate does not hold, and runs no statement", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const order = newOrder({
+			lines: [tuna],
+			discounts: [tunaSpring, eelLoyal],
+		});
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "add", { current: order }),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toBeInstanceOf(KitWiringError);
+		expect(rejection).toMatchObject({
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: { ...eelLoyalWithoutLine, intent: "add", count: 1 },
+		});
+		expect(calls).toEqual([]);
+	});
+
+	it("names the first missing referenced child row and the count of all of them", async () => {
+		const { definition } = recordingOrderPersistence();
+		const order = newOrder({ lines: [], discounts: [eelLoyal, tunaSpring] });
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "add", { current: order }),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: { ...eelLoyalWithoutLine, intent: "add", count: 2 },
+		});
+	});
+
+	it("throws MISSING_REFERENCED_CHILD_ROW for an update of an aggregate that held the fault at the baseline, and runs no statement", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const state = { lines: [tuna], discounts: [eelLoyal] };
+
+		const rejection = await definition
+			.flush(
+				transaction,
+				orderWrite(definition.persistence, "update", {
+					loaded: loadedOrder(state),
+					current: loadedOrder({ ...state, customer: "Grace" }),
+				}),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: { ...eelLoyalWithoutLine, intent: "update", count: 1 },
+		});
+		expect(calls).toEqual([]);
+	});
+
+	it("removes an aggregate that holds a missing referenced child row", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const state = { lines: [tuna], discounts: [eelLoyal] };
+
+		await definition.flush(
+			transaction,
+			orderWrite(definition.persistence, "remove", {
+				loaded: loadedOrder(state),
+				current: loadedOrder(state),
+			}),
+		);
+
+		expect(calls).toEqual([
+			["lock", "orders"],
+			["remove", "order_notes", [greetingRow]],
+			["remove", "order_line_discounts", [eelLoyalRow]],
+			["remove", "order_lines", [tunaRow]],
+			["remove", "orders"],
+		]);
+	});
+});
+
 function definitionWithReferences(
 	references: Readonly<Record<string, readonly string[]>>,
 ) {
@@ -2762,6 +3223,7 @@ describe("relationalPersistence with the UnitOfWork", () => {
 					order_notes: noRowChanges,
 				},
 				baselineChildren: loadedChildRows,
+				missingReferencedChildRows: [],
 			},
 		});
 		expect(Object.isFrozen(changes?.value)).toBe(true);
@@ -2847,6 +3309,49 @@ describe("relationalPersistence with the UnitOfWork", () => {
 			details: { intent: "update", table: "order_lines", statement: "update" },
 		});
 		expect(mapped).toEqual([]);
+	});
+
+	it("does not hand mapError the missing referenced child row of a change set", async () => {
+		const { definition, calls } = recordingOrderPersistence();
+		const mapped: unknown[] = [];
+		const unitOfWork = new UnitOfWork({
+			scope,
+			outbox: recordingOutbox<OrderEvent>(),
+			repositories: {
+				orders: defineRepository<ForStoringOrders>()({
+					aggregate: Order,
+					...definition,
+					create: (_transaction: Transaction, tracking) => ({
+						findById: async () =>
+							tracking.trackLoaded(loadedOrder({ discounts: [eelLoyal] })),
+					}),
+					mapError: (error) => {
+						mapped.push(error);
+						return new OrderStoreUnavailableError(error);
+					},
+				}),
+			},
+		});
+
+		const rejection = await unitOfWork
+			.run(async ({ repositories }) => {
+				const order = await repositories.orders.findById(orderId);
+				if (order === undefined) throw new Error("the order was not loaded");
+				order.removeLine(eel.lineId);
+				repositories.orders.update(order, { expectedVersion: versionAtLoad });
+			})
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "MISSING_REFERENCED_CHILD_ROW",
+			details: {
+				intent: "update",
+				table: "order_line_discounts",
+				referencedTable: "order_lines",
+			},
+		});
+		expect(mapped).toEqual([]);
+		expect(calls).toEqual([]);
 	});
 
 	it("does not hand mapError the wiring error of a definition that replaces the persistence", async () => {

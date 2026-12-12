@@ -493,6 +493,33 @@ const stateArb: fc.Arbitrary<OrderState> = fc
 		})),
 	}));
 
+// A line names a shipment whether or not the state holds the shipment.
+const stateWithAnyShipmentOfALineArb: fc.Arbitrary<OrderState> = fc
+	.tuple(
+		stateArb,
+		fc.array(fc.option(fc.integer({ min: 1, max: 3 }), { nil: null }), {
+			minLength: 4,
+			maxLength: 4,
+		}),
+	)
+	.map(([state, shipmentIdByLine]) => ({
+		...state,
+		lines: state.lines.map((line) => ({
+			...line,
+			shipmentId: shipmentIdByLine[line.lineId - 1] ?? null,
+		})),
+	}));
+
+/** The lines of `state` in a shipment that `state` does not hold. */
+const linesWithoutTheirShipment = (state: OrderState): readonly OrderLine[] =>
+	state.lines.filter(
+		(line) =>
+			line.shipmentId !== null &&
+			!state.shipments.some(
+				(shipment) => shipment.shipmentId === line.shipmentId,
+			),
+	);
+
 const hello: OrderNote = { noteId: 1, text: "Hello" };
 const goodbye: OrderNote = { noteId: 2, text: "Goodbye" };
 const thanks: OrderNote = { noteId: 3, text: "Thanks" };
@@ -647,6 +674,91 @@ describe("relationalPersistence: the flush against a store with constraints", ()
 					expect(store.rows).toEqual(noStoredRows);
 				},
 			),
+			{ numRuns: 500 },
+		);
+	});
+});
+
+describe("relationalPersistence: the flush of a state with a missing referenced child row", () => {
+	it("rejects exactly the update to a state with a line in a shipment that the state does not hold, and then changes no row", async () => {
+		await fc.assert(
+			fc.asyncProperty(
+				stateArb,
+				stateWithAnyShipmentOfALineArb,
+				async (loadedState, currentState) => {
+					const { persistence, flush } = orderPersistence();
+					const store = new ModelOrderStore();
+					await flush(
+						store,
+						orderWrite(persistence, "add", {
+							current: Order.place(orderId, loadedState),
+						}),
+					);
+
+					const rejection = await flush(
+						store,
+						orderWrite(persistence, "update", {
+							loaded: loadedOrder(loadedState),
+							current: loadedOrder(currentState),
+						}),
+					).then(
+						() => undefined,
+						(error: unknown) => error,
+					);
+
+					const missing = linesWithoutTheirShipment(currentState);
+					if (missing.length === 0) {
+						expect(rejection).toBeUndefined();
+						expect(store.rows).toEqual(storedRowsOf(currentState, 2));
+					} else {
+						expect(rejection).toMatchObject({
+							code: "MISSING_REFERENCED_CHILD_ROW",
+							details: {
+								table: "order_lines",
+								referencedTable: "order_shipments",
+								count: missing.length,
+							},
+						});
+						expect(store.rows).toEqual(storedRowsOf(loadedState, 1));
+					}
+				},
+			),
+			{ numRuns: 1000 },
+		);
+	});
+
+	it("rejects exactly the add of a state with a line in a shipment that the state does not hold, and then stores no row", async () => {
+		await fc.assert(
+			fc.asyncProperty(stateWithAnyShipmentOfALineArb, async (state) => {
+				const { persistence, flush } = orderPersistence();
+				const store = new ModelOrderStore();
+
+				const rejection = await flush(
+					store,
+					orderWrite(persistence, "add", {
+						current: Order.place(orderId, state),
+					}),
+				).then(
+					() => undefined,
+					(error: unknown) => error,
+				);
+
+				const missing = linesWithoutTheirShipment(state);
+				if (missing.length === 0) {
+					expect(rejection).toBeUndefined();
+					expect(store.rows).toEqual(storedRowsOf(state, 1));
+				} else {
+					expect(rejection).toMatchObject({
+						code: "MISSING_REFERENCED_CHILD_ROW",
+						details: {
+							table: "order_lines",
+							referencedTable: "order_shipments",
+							count: missing.length,
+						},
+					});
+					expect(store.rows).toEqual(noStoredRows);
+				}
+			}),
 			{ numRuns: 500 },
 		);
 	});

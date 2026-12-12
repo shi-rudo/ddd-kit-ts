@@ -110,6 +110,7 @@ export {
 	type ChildRowStatement,
 	type ChildRowsByTable,
 	type ChildTable,
+	type MissingReferencedChildRow,
 	type RelationalChangeSet,
 	type RelationalPersistence,
 	type RelationalPersistenceDefinition,

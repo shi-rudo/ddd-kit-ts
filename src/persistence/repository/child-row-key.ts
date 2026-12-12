@@ -26,14 +26,32 @@ export type ChildRowSide = "baseline" | "current";
  * {@link ChildRowKey} at run time.
  */
 export function encodeChildRowKey(key: ChildRowKey, table: string): string {
-	const received: unknown = key;
-	if (!Array.isArray(received)) {
-		return encodeKeyPart(received) ?? rejectKey(table, received);
-	}
-	if (received.length === 0) return rejectKey(table, received);
+	return encodedKey(key) ?? rejectKey({ table, received: key });
+}
+
+/**
+ * Gives the text of {@link encodeChildRowKey} for a key that a `references`
+ * function of `table` returned for a row of `referencedTable`.
+ *
+ * @throws KitWiringError `INVALID_CHILD_ROW_KEY` if `key` is not a
+ * {@link ChildRowKey} at run time.
+ */
+export function encodeReferencedChildRowKey(
+	key: ChildRowKey,
+	tables: { readonly table: string; readonly referencedTable: string },
+): string {
+	return encodedKey(key) ?? rejectKey({ ...tables, received: key });
+}
+
+/** `undefined` for a value that is not a {@link ChildRowKey}. */
+function encodedKey(key: unknown): string | undefined {
+	if (!Array.isArray(key)) return encodeKeyPart(key);
+	if (key.length === 0) return undefined;
 	let encoded = "(";
-	for (const part of received) {
-		encoded += encodeKeyPart(part) ?? rejectKey(table, received);
+	for (const part of key) {
+		const encodedPart = encodeKeyPart(part);
+		if (encodedPart === undefined) return undefined;
+		encoded += encodedPart;
 	}
 	return encoded;
 }
@@ -56,30 +74,47 @@ function tagged(tag: string, text: string): string {
 	return `${tag}${text.length}:${text}`;
 }
 
-function rejectKey(table: string, received: unknown): never {
-	throw invalidChildRowKeyError({ table, received });
+function rejectKey(options: InvalidChildRowKeyErrorOptions): never {
+	throw invalidChildRowKeyError(options);
 }
 
 /** Options of the `INVALID_CHILD_ROW_KEY` error. */
 export interface InvalidChildRowKeyErrorOptions {
+	/** The child table whose function returned the value. */
 	readonly table: string;
-	/** The value that the key function returned. */
+	/**
+	 * The child table that `table` references, if a `references` function
+	 * returned the value. Absent if the key function returned it.
+	 */
+	readonly referencedTable?: string;
+	/** The value that the function returned. */
 	readonly received: unknown;
 }
 
 /**
- * The key function of a child table returned a value that is not a
- * {@link ChildRowKey}. A wiring error: the key function reads a column that
- * the row does not hold, or the row came from the store without its key.
+ * The key function or a `references` function of a child table returned a
+ * value that is not a {@link ChildRowKey}. A wiring error: the function
+ * reads a column that the row does not hold, or the row came from the store
+ * without that column.
  */
 export function invalidChildRowKeyError(
 	options: InvalidChildRowKeyErrorOptions,
 ): KitWiringError<"INVALID_CHILD_ROW_KEY"> {
+	const { table, referencedTable } = options;
 	const received = describeChildRowKey(options.received);
+	const aKey =
+		"A key is a string, a number that is not NaN, a bigint, or a tuple of at least one of these.";
+	if (referencedTable === undefined) {
+		return new KitWiringError({
+			code: "INVALID_CHILD_ROW_KEY",
+			message: `The key function of the child table "${table}" returned ${received}. ${aKey}`,
+			details: { table, received },
+		});
+	}
 	return new KitWiringError({
 		code: "INVALID_CHILD_ROW_KEY",
-		message: `The key function of the child table "${options.table}" returned ${received}. A key is a string, a number that is not NaN, a bigint, or a tuple of at least one of these.`,
-		details: { table: options.table, received },
+		message: `The references function of the child table "${table}" for the child table "${referencedTable}" returned ${received}. ${aKey} For a row that references no row, the function returns null or undefined.`,
+		details: { table, referencedTable, received },
 	});
 }
 
@@ -106,7 +141,8 @@ export function duplicateChildRowKeyError(
 	});
 }
 
-function describeChildRowKey(key: unknown): string {
+/** A text for a key in the message and the details of an error. */
+export function describeChildRowKey(key: unknown): string {
 	return Array.isArray(key)
 		? `[${key.map(describeKeyPart).join(", ")}]`
 		: describeKeyPart(key);
