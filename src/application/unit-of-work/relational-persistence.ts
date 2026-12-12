@@ -393,7 +393,7 @@ function referenceFunctionsOf(
 	name: string,
 	table: ChildTable<never, never, string>,
 ): Readonly<Record<string, unknown>> {
-	const references: unknown = table.references ?? {};
+	const references: NonNullable<unknown> = table.references ?? {};
 	const received = notAPlainObject(references);
 	if (received !== undefined) {
 		throw new TypeError(
@@ -417,11 +417,9 @@ function referenceFunctionsOf(
  * class gives no entry for a table, so the table would lose its references
  * without an error.
  */
-function notAPlainObject(value: unknown): string | undefined {
+function notAPlainObject(value: NonNullable<unknown>): string | undefined {
 	if (Array.isArray(value)) return "an array";
-	if (typeof value !== "object" || value === null) {
-		return `a value of the type "${typeof value}"`;
-	}
+	if (typeof value !== "object") return `a value of the type "${typeof value}"`;
 	const prototype: object | null = Object.getPrototypeOf(value);
 	return prototype === null || Object.getPrototypeOf(prototype) === null
 		? undefined
