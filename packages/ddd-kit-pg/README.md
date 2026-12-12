@@ -25,7 +25,8 @@ const executor = fromPg(client);
 
 `PgTransactionScope` is a `TransactionScope` for a project that uses `pg`
 directly. Wrap it in `RetryingTransactionScope` to retry a serialization failure
-or a deadlock.
+or a deadlock. A failure with a kit wiring error in its cause chain is not
+retryable, also when PostgreSQL reported a serialization failure or a deadlock.
 
 ```ts
 import { RetryingTransactionScope } from "@shirudo/ddd-kit";

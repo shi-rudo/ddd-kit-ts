@@ -3,6 +3,7 @@ import {
 	type AggregateIdentity,
 	type CommitOutcome,
 	InfrastructureError,
+	isWiringErrorLike,
 } from "@shirudo/ddd-kit";
 
 /** PostgreSQL ended the transaction, and a new transaction can succeed. */
@@ -224,8 +225,14 @@ function hasRetryableSqlState(error: unknown): error is { code: string } {
  * The retryable error for a serialization failure or a deadlock anywhere in the
  * cause chain, and the same `error` otherwise. A new error keeps `error` as its
  * `cause`, so `UnitOfWork` still recognizes the failure of its work.
+ *
+ * A kit wiring error in the cause chain gives the same `error` too. A wiring
+ * error states a defect, and a new attempt that meets no race hides the defect.
+ * The nearest `retryable` marker cannot decide this: a store error states
+ * `retryable: false` by default, and its serialization failure stays retryable.
  */
 export function classifyTransactionFailure(error: unknown): unknown {
+	if (findInCauseChain(error, isWiringErrorLike) !== undefined) return error;
 	const driverError = findInCauseChain(error, hasRetryableSqlState);
 	return driverError === undefined
 		? error
