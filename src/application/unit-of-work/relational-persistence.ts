@@ -384,8 +384,10 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
  * The `references` of one child table, by the name of the referenced table.
  *
  * @throws TypeError if `references` is no plain object, or if an entry is no
- * function. The compiler finds both faults. A definition without types has
- * only this check.
+ * function. The compiler finds most of these faults. Without
+ * `exactOptionalPropertyTypes`, it accepts an entry that is `undefined`.
+ * This check rejects that entry, because the table would lose the reference
+ * without an error.
  */
 function referenceFunctionsOf(
 	name: string,
@@ -517,7 +519,8 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * no root row, no array for a child table, or the rows of a table that
  * `children` does not declare. `persistence` then throws
  * `INVALID_RELATIONAL_ROWS`. If a `references` function returns a value
- * that is no key, `persistence.changes` throws `INVALID_CHILD_ROW_KEY`.
+ * that is no key, `persistence.changes` throws `INVALID_CHILD_ROW_KEY`. That
+ * error comes for each write, also for a remove.
  *
  * @throws TypeError if a table has an unknown `removalCascade`, if
  * `references` is no plain object or holds an entry that is no function, if a

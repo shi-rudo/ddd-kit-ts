@@ -556,13 +556,16 @@ immutable. Run one kit version per process during a cutover.
     an update then throws the wiring error `MISSING_REFERENCED_CHILD_ROW`
     and runs no statement. `details` names the aggregate, the intent, both
     tables, both keys, and the count of the entries. `mapError` does not
-    receive the error. A foreign key with `ON DELETE CASCADE` thus cannot
-    remove a row that the aggregate holds. A remove does not read the list,
-    and a capture calls no function of `references`. An aggregate with such
-    a reference can thus load, and the repository can remove it. If a
-    function of `references` returns a value that is no key, the
-    `persistence` throws `INVALID_CHILD_ROW_KEY`, and `details` names both
-    tables. `KitErrorCode` and `KitWiringErrorCode` list the new code.
+    receive the error. For a reference that the kit checks, a foreign key
+    with `ON DELETE CASCADE` thus cannot remove a row that the aggregate
+    holds. The kit does not check a reference whose function gives `null`
+    or `undefined`. A remove does not read the list, and a capture calls no
+    function of `references`. An aggregate with such a reference can thus
+    load, and the repository can remove it. If a function of `references`
+    returns a value that is no key, the `persistence` throws
+    `INVALID_CHILD_ROW_KEY`, and `details` names both tables. That error
+    comes for each write, also for a remove. `KitErrorCode` and
+    `KitWiringErrorCode` list the new code.
   - The root statements read the change set from `write.changes.value`.
     `root` is the current root row. `rootChanged` is `true` for a new
     aggregate and for a changed root row. `children` holds the row changes

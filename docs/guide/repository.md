@@ -851,6 +851,10 @@ The compiler also rejects a reference to an unknown table and a table that
 references itself. It rejects a function of `references` whose result is no
 key.
 
+Without the compiler option `exactOptionalPropertyTypes`, the compiler accepts
+an entry of `references` that is `undefined`. The build check rejects that
+entry. If a table has no reference to another table, do not give that entry.
+
 `rows` can give two rows of one table with the same key. The kit then throws
 the wiring error `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`,
 an object, or an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name
@@ -859,7 +863,19 @@ the table.
 A function of `references` can return a value that is no key and that is not
 `null` or `undefined`. The kit then throws `INVALID_CHILD_ROW_KEY` too.
 `details.table` names the table of the function, and
-`details.referencedTable` names the referenced table.
+`details.referencedTable` names the referenced table. This error comes for
+each write, also for a remove, because the kit calls the function for each
+write.
+
+A tuple with a `null` part is no key. If a column of a composite foreign key
+is `null`, the row references no row. The function must then return `null`:
+
+```ts
+references: {
+  order_shipments: (row) =>
+    row.shipmentId === null ? null : [row.orderId, row.shipmentId],
+},
+```
 
 A current row can reference a child row that the aggregate does not hold. The
 flush of an add or of an update then throws the wiring error
