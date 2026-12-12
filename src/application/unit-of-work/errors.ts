@@ -9,6 +9,10 @@ import {
 	rewriteErrorMessage,
 } from "../../errors/kit-errors";
 import { nearestRetryableMarker } from "../../errors/retryable-marker";
+import {
+	type ChildRowKey,
+	describeChildRowKey,
+} from "../../persistence/repository/child-row-key";
 import type { CommitOutcome } from "../../persistence/repository/scope";
 import type { AggregateWriteIntent } from "./persistence-contract";
 
@@ -206,6 +210,7 @@ type FlushStatementDetails = {
 	readonly intent: AggregateWriteIntent | null;
 	readonly reason: FlushStatementReason;
 	readonly received?: string;
+	readonly statement?: "lock";
 };
 
 function flushStatementDetails(
@@ -216,6 +221,9 @@ function flushStatementDetails(
 		intent: options.intent ?? null,
 		reason: options.reason,
 		received: options.received,
+		...(options.statement === undefined
+			? {}
+			: { statement: options.statement }),
 	};
 }
 
@@ -226,6 +234,11 @@ export interface InvalidFlushStatementErrorOptions {
 	readonly intent?: AggregateWriteIntent | null;
 	readonly reason: FlushStatementReason;
 	readonly received?: string;
+	/**
+	 * The statement with the defect. Absent if it is the statement of the
+	 * intent.
+	 */
+	readonly statement?: "lock";
 	/** The store failure that the flush was handling, kept for diagnosis. */
 	readonly cause?: unknown;
 	readonly classifierCause?: unknown;
@@ -254,7 +267,7 @@ function flushStatementReasonMessage(
 	const aggregate = describeAggregateIdentity(options.identity);
 	const site =
 		options.intent == null ? aggregate : `${options.intent} of ${aggregate}`;
-	const statement = options.intent ?? "write";
+	const statement = options.statement ?? options.intent ?? "write";
 	switch (options.reason) {
 		case "statement_absent":
 			return (
@@ -290,6 +303,212 @@ function flushStatementReasonMessage(
 				`The isDuplicate check of the ${site} threw. It must classify the ` +
 				"error of insert, never fail. The insert failure is the cause; the " +
 				"failure of the check is the secondaryCause."
+			);
+	}
+}
+
+/**
+ * The flush of `relationalPersistence` received a change set that the
+ * persistence of the same definition did not derive.
+ *
+ * This is a wiring error, not a persistence failure: the repository
+ * definition pairs the flush with another persistence model, and a retry
+ * repeats the same outcome.
+ */
+export function invalidRelationalChangeSetError(
+	options: InvalidRelationalChangeSetErrorOptions,
+): KitWiringError<"INVALID_RELATIONAL_CHANGE_SET"> {
+	return new KitWiringError({
+		code: "INVALID_RELATIONAL_CHANGE_SET",
+		message:
+			`The change set of the ${options.intent} of ` +
+			`${describeAggregateIdentity(options.identity)} holds no ` +
+			`\`${options.missing}\`. The flush of relationalPersistence reads ` +
+			"the change set that the persistence of the same definition derives. " +
+			"Spread the persistence and the flush of one definition into the " +
+			"repository definition.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			missing: options.missing,
+		},
+	});
+}
+
+/** Options of the `INVALID_RELATIONAL_CHANGE_SET` error. */
+export interface InvalidRelationalChangeSetErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	/**
+	 * The path of the absent part in the change set, for example `root` or
+	 * `children.order_lines`.
+	 */
+	readonly missing: string;
+}
+
+/**
+ * A child statement of `relationalPersistence` did not return the count of
+ * the rows that the flush gave it.
+ *
+ * This is a wiring error, not a persistence failure. The root statement
+ * that ran before holds the root row, so no other transaction changes the
+ * child rows. Thus the statement and the key function name different rows,
+ * or the aggregate holds child rows that the stored version does not have.
+ */
+export function childRowCountMismatchError(
+	options: ChildRowCountMismatchErrorOptions,
+): KitWiringError<"CHILD_ROW_COUNT_MISMATCH"> {
+	const { statement, table, expected, received } = options;
+	return new KitWiringError({
+		code: "CHILD_ROW_COUNT_MISMATCH",
+		message:
+			`The ${statement} statement of the child table "${table}" returned ` +
+			`${received ?? "no value"} for the ${expected} rows of the ` +
+			`${options.intent} of ${describeAggregateIdentity(options.identity)}. ` +
+			"The statement must return the count of the rows that it matched. " +
+			"It must match each row that it receives and no other row.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			table,
+			statement,
+			expected,
+			received,
+		},
+	});
+}
+
+/** Options of the `CHILD_ROW_COUNT_MISMATCH` error. */
+export interface ChildRowCountMismatchErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	readonly table: string;
+	readonly statement: "update" | "remove";
+	/** The count of the rows that the statement received. */
+	readonly expected: number;
+	/** The value that the statement returned. Absent if it returned none. */
+	readonly received?: string;
+}
+
+/**
+ * A current row of a child table of `relationalPersistence` references a
+ * row of another child table, and the aggregate does not hold that row.
+ *
+ * This is a wiring error, not a persistence failure. The aggregate removed
+ * a row and kept a row that references it, or the `references` function
+ * and the key function of the referenced table read different columns. A
+ * retry repeats the same outcome.
+ */
+export function missingReferencedChildRowError(
+	options: MissingReferencedChildRowErrorOptions,
+): KitWiringError<"MISSING_REFERENCED_CHILD_ROW"> {
+	const { table, referencedTable, count } = options;
+	const key = describeChildRowKey(options.key);
+	const referencedKey = describeChildRowKey(options.referencedKey);
+	return new KitWiringError({
+		code: "MISSING_REFERENCED_CHILD_ROW",
+		message:
+			`In the ${options.intent} of ` +
+			`${describeAggregateIdentity(options.identity)}, the row ${key} of ` +
+			`the child table "${table}" references the row ${referencedKey} of ` +
+			`the child table "${referencedTable}". The aggregate holds no row ` +
+			"with that key. " +
+			(count > 1
+				? `The change set names ${count} such references in ` +
+					"`missingReferencedChildRows`. "
+				: "") +
+			"Remove the reference, or keep the referenced row. If the aggregate " +
+			"holds the referenced row, make sure that the references function " +
+			"returns the key that the key function of the referenced table " +
+			"returns.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			intent: options.intent,
+			table,
+			key,
+			referencedTable,
+			referencedKey,
+			count,
+		},
+	});
+}
+
+/** Options of the `MISSING_REFERENCED_CHILD_ROW` error. */
+export interface MissingReferencedChildRowErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	readonly intent: AggregateWriteIntent;
+	/** The child table of the row that holds the reference. */
+	readonly table: string;
+	/** The key of the row that holds the reference. */
+	readonly key: ChildRowKey;
+	readonly referencedTable: string;
+	/** The key that no current row of `referencedTable` has. */
+	readonly referencedKey: ChildRowKey;
+	/** The count of the entries of `missingReferencedChildRows`. */
+	readonly count: number;
+}
+
+/** What is wrong with the result of the `rows` function. */
+export type RelationalRowsReason =
+	| "no_root_row"
+	| "no_row_list"
+	| "table_not_declared";
+
+/**
+ * The `rows` function of `relationalPersistence` gave rows that do not agree
+ * with the child tables of the definition.
+ *
+ * This is a wiring error: `rows` and `children` are two parts of one
+ * definition, and a retry repeats the same outcome.
+ */
+export function invalidRelationalRowsError(
+	options: InvalidRelationalRowsErrorOptions,
+): KitWiringError<"INVALID_RELATIONAL_ROWS"> {
+	return new KitWiringError({
+		code: "INVALID_RELATIONAL_ROWS",
+		message: relationalRowsReasonMessage(options),
+		details:
+			options.reason === "no_root_row"
+				? { reason: options.reason }
+				: { reason: options.reason, table: options.table },
+	});
+}
+
+/** Options of the `INVALID_RELATIONAL_ROWS` error. */
+export type InvalidRelationalRowsErrorOptions =
+	| { readonly reason: "no_root_row" }
+	| {
+			readonly reason: "no_row_list" | "table_not_declared";
+			/** The child table the error names. */
+			readonly table: string;
+	  };
+
+function relationalRowsReasonMessage(
+	options: InvalidRelationalRowsErrorOptions,
+): string {
+	switch (options.reason) {
+		case "no_root_row":
+			return (
+				"The rows function of relationalPersistence gave no root row. It " +
+				"must give an object that holds the root row as `root` and the " +
+				"rows of each child table in `children`."
+			);
+		case "no_row_list":
+			return (
+				"The rows function of relationalPersistence gave no row list for " +
+				`the child table "${options.table}". It must give an array for ` +
+				"each table that `children` declares. A table without rows has " +
+				"an empty array."
+			);
+		case "table_not_declared":
+			return (
+				"The rows function of relationalPersistence gave rows for the " +
+				`table "${options.table}", and \`children\` declares no table ` +
+				"with this name. The flush cannot write these rows. Declare the " +
+				"table in `children`, or remove its rows from the result."
 			);
 	}
 }
