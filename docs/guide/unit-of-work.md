@@ -59,6 +59,10 @@ A repository definition has six parts:
 
 Physical removal is opt-in, and so is an append-only port.
 
+For an aggregate that a root row and child tables store,
+`relationalPersistence` gives the `PersistenceModel` and the `flush`. See
+[Repository -> A root row and child tables](./repository.md#a-root-row-and-child-tables).
+
 ```ts
 import {
   defineRepository,
