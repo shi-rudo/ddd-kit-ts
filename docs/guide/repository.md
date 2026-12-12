@@ -235,29 +235,9 @@ const orderPersistence: PersistenceModel<
 };
 ```
 
-For a multi-table aggregate, choose a table-aware change set instead:
-
-```ts
-type RestaurantChanges = {
-  readonly root?: RestaurantRootRow;
-  readonly openingHours?: ReadonlyArray<OpeningHoursRow>;
-  readonly menu?: ReadonlyArray<MenuRowChange>;
-};
-
-const restaurantPersistence: PersistenceModel<
-  Restaurant,
-  RestaurantProjection,
-  RestaurantChanges
-> = {
-  capture: projectRestaurant,
-  changes: (baseline, restaurant, lifecycle) =>
-    diffRestaurant(baseline, projectRestaurant(restaurant), lifecycle),
-  isEmpty: (changes) =>
-    changes.root === undefined &&
-    changes.openingHours === undefined &&
-    changes.menu === undefined,
-};
-```
+For an aggregate that a root row and child tables store,
+`relationalPersistence` derives a table-aware model and its flush. See
+[A root row and child tables](#a-root-row-and-child-tables).
 
 The adapter chooses full replacement, partial columns, collection-aware row
 diffs, or a version-only write. `changes.empty` is only about stored state. An
@@ -636,6 +616,372 @@ and throws `INVALID_FLUSH_STATEMENT` with the reason `no_version`.
 `versionedFlush` uses the same function. Do not classify by hand: the
 `version_unchanged` case is the one a copy forgets, and it is the one that
 stops a retry of a write that can never succeed.
+
+## A root row and child tables
+
+Some aggregates need a relational schema: one root row and the rows of child
+tables. `relationalPersistence` gives the `persistence` and the `flush` of
+such a repository definition. It compares the rows of the aggregate with the
+baseline. It runs the statements in an order that the foreign keys accept.
+The adapter supplies the rows and the SQL statements.
+
+### Document storage is the simple way
+
+A document row needs none of this. The full-row model in
+[Adapter-owned persistence models](#adapter-owned-persistence-models) stores
+the aggregate in one row, and one statement writes it. If no other reader
+needs the parts of the aggregate as rows, use that model.
+
+If a query or a constraint of the database must see the parts of the
+aggregate, use child tables. Examples are a search that filters on the price
+of a menu item, and a unique constraint on a column of a child row.
+
+### The schema of the example
+
+The example stores a restaurant. A menu item is an entity: it has its own
+identity, `item_id`. An allergen of a menu item and the opening hours of a
+restaurant are value objects. A value object has no identity of its own, so
+columns of its content are the key of its row.
+
+<<< ../../examples/relational-persistence/restaurant-tables.sql
+
+The root row holds the version of the aggregate. The foreign key of
+`opening_hours` has `ON DELETE CASCADE`. The foreign keys of `menu_items` and
+`menu_item_allergens` have no cascade.
+
+### The definition
+
+Spread the result of `relationalPersistence` into `defineRepository`. The
+other parts of the definition stay as
+[Defining the adapter boundary](#defining-the-adapter-boundary) shows them.
+
+<<< ../../examples/relational-persistence/relational-persistence-example.ts#restaurant-repository{ts}
+
+The complete code is in `examples/relational-persistence`.
+
+### The rows
+
+`rows` maps the aggregate to its root row and to the rows of each child table.
+The kit calls `rows` for the baseline and again for the change set. `rows`
+must be deterministic, and it must return new rows on each call.
+
+A row holds the columns that the domain decides. The version is not a column
+of the root row: the root statements read it from `write.version`. A child row
+holds the columns of its foreign key, here `restaurantId` or `itemId`.
+
+<<< ../../examples/relational-persistence/relational-persistence-example.ts#child-rows{ts}
+
+Write `rows` before `root` and `children`. The compiler reads the row types
+from `rows`.
+
+### The child tables
+
+`children` has one entry for each child table that `rows` gives, with the same
+name. An entry has these properties:
+
+- `key` gives the key of a row. The key is one string, number, or bigint, or
+  a tuple of these.
+- `insert` and `remove` are required statements. `remove` receives the rows
+  as they were at the baseline.
+- `update` is an optional statement. Without it, the flush replaces a changed
+  row: it removes the baseline row and inserts the current row.
+- `update` and `remove` return the count of the rows that they matched.
+  `insert` returns no value.
+- `equals` is optional. It replaces the default row equality, which is the
+  structural equality of the package.
+- `references` holds one function for each child table that a foreign key of
+  this table points to, by the name of that table. The function gives the key
+  of the referenced row, as the `key` function of the referenced table gives
+  it. For a row that references no row, it gives `null` or `undefined`. The
+  root row is never an entry, because each child table belongs to it.
+- `removalCascade` selects what removes the rows at the removal of the
+  aggregate. The default is `"definition"`.
+
+A child statement receives all rows of one kind in one call. It never receives
+an empty list. The example passes each column as one array to `unnest`, so one
+statement writes all rows:
+
+<<< ../../examples/relational-persistence/relational-persistence-example.ts#menu-item-statements{ts}
+
+The flush compares the row count of an `update` statement or a `remove`
+statement with the count of the rows that the statement received. In
+PostgreSQL, add `RETURNING` to the statement and count the rows, as the
+example does.
+
+The row count is the count of the rows that the statement matched. It is not
+the count of the rows whose values changed. Do not add a predicate that skips
+a row with equal values, for example `IS DISTINCT FROM`. A database driver
+can count only the rows whose values changed, as MySQL does by default. Set
+that driver to count the matched rows.
+
+Entities and value objects use the same entry. A table of entities usually has
+an `update` statement, because the identity of a row stays while its content
+changes. A table of value objects can work without one. A changed value object
+is a new value, so the flush replaces its row.
+
+### The change set
+
+The root statements are the statements of `versionedFlush`, and `lock`. See
+[The flush and the OCC contract](#the-flush-and-the-occ-contract) and
+[The lock of a remove](#the-lock-of-a-remove). The root statements read the
+change set from `write.changes.value`:
+
+<<< ../../src/application/unit-of-work/relational-persistence.ts#relational-change-set{ts}
+
+Each entry of `children` holds the row changes of one child table:
+
+<<< ../../src/persistence/repository/child-row-changes.ts#child-row-changes{ts}
+
+The root update runs for an empty change set too. It carries the version
+predicate, and it writes the new version. The example writes each column of
+the root row in each update. An unchanged root row then gets its stored
+values again.
+
+Do not use `NULL` as the sign for an unchanged column, as in
+`COALESCE($1, name)`. A nullable column can change to `NULL`, and that
+statement then keeps the old value. If the root update must not write an
+unchanged root row, select the statement with `rootChanged`.
+
+The child statements do not read the change set. The flush calls each of them
+with its rows.
+
+### The check of the references
+
+A row can reference a child row that the aggregate does not hold. An example
+is an aggregate that removes a row while a row of another table references
+it. The foreign key then rejects the write, or a cascade removes the row that
+references the removed row.
+
+The kit finds this fault before the first statement. For each current row, it
+calls each function of `references`. It then looks for the key that the
+function gives in the current rows of the referenced table. If no current row
+has that key, the change set names the reference in
+`missingReferencedChildRows`.
+
+If that list has an entry, the flush of an add or of an update throws the
+wiring error `MISSING_REFERENCED_CHILD_ROW` and runs no statement.
+`details.table` and `details.key` name the row. `details.referencedTable` and
+`details.referencedKey` name the row that the aggregate does not hold.
+`details.count` is the count of the entries. `mapError` does not receive this
+error.
+
+The kit does not check a function that gives `null` or `undefined`.
+
+A remove does not read the list, and the load of an aggregate calls no
+function of `references`. A use case can thus load an aggregate that has such
+a reference. It can then correct the aggregate, or it can remove the
+aggregate.
+
+### The statement order
+
+The reference order places a table after each table that it references. Of the
+tables that can come next, the table with the smallest name comes next. The
+order of the properties of `children` has no effect. In the example, the
+reference order is `menu_items`, `menu_item_allergens`, `opening_hours`.
+
+| Write | Statements, in this order |
+| --- | --- |
+| add | The root insert. Then the child inserts in reference order. |
+| update | The root update. Then the child removes of each table that no table references, in reverse reference order. Then, for each table in reference order, the child update and the child insert. Then the child removes of each table that another table references, in reverse reference order. |
+| remove | The root lock. Then the child removes in reverse reference order. Then the root remove. |
+
+If the root update, the root lock, or the root remove matches no row, the
+flush throws `ConcurrencyConflictError`. No child statement runs before that
+error.
+
+In an update, the removes of a table that no table references run before the
+first insert. A row of that table can thus release a unique value, and a new
+row can take that value in the same write.
+
+The update of a table runs after the insert of each table that it references.
+A changed row can thus reference a row that the same write inserts. The
+removes of a table that another table references run last. A changed row can
+thus leave a row that the same write removes.
+
+When the repository removes the aggregate, each `remove` statement receives
+the baseline rows of its table. A table with `removalCascade: "schema"` gets no
+statement. The foreign key of that table must then have `ON DELETE CASCADE`,
+as `opening_hours` has.
+
+### The lock of a remove
+
+An update writes the root row first and the child rows after it. A remove
+without a lock removes the child rows first and the root row after them. Two
+transactions that update and remove one aggregate can then wait for each
+other. PostgreSQL stops one of them with the error `40P01`, a deadlock.
+
+The `lock` statement of the root prevents the deadlock. The definition of the
+example has one. It locks the root row where the stored version equals
+`write.expectedVersion`. It writes nothing, and it returns the count of rows
+that it matched. In PostgreSQL, it is a `SELECT ... FOR UPDATE` with the
+version predicate.
+
+A remove runs the lock before the first child remove. The update and the
+remove then both lock the root row first, and one of them waits. At the
+isolation level `READ COMMITTED`, the statement that waited then matches no
+row, and the flush throws `ConcurrencyConflictError`.
+
+The lock is a root statement. If it returns no row count, the flush throws
+the wiring error `INVALID_FLUSH_STATEMENT`, and `details.statement` is
+`"lock"`.
+
+If the root has a `remove` statement and a child table has the
+`removalCascade` `"definition"`, the definition must have `lock`. If each
+child table has `removalCascade: "schema"`, the root remove is the only
+statement of a remove, and the definition needs no lock. If the aggregate has
+no child row to remove, the flush does not run the lock.
+
+The lock is one more statement for each remove that removes child rows.
+
+### Errors
+
+If a definition has one of these faults, `relationalPersistence` throws a
+`TypeError` at build time:
+
+- `references` is no plain object, or an entry of `references` is no
+  function.
+- A table references a table that `children` does not have.
+- The references form a cycle.
+- A table references a table that has no `update` statement.
+- A `removalCascade` value is not `"definition"` and not `"schema"`.
+- The root has a `remove` statement and no `lock` statement, and a child table
+  has the `removalCascade` `"definition"`.
+
+The compiler also rejects a reference to an unknown table and a table that
+references itself. It rejects a function of `references` whose result is no
+key.
+
+Without the compiler option `exactOptionalPropertyTypes`, the compiler accepts
+an entry of `references` that is `undefined`. The build check rejects that
+entry. If a table has no reference to another table, do not give that entry.
+
+`rows` can give two rows of one table with the same key. The kit then throws
+the wiring error `DUPLICATE_CHILD_ROW_KEY`. A key that is `undefined`, `NaN`,
+an object, or an empty tuple throws `INVALID_CHILD_ROW_KEY`. Both errors name
+the table.
+
+A function of `references` can return a value that is no key and that is not
+`null` or `undefined`. The kit then throws `INVALID_CHILD_ROW_KEY` too.
+`details.table` names the table of the function, and
+`details.referencedTable` names the referenced table. This error comes for
+each write, also for a remove, because the kit calls the function for each
+write.
+
+A tuple with a `null` part is no key. If a column of a composite foreign key
+is `null`, the row references no row. The function must then return `null`:
+
+```ts
+references: {
+  order_shipments: (row) =>
+    row.shipmentId === null ? null : [row.orderId, row.shipmentId],
+},
+```
+
+A current row can reference a child row that the aggregate does not hold. The
+flush of an add or of an update then throws the wiring error
+`MISSING_REFERENCED_CHILD_ROW`. See
+[The check of the references](#the-check-of-the-references).
+
+The compiler compares the tables of `rows` with the tables of `children`. The
+kit makes the same comparison each time it calls `rows`. It throws the wiring
+error `INVALID_RELATIONAL_ROWS` with one of these values of `details.reason`:
+
+- `no_root_row`: `rows` gave no object as `root`.
+- `no_row_list`: `rows` gave no array for a table that `children` declares.
+- `table_not_declared`: `rows` gave the rows of a table that `children` does
+  not declare.
+
+For the last two reasons, `details.table` names the table.
+
+A child `update` statement or `remove` statement can return a row count that
+is not the count of the rows that it received. It can also return no row
+count. The flush then throws the wiring error `CHILD_ROW_COUNT_MISMATCH` and
+runs no later statement. `details.table` names the table, and
+`details.statement` is `"update"` or `"remove"`. `details.expected` is the
+count of the rows that the statement received, and `details.received` is the
+value that it returned. `mapError` does not receive this error.
+
+The root statement that ran before holds the root row, so no other
+transaction changed the child rows. The error thus has one of these causes:
+
+- The statement and the `key` function name different rows. An example is a
+  key that ignores the letter case and a predicate that does not.
+- The statement returns the count of the changed rows, not of the matched
+  rows.
+- The read adapter loaded child rows that the stored version does not have.
+  At the isolation level `READ COMMITTED`, read the root row before the child
+  rows, as the example does. A concurrent write between the two reads then
+  ends in `ConcurrencyConflictError`.
+- A cascade of a foreign key that `references` does not name removed the rows
+  before the statement ran.
+
+`isDuplicate` classifies the errors of the root insert only. The error of a
+child statement reaches `mapError` unchanged. An example is a foreign key
+violation.
+
+The flush reads only a change set that the `persistence` of the same
+definition derived. A repository definition that spreads the result and then
+sets its own `persistence` breaks this rule. The flush then throws the wiring
+error `INVALID_RELATIONAL_CHANGE_SET` and runs no statement. `details.missing`
+names the absent part, for example `root`, `children.menu_items`, or
+`missingReferencedChildRows`.
+
+### Limits
+
+- **The key of a child row is unique in its table for one aggregate.** The
+  key does not need the identity of the aggregate. The key of an opening hours
+  row is `[weekday, opensAt]`, and the statements add `restaurantId`.
+- **No nested structures.** A row holds no rows. A table below a child table
+  is one more property of `children`. Its rows carry the key of their parent
+  row, and it references the parent table, as `menu_item_allergens` does.
+- **An updated row is a whole row.** The change set has no column diff. An
+  `update` statement writes each column of the row.
+- **The root row has no column diff.** `rootChanged` tells that the root row
+  changed. It does not tell which column changed. A root update that writes
+  each column fires a trigger with `UPDATE OF` on an unchanged column too.
+  Give that trigger a condition, for example
+  `WHEN (OLD.name IS DISTINCT FROM NEW.name)`.
+- **A table that another table references needs an `update` statement.**
+  Without one, the flush removes a changed row and inserts it again. The
+  remove then fails on the foreign key, or a cascade removes the rows that
+  reference it. A deferred foreign key does not change this rule.
+- **The definition knows no schema.** If a foreign key connects two child
+  tables, name it with `references`. A foreign key that `references` does not
+  name can fail at run time.
+- **A replaced row is a new row for the database.** The delete triggers and
+  the insert triggers of the table fire. Generated columns get new values.
+- **A unique column that is not the key can fail an update.** The fault needs
+  a table with an `update` statement and a change that moves a unique value
+  between two rows. Examples are two rows that swap a position, and a row that
+  goes into the middle of an ordered list. Make the position the key, or make
+  the constraint deferrable.
+- **A removed row of a referenced table keeps its unique values until the
+  update ends.** The removes of a table that another table references run
+  last. If a new row or a changed row takes a unique value of that removed
+  row in the same write, the statement fails. PostgreSQL gives the error
+  `23505`. Make the constraint `DEFERRABLE INITIALLY DEFERRED`.
+- **The check of the references needs the key of the referenced table.** The
+  kit compares the result of a function of `references` with the keys of the
+  referenced table. The foreign key must thus point to the columns that the
+  `key` function of the referenced table reads. If the foreign key points to
+  other columns, the function cannot give that key. The function must then
+  return `undefined`. The reference then gives the reference order only, and
+  the kit does not check it.
+- **A cascade between two child tables can remove a row that the aggregate
+  holds, if the kit does not check the reference.** The kit does not check a
+  reference whose function gives `null` or `undefined`. The fault needs an
+  aggregate that removes a row while a row of another table references it.
+  Without a cascade, the foreign key rejects that update. PostgreSQL gives the
+  error `23503`. With `ON DELETE CASCADE`, the database removes the row that
+  references the removed row, and the update gives no error. The store then
+  does not hold a row that the aggregate holds. Give such a foreign key no
+  cascade. Only a table with the `removalCascade` `"schema"` that references a
+  table with the `removalCascade` `"definition"` needs that cascade.
+- **`removalCascade: "schema"` needs the cascade in the schema.** If a
+  foreign key of the table has no cascade, the statement that removes the
+  referenced row fails on that foreign key. That statement is the root remove,
+  or the `remove` statement of a child table that the table references. If the
+  table has no foreign key, its rows stay as orphans without an error.
 
 ## Event-sourced flush
 
