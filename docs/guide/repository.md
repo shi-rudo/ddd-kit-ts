@@ -900,6 +900,15 @@ names the absent part, for example `root` or `children.menu_items`.
   last. If a new row or a changed row takes a unique value of that removed
   row in the same write, the statement fails. PostgreSQL gives the error
   `23505`. Make the constraint `DEFERRABLE INITIALLY DEFERRED`.
+- **A cascade between two child tables can remove a row that the aggregate
+  holds.** The fault needs an aggregate that removes a row while a row of
+  another table references it. Without a cascade, the foreign key rejects
+  that update. PostgreSQL gives the error `23503`. With `ON DELETE CASCADE`,
+  the database removes the row that references the removed row, and the
+  update gives no error. The store then does not hold a row that the
+  aggregate holds. Give a foreign key between two child tables no cascade.
+  Only a table with the `removalCascade` `"schema"` that references a table
+  with the `removalCascade` `"definition"` needs that cascade.
 - **`removalCascade: "schema"` needs the cascade in the schema.** If a
   foreign key of the table has no cascade, the statement that removes the
   referenced row fails on that foreign key. That statement is the root remove,
