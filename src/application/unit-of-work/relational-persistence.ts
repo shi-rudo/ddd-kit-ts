@@ -289,7 +289,7 @@ interface ReadChildTable<TCtx, TName extends string> {
  */
 interface ReadChildTableReference {
 	readonly referencedTable: string;
-	readonly referencedKey: (row: unknown) => ChildRowKey | null | undefined;
+	readonly referencedKeyOf: (row: unknown) => ChildRowKey | null | undefined;
 }
 
 /**
@@ -327,9 +327,9 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
 				.sort()
 				.map((referencedTable) => ({
 					referencedTable,
-					referencedKey: referenceFunctions[
+					referencedKeyOf: referenceFunctions[
 						referencedTable
-					] as ReadChildTableReference["referencedKey"],
+					] as ReadChildTableReference["referencedKeyOf"],
 				})),
 			removalCascade,
 		};
@@ -398,10 +398,10 @@ function referenceFunctionsOf(
 			`relationalPersistence: the references of the child table "${name}" is ${received}. It must be a plain object that holds one function for each referenced child table, by the name of that table.`,
 		);
 	}
-	for (const [referenced, referencedKey] of Object.entries(
+	for (const [referenced, referencedKeyOf] of Object.entries(
 		references as object,
 	)) {
-		if (typeof referencedKey !== "function") {
+		if (typeof referencedKeyOf !== "function") {
 			throw new TypeError(
 				`relationalPersistence: the references of the child table "${name}" holds no function for "${referenced}". The function gives the key of the referenced row. For a row that references no row, it gives null or undefined.`,
 			);
@@ -674,10 +674,10 @@ export function relationalPersistence<
 			const missing: MissingReferencedChildRow[] = [];
 			for (const { name: table, key, references } of tables) {
 				for (const row of current.children[table]) {
-					for (const { referencedTable, referencedKey } of references) {
-						const keyOfReferencedRow = referencedKey(row);
-						if (keyOfReferencedRow == null) continue;
-						const encoded = encodeReferencedChildRowKey(keyOfReferencedRow, {
+					for (const { referencedTable, referencedKeyOf } of references) {
+						const referencedKey = referencedKeyOf(row);
+						if (referencedKey == null) continue;
+						const encoded = encodeReferencedChildRowKey(referencedKey, {
 							table,
 							referencedTable,
 						});
@@ -691,7 +691,7 @@ export function relationalPersistence<
 								table,
 								key: key(row),
 								referencedTable,
-								referencedKey: keyOfReferencedRow,
+								referencedKey,
 							}),
 						);
 					}
