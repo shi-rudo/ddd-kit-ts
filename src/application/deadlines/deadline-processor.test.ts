@@ -415,6 +415,56 @@ describe("DeadlineProcessor", () => {
 		}
 	});
 
+	it("keeps the poll interval when a postponement ends while the pass runs", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "sick" }]);
+		const postpone = store.postpone.bind(store);
+		// The store answers after the redelivery delay, so the deadline is due
+		// again at the next read of the same pass.
+		store.postpone = async (...args) => {
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			return postpone(...args);
+		};
+		const handled: string[] = [];
+		let sickFailures = 0;
+		const processor = fastProcessor({
+			store,
+			pollIntervalMs: 10,
+			baseDelayMs: 1_000,
+			maxDelayMs: 8_000,
+			redeliveryDelayMs: 20,
+			clock: () => new Date(),
+			classifyFailure: () => "transient",
+			handler: (deadline) => {
+				if (deadline.key === "sick") {
+					sickFailures += 1;
+					throw new Error("dependency unavailable");
+				}
+				handled.push(deadline.key);
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(500);
+			await store.schedule({
+				processName: "s",
+				key: "healthy",
+				dueAt: new Date(),
+				payload: { kind: "healthy" },
+			});
+			await vi.advanceTimersByTimeAsync(100);
+
+			expect(sickFailures).toBeGreaterThanOrEqual(10);
+			expect(handled).toEqual(["healthy"]);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
 	it("redelivers a failed deadline when its redelivery delay is over", async () => {
 		const store = await seeded([{ key: "a" }]);
 		let now = at(T1);

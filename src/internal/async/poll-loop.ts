@@ -15,9 +15,10 @@ export interface PollLoopOptions {
 /**
  * The hardened poll-loop shell shared by `OutboxDispatcher` and
  * `DeadlineProcessor`, so the operationally tricky parts exist exactly
- * once: the never-rejecting `run(signal)` cadence (idle sleep when
- * drained, jittered streak backoff when stopped), the reentrancy-safe
- * `drainOnce` that runs one pass at a time, and option validation.
+ * once: the never-rejecting `run(signal)` cadence (idle sleep after a
+ * pass without a failure, jittered streak backoff after a failed pass),
+ * the reentrancy-safe `drainOnce` that runs one pass at a time, and
+ * option validation.
  * Subclasses implement one thing: {@link pass}, the delivery semantics
  * of their port. Internal plumbing, not exported from the package
  * entries.
@@ -67,18 +68,19 @@ export abstract class PollLoop {
 
 	/**
 	 * Runs the poll loop until `signal` aborts, then resolves. Never
-	 * rejects: a `"drained"` pass sleeps `pollIntervalMs`, a `"stopped"`
-	 * one sleeps the current streak backoff.
+	 * rejects. A `"stopped"` pass with a failure streak sleeps the backoff
+	 * of that streak. Each other pass sleeps `pollIntervalMs`: a pass that
+	 * stopped without a failure has no failure to pace.
 	 */
 	async run(signal: AbortSignal): Promise<void> {
 		while (!signal.aborted) {
 			const outcome = await this.drainOnce(signal);
 			if (signal.aborted) return;
-			if (outcome === "drained") {
-				await sleepResolvingOnAbort(this.pollIntervalMs, signal);
-			} else {
-				await sleepResolvingOnAbort(this.currentBackoff(), signal);
-			}
+			const failed = outcome === "stopped" && this.consecutiveFailures > 0;
+			await sleepResolvingOnAbort(
+				failed ? this.currentBackoff() : this.pollIntervalMs,
+				signal,
+			);
 		}
 	}
 
@@ -130,7 +132,7 @@ export abstract class PollLoop {
 
 	/** Backoff for the current consecutive-failure streak. */
 	private currentBackoff(): number {
-		return computeBackoffDelay(Math.max(1, this.consecutiveFailures), {
+		return computeBackoffDelay(this.consecutiveFailures, {
 			baseDelayMs: this.baseDelayMs,
 			maxDelayMs: this.maxDelayMs,
 			random: this.jitter,
