@@ -18,12 +18,14 @@ import {
 import {
 	assert,
 	assertChainConflictNamesIntent,
+	assertChainConflictNamesStaleVersion,
 	assertChainContainsKitError,
 	assertEqual,
 	awaitOverlappingCall,
 	bindContractEnvironment,
 	type ContractTest,
 	captureRejection,
+	chainContainsRetryable,
 	describeError,
 	gatedContractTest,
 	loadAggregateOrFail,
@@ -288,6 +290,16 @@ export function createEsRepositoryContractTests<
 					rejection,
 					"update",
 					"the stale append conflict must name the update in its intent",
+				);
+				assertChainConflictNamesStaleVersion(rejection, {
+					storedVersion: winner.version,
+					subject: "the stale append conflict",
+					versionReadRule:
+						"The read of the stream head must read the current stream, not the snapshot of the transaction",
+				});
+				assert(
+					chainContainsRetryable(rejection),
+					`the stale append conflict must be retryable: the nearest retryable marker in its cause chain must be true; got ${describeError(rejection)}`,
 				);
 				const finalStream = await environment.committedStreamEvents(
 					streamFor(seeded.id),

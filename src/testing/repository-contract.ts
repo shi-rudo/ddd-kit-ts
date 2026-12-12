@@ -14,12 +14,14 @@ import {
 	applicableContractTests,
 	assert,
 	assertChainConflictNamesIntent,
+	assertChainConflictNamesStaleVersion,
 	assertChainContainsKitError,
 	assertEqual,
 	awaitOverlappingCall,
 	bindContractEnvironment,
 	type ContractTest,
 	captureRejection,
+	chainContainsRetryable,
 	describeError,
 	gatedContractTest,
 	loadAggregateOrFail,
@@ -118,6 +120,9 @@ export interface RepositoryContractHarness<
 }
 
 export type RepositoryContractTest = ContractTest;
+
+const currentVersionRule =
+	"currentVersion must read the current row, not the snapshot of the transaction";
 
 /**
  * Contract suite for the v3 explicit-intent, commit-time-flush protocol.
@@ -346,6 +351,15 @@ export function createRepositoryContractTests<
 					rejection,
 					"update",
 					"the stale update conflict must name the update in its intent",
+				);
+				assertChainConflictNamesStaleVersion(rejection, {
+					storedVersion: committedA.version,
+					subject: "the stale update conflict",
+					versionReadRule: currentVersionRule,
+				});
+				assert(
+					chainContainsRetryable(rejection),
+					`the stale update conflict must be retryable: the nearest retryable marker in its cause chain must be true; got ${describeError(rejection)}`,
 				);
 
 				const final = await reload(environment, seeded.id);
@@ -659,12 +673,13 @@ export function createRepositoryContractTests<
 								repository.remove(stale, { expectedVersion: versionAtLoad });
 							}),
 						);
-						await awaitOverlappingCall(
+						const committedUpdate = await awaitOverlappingCall(
 							() =>
 								environment.run(async ({ repository }) => {
 									const current = await load(repository, seeded.id);
 									harness.mutate(current);
 									update(repository, current);
+									return current;
 								}),
 							staleRemove,
 							overlappingCallsBoundMs,
@@ -680,6 +695,15 @@ export function createRepositoryContractTests<
 							rejection,
 							"remove",
 							"the stale remove conflict must name the remove in its intent",
+						);
+						assertChainConflictNamesStaleVersion(rejection, {
+							storedVersion: committedUpdate.version,
+							subject: "the stale remove conflict",
+							versionReadRule: currentVersionRule,
+						});
+						assert(
+							chainContainsRetryable(rejection),
+							`the stale remove conflict must be retryable: the nearest retryable marker in its cause chain must be true; got ${describeError(rejection)}`,
 						);
 						assert(
 							(await reload(environment, seeded.id)) !== undefined,

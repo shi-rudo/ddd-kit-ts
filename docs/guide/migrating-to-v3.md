@@ -1909,6 +1909,16 @@ The root entry no longer exports `capturePersistenceBaseline`,
   declare `providesOverlappingRuns: true` on the harness. Without the
   declaration, the suite marks the test skipped, and an assertion that the
   suite skips no test fails.
+- The stale-writer proofs of the repository contract suites check the
+  conflict itself. Its reason must be `stale_version`, and its
+  `actualVersion` must be the version that the other writer committed. The
+  rejection must be retryable. If the proof reports `version_unchanged`, the
+  version read of the adapter answers from the snapshot of the transaction.
+  Make `currentVersion` read the current row, for example with
+  `SELECT ... FOR SHARE`. If the proof reports a conflict that is not
+  retryable, search `mapError` for an error that wraps the conflict and
+  states `retryable: false`. Return the conflict unchanged. See
+  [The flush and the OCC contract](./repository.md#the-flush-and-the-occ-contract).
 - A `CommitError` has the field `commitOutcome`. Search for handlers that
   retry on `CommitError` or on `COMMIT_FAILED`. Let them run the command
   again only when `commitOutcome` is `"not-committed"`, or when the command

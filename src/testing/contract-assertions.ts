@@ -527,6 +527,48 @@ export function assertChainConflictNamesIntent(
 }
 
 /**
+ * Asserts that the first `CONCURRENCY_CONFLICT` in the cause chain reports a
+ * stale version: the reason `stale_version`, and the version that the other
+ * writer committed in `actualVersion`.
+ *
+ * The version read of an adapter runs only after a conflict, so no other
+ * proof reaches it. A version read from the snapshot of the transaction gives
+ * `version_unchanged`, which is not retryable. For that reason the message
+ * adds `versionReadRule`, the rule that the version read of the adapter broke.
+ */
+export function assertChainConflictNamesStaleVersion(
+	rejection: unknown,
+	expectation: {
+		readonly storedVersion: number;
+		readonly subject: string;
+		readonly versionReadRule: string;
+	},
+): void {
+	const { storedVersion, subject, versionReadRule } = expectation;
+	const conflict = findInCauseChain(
+		rejection,
+		(node) => nameOf(node) === "CONCURRENCY_CONFLICT",
+	) as { reason?: unknown; actualVersion?: unknown } | undefined;
+	if (conflict === undefined) {
+		throw new ContractViolation(
+			`Contract violated: ${subject} must be a CONCURRENCY_CONFLICT; got ${describeError(rejection)}`,
+		);
+	}
+	if (conflict.reason !== "stale_version") {
+		const brokenRule =
+			conflict.reason === "version_unchanged" ? `. ${versionReadRule}` : "";
+		throw new ContractViolation(
+			`Contract violated: ${subject} must have the reason stale_version, because another writer committed a new version; got ${String(conflict.reason)}${brokenRule}`,
+		);
+	}
+	assertEqual(
+		conflict.actualVersion,
+		storedVersion,
+		`${subject} must name the version that the other writer committed in actualVersion`,
+	);
+}
+
+/**
  * Whether the rejection is retryable, by the rule the kit's retry loop
  * uses: the nearest `retryable` marker in the cause chain decides. Suites
  * assert retryability with this instead of reading the top-level

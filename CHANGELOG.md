@@ -349,6 +349,14 @@ immutable. Run one kit version per process during a cutover.
 - The repository contract suites are the v3 suites under the same names.
   Their failure messages start with "Contract violated:" and "Contract test
   skipped:".
+- The stale-writer proofs of the two repository contract suites check the
+  conflict itself. Its reason must be `stale_version`. Its `actualVersion`
+  must be the version that the other writer committed. The rejection must be
+  retryable by the nearest `retryable` marker in its cause chain. Before, the
+  proofs accepted a conflict of every reason. An adapter whose version read
+  answers from the snapshot of the transaction now fails the proof, and the
+  message names the version read. The state-stored suite checks the stale
+  remove in the same way.
 - A contract suite leaves out a test that does not apply to the adapter: the
   update proofs for an append-only repository, the remove proofs for a
   repository without `remove`, and the dispatch-tracking tests for a plain

@@ -534,6 +534,10 @@ snapshot of the transaction, while the compare-and-set reads the current row.
 Use a locking read there, for example `SELECT ... FOR SHARE`. A retry repeats
 either cause, so the write fails loud instead.
 
+The contract suite finds the second cause. Its stale-writer proofs accept only
+the reason `stale_version`, with the version that the other writer committed
+in `actualVersion`. The rejection must also be retryable.
+
 The row count is the one value the helper needs from the driver, and drivers
 name it differently. A libsql result reports `rowsAffected`. A mysql2 result
 reports `affectedRows`. A `pg` result reports `rowCount`, which can be `null`,
