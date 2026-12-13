@@ -25,7 +25,8 @@ const executor = fromPg(client);
 
 `PgTransactionScope` is a `TransactionScope` for a project that uses `pg`
 directly. Wrap it in `RetryingTransactionScope` to retry a serialization failure
-or a deadlock.
+or a deadlock. A failure with a kit wiring error in its cause chain is not
+retryable, also when PostgreSQL reported a serialization failure or a deadlock.
 
 ```ts
 import { RetryingTransactionScope } from "@shirudo/ddd-kit";
@@ -184,12 +185,37 @@ an earlier one is claimed or locked by another statement, so the order per
 aggregate stays. Choose a lease longer
 than one delivery: a record returns to the other dispatchers when its lease ends,
 and it is then delivered twice. A record whose delivery failed also waits for the
-end of its lease, so a late failure report cannot release the claim of another
-dispatcher. The claims of all dispatchers run one after another, each in a short
+end of its lease.
+
+Each claim gives its record a new `claimToken`. `markFailed` counts a failure
+only for the newest claim of a record. So a dispatcher whose delivery outlasted
+its lease cannot dead-letter a record that another dispatcher holds. A requeue
+ends the claim of a record, so a late failure report does not count against the
+fresh attempts. Pass `markFailed` the record that `getPending` returned. A
+report without a string `dispatchId` throws a `TypeError`. With `claim`, a
+report without a `claimToken` throws a `TypeError` too.
+
+The claims of all dispatchers run one after another, each in a short
 transaction at READ COMMITTED. A dispatcher deadline cancels a poll in the
 database. If the caller aborts a claim before its `COMMIT`, the claim rolls back.
 An abort during the `COMMIT` cannot stop it, and the records then wait for the
 end of their lease.
+
+If the codec of a dispatcher cannot decode a record, its poll fails with
+`PgEventDecodeError` and claims nothing. A dispatcher whose codec decodes the
+record can claim the records of that poll at once.
+
+If no deployed codec decodes a record, each poll that reads the record fails.
+The dispatchers then deliver nothing, for every aggregate. The attempt ceiling
+does not apply, because the poll fails before a delivery. The
+`PgEventDecodeError` of each poll names the `eventId`. To continue, do one of
+these two actions:
+
+- Deploy a codec that decodes the event. The dispatchers then deliver the
+  event in its order.
+- Skip the event with `outbox.markDispatched([eventId])`. This call does not
+  decode the record. No subscriber receives the event, and the later events of
+  its aggregate go out without it.
 
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of

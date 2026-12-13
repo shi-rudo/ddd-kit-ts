@@ -23,6 +23,13 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 	 * plain `Outbox` implementations may omit it.
 	 */
 	attempts?: number;
+
+	/**
+	 * The token of the claim that returned this record. An adapter whose
+	 * `getPending` claims sets it, with a new token for each claim of a record.
+	 * {@link DispatchTrackingOutbox.markFailed} reads it.
+	 */
+	claimToken?: string;
 }
 
 /** A record that exhausted its delivery attempts; see {@link DispatchTrackingOutbox.deadLetters}. */
@@ -148,7 +155,8 @@ export interface OutboxWriter<Evt extends AnyDomainEvent, TCtx = unknown> {
  * cannot terminate a promise that ignores cancellation. A timed-out write has
  * an unknown outcome. Acknowledgements must remain idempotent when they complete
  * late; a late failure update may count its original delivery attempt and must
- * still no-op after the record was dispatched.
+ * still no-op after the record was dispatched. An adapter that claims ignores a
+ * failure update for a claim that a later claim replaced.
  */
 export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
 	extends OutboxWriter<Evt, TCtx> {
@@ -214,6 +222,22 @@ export interface DispatchTrackingOutbox<
 	 * ceiling is reached, moves the record to the dead-letter set.
 	 * A no-op for unknown or already-dispatched ids (a late failure
 	 * report after a successful retry must not resurrect the record).
+	 *
+	 * Pass the record that `getPending` returned. An adapter that claims
+	 * accepts the report only with the `claimToken` of the newest claim of
+	 * the record, and it can reject a report without a token. A report for
+	 * a claim that a later claim replaced is a no-op: it counts no attempt
+	 * and dead-letters nothing. Without this rule, a dispatcher whose
+	 * delivery outlasted its claim dead-letters a record that another
+	 * dispatcher holds. A report for a claim from before a requeue of the
+	 * record is a no-op too. Without this rule, a late report counts against
+	 * the fresh attempt budget.
+	 *
+	 * The end of a claim does not replace it. The report for the newest
+	 * claim counts until a later claim or a requeue. Without this rule, a
+	 * delivery that outlasts its claim counts no attempt, and a slow poison
+	 * record does not dead-letter.
+	 *
 	 * Returns the exact dead-letter record only on the call that performs
 	 * that transition; retries below the ceiling and no-ops return
 	 * `undefined`. This lets productive pollers emit an immediate signal
@@ -223,7 +247,7 @@ export interface DispatchTrackingOutbox<
 	 * reissues the same store call and always supplies `context`.
 	 */
 	markFailed: (
-		dispatchId: string,
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		error?: unknown,
 		context?: ExecutionContext,
 	) => Promise<DeadLetterRecord<Evt> | undefined>;
@@ -240,7 +264,8 @@ export interface DispatchTrackingOutbox<
 	 * Moves the named dead-lettered records back to pending. Each record keeps
 	 * its `dispatchId`, event, source, and commit position, and gets a fresh
 	 * attempt budget. `getPending` returns it at its position again, so before
-	 * the records of its source that committed after it.
+	 * the records of its source that committed after it. In an adapter that
+	 * claims, the requeue ends each claim of the record.
 	 *
 	 * A no-op for an id that is not dead-lettered: unknown, pending, or
 	 * dispatched. A repeated call therefore does not reset an attempt budget.
@@ -263,7 +288,7 @@ export interface DispatchTrackingOutbox<
  * a tracking outbox cannot drift between them. `markFailed` and `deadLetters`
  * must both be present: a plain adapter that happens to expose an unrelated
  * `markFailed` helper must not be mistaken for one that implements the
- * tracking protocol and then be fed `(dispatchId, error)` arguments it never
+ * tracking protocol and then be fed `(record, error)` arguments it never
  * asked for. The check leaves out `requeueDeadLetters`, which the dispatcher
  * does not call: an adapter without it must not lose its bounded retries. The
  * contract suite names that gap. Internal plumbing, not exported from the

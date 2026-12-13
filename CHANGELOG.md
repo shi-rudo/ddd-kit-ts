@@ -285,6 +285,29 @@ immutable. Run one kit version per process during a cutover.
   identity, and the commit `position`. `DispatchTrackingOutbox.markFailed`
   returns the dead-letter record on the call that crosses the attempt
   ceiling. The poll methods accept an optional `ExecutionContext`.
+- `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
+  returned, in place of its `dispatchId`: `markFailed(record, error?, context?)`.
+  It reads the `dispatchId` and the new optional field `claimToken` of
+  `OutboxRecord`. An adapter whose `getPending` claims sets a new token for
+  each claim of a record. Its `markFailed` ignores a report whose token is
+  not the token of the newest claim. Before, a dispatcher whose delivery
+  outlasted its claim dead-lettered a record that another dispatcher held.
+  The outbox contract suite has a test for this rule.
+  `InMemoryOutbox.markFailed` throws a `TypeError` for a report without a
+  string `dispatchId`. Without this check, a call with the id in place of the
+  record finds no record and counts no attempt.
+- An adapter whose `getPending` claims must end each claim of a record at a
+  requeue. Its `markFailed` ignores a report with a token from before the
+  requeue. The port states the rule, and the outbox contract suite has a test
+  for a harness that declares `claimsOnGetPending`. Before, a late failure
+  report counted against the fresh attempt budget of a requeued record.
+- An adapter whose `getPending` claims must count the failure report for the
+  newest claim of a record after the end of that claim. The port states the
+  rule, and the outbox contract suite has a test for a harness that declares
+  `claimsOnGetPending` and `providesClaimExpiry`. Before, a custom adapter
+  that counted a report only during the claim passed the suite. With that
+  adapter, a delivery that outlasted its claim counted no attempt, and a slow
+  poison record did not dead-letter.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -349,6 +372,14 @@ immutable. Run one kit version per process during a cutover.
 - The repository contract suites are the v3 suites under the same names.
   Their failure messages start with "Contract violated:" and "Contract test
   skipped:".
+- The stale-writer proofs of the two repository contract suites check the
+  conflict itself. Its reason must be `stale_version`. Its `actualVersion`
+  must be the version that the other writer committed. The rejection must be
+  retryable by the nearest `retryable` marker in its cause chain. Before, the
+  proofs accepted a conflict of every reason. An adapter whose version read
+  answers from the snapshot of the transaction now fails the proof, and the
+  message names the version read. The state-stored suite checks the stale
+  remove in the same way.
 - A contract suite leaves out a test that does not apply to the adapter: the
   update proofs for an append-only repository, the remove proofs for a
   repository without `remove`, and the dispatch-tracking tests for a plain
@@ -363,7 +394,8 @@ immutable. Run one kit version per process during a cutover.
   every claim as if each lease ran out, and the harness declares
   `providesClaimExpiry: true`. The suite ends the claims before each re-poll,
   so a claiming adapter runs the tests for head stability, re-ack
-  non-disturbance, attempts surfacing, the requeue of a pending record, and
+  non-disturbance, attempts surfacing, the failure report for a replaced
+  claim, the requeue of a pending record, and
   the reschedule race. Without the hook, those tests stay skipped, and the
   capability they name is `providesClaimExpiry`, where it was
   `non-claiming getPending` or `non-claiming due`.
@@ -940,6 +972,12 @@ immutable. Run one kit version per process during a cutover.
   it recorded an event of another aggregate, and `withCommit` published it.
 - `InMemoryEventStore.append` costs the size of the batch, not of the stream.
   `InMemoryOutbox.getPending(limit)` stops at the limit.
+- The concurrency guide and the JSDoc of the conflict reason
+  `version_unchanged` offered a retry of that reason through `isRetryable`,
+  for an adapter whose version read answers from the snapshot of the
+  transaction. The repository contract suites reject that adapter. The two
+  texts now state one rule: the version read must read the current row, for
+  example with a locking read.
 
 ## [2.2.0] - 2026-07-04
 

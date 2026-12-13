@@ -802,9 +802,16 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		dispatchId: string,
+		{ dispatchId }: Pick<OutboxRecord<Evt>, "dispatchId">,
 		error?: unknown,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
+		// An unknown id is a legal no-op, so a report without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"InMemoryOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
 		const record = this.pending.get(dispatchId);
 		// Unknown or already-dispatched (or already dead-lettered) id: a
 		// late failure report must not resurrect anything.

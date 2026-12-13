@@ -1909,6 +1909,16 @@ The root entry no longer exports `capturePersistenceBaseline`,
   declare `providesOverlappingRuns: true` on the harness. Without the
   declaration, the suite marks the test skipped, and an assertion that the
   suite skips no test fails.
+- The stale-writer proofs of the repository contract suites check the
+  conflict itself. Its reason must be `stale_version`, and its
+  `actualVersion` must be the version that the other writer committed. The
+  rejection must be retryable. If the proof reports `version_unchanged`, the
+  version read of the adapter answers from the snapshot of the transaction.
+  Make `currentVersion` read the current row, for example with
+  `SELECT ... FOR SHARE`. If the proof reports a conflict that is not
+  retryable, search `mapError` for an error that wraps the conflict and
+  states `retryable: false`. Return the conflict unchanged. See
+  [The flush and the OCC contract](./repository.md#the-flush-and-the-occ-contract).
 - A `CommitError` has the field `commitOutcome`. Search for handlers that
   retry on `CommitError` or on `COMMIT_FAILED`. Let them run the command
   again only when `commitOutcome` is `"not-committed"`, or when the command
@@ -1939,6 +1949,33 @@ The root entry no longer exports `capturePersistenceBaseline`,
   a commit that failed with a retryable conflict is transient and counts no
   attempt. Remove a custom `classifyFailure` that existed only to read the
   cause of these two errors.
+- `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
+  returned, in place of its `dispatchId`. The compiler reports each old call
+  and each old adapter. Pass the record: `markFailed(record, error)`. In a
+  call that the compiler does not check, the id in place of the record throws
+  a `TypeError` in `InMemoryOutbox`. Add the same check to a custom adapter.
+  Without the check, the adapter finds no record for that report and counts
+  no attempt. An
+  adapter reads `record.dispatchId`. `OutboxRecord` has the new optional field
+  `claimToken`. A custom adapter whose `getPending` claims must set a new
+  token for each claim of a record. Its `markFailed` must ignore a report
+  whose token is not the token of the newest claim of the record: such a
+  report counts no attempt and dead-letters nothing. A SQL adapter needs a
+  column for the token, for example a count of the claims of the record. The
+  outbox contract suite has a test for this rule, for a harness that declares
+  `claimsOnGetPending` and `providesClaimExpiry`. One suite test changed: after
+  a requeue, it reports the failures with the record of the new claim.
+  `InMemoryOutbox` does not claim, so it sets no token.
+- A custom outbox adapter whose `getPending` claims has a new suite test, for
+  a harness that declares `claimsOnGetPending`. A failure report with a token
+  from before a requeue must count no attempt. Change `requeueDeadLetters`: it
+  must end each claim of the record, for example with an increment of the
+  count of its claims.
+- A custom outbox adapter whose `getPending` claims has one more new suite
+  test, for a harness that declares `claimsOnGetPending` and
+  `providesClaimExpiry`. A failure report for the newest claim of a record
+  must count after the end of that claim. Make `markFailed` compare the token
+  only. Do not compare the end of the claim with the clock.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

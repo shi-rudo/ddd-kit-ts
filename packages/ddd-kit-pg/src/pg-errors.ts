@@ -3,6 +3,7 @@ import {
 	type AggregateIdentity,
 	type CommitOutcome,
 	InfrastructureError,
+	isWiringErrorLike,
 } from "@shirudo/ddd-kit";
 
 /** PostgreSQL ended the transaction, and a new transaction can succeed. */
@@ -131,8 +132,8 @@ export class PgEventStreamCorruptError extends InfrastructureError<"PG_EVENT_STR
 /**
  * The codec threw for a stored event. A read of its stream and a poll of the
  * outbox stop at this event until a codec decodes it, for example after the
- * deploy of a new event type reaches every process. The codec failure is the
- * `cause`.
+ * deploy of a new event type reaches every process. A poll that fails with this
+ * error claims no record. The codec failure is the `cause`.
  */
 export class PgEventDecodeError extends InfrastructureError<"PG_EVENT_DECODE_FAILED"> {
 	readonly eventId: string;
@@ -224,8 +225,14 @@ function hasRetryableSqlState(error: unknown): error is { code: string } {
  * The retryable error for a serialization failure or a deadlock anywhere in the
  * cause chain, and the same `error` otherwise. A new error keeps `error` as its
  * `cause`, so `UnitOfWork` still recognizes the failure of its work.
+ *
+ * A kit wiring error in the cause chain gives the same `error` too. A wiring
+ * error states a defect, and a new attempt that meets no race hides the defect.
+ * The nearest `retryable` marker cannot decide this: a store error states
+ * `retryable: false` by default, and its serialization failure stays retryable.
  */
 export function classifyTransactionFailure(error: unknown): unknown {
+	if (findInCauseChain(error, isWiringErrorLike) !== undefined) return error;
 	const driverError = findInCauseChain(error, hasRetryableSqlState);
 	return driverError === undefined
 		? error

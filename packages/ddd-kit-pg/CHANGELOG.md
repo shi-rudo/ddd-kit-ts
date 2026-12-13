@@ -14,7 +14,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgRetryableTransactionFailureError`, a `COMMIT` that rolled back as a
   `PgCommitRolledBackError`, a `COMMIT` without an answer as a
   `PgCommitOutcomeUnknownError`, and a failed `ROLLBACK` as a
-  `PgRollbackFailedError` that keeps both failures. The two `COMMIT` errors
+  `PgRollbackFailedError` that keeps both failures. A failure with a kit wiring
+  error in its cause chain leaves the scope unchanged, also when a serialization
+  failure or a deadlock is its cause. The two `COMMIT` errors
   state the `commitOutcome` that `UnitOfWork` reports on its `CommitError`:
   `"not-committed"` and `"unknown"`. It survives a lost connection, and it closes its
   executor when the transaction ends. Its executor runs statements that start
@@ -53,7 +55,16 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the default of the database. A failure message with a NUL byte still counts as
   an attempt. A partial index supports the order check of the claim. A
   dispatcher deadline cancels a poll in the database, and a claim that its
-  caller aborted before the `COMMIT` rolls back.
+  caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
+  decode a record claims nothing, so a dispatcher with a newer codec can claim
+  the records at once. Each claim gives its record a new `claimToken`, which
+  the column `claim_count` keeps. `markFailed` ignores the failure report of a
+  claim that a later claim replaced. So a dispatcher whose delivery outlasted
+  its lease cannot dead-letter a record that another dispatcher holds. A
+  requeue ends the claim of a record, so a late failure report does not count
+  against the fresh attempts. With `claim`, a failure report without a token
+  throws a `TypeError`. A failure report without a string `dispatchId` throws
+  a `TypeError` too.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

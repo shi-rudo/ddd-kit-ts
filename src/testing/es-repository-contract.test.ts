@@ -523,6 +523,73 @@ describe("event-sourced repository contract test suite (in-memory reference adap
 		);
 	});
 
+	it("the suite EXPOSES a stream head read from the snapshot of the transaction: the mandatory test names the head read", async () => {
+		await expectMutantFails(
+			{
+				flush: (db, transaction, write) => {
+					const expectedVersion = write.expectedVersion ?? 0;
+					const key = streamMapKey(
+						orderStream(write.aggregateIdentity.aggregateId),
+					);
+					if ((db.streams.get(key) ?? []).length === expectedVersion) {
+						return flushEsOrder(db, transaction, write);
+					}
+					const headInSnapshot = (transaction.snapshot.streams.get(key) ?? [])
+						.length;
+					throw new ConcurrencyConflictError({
+						reason:
+							headInSnapshot === expectedVersion
+								? "version_unchanged"
+								: "stale_version",
+						identity: orderStream(write.aggregateIdentity.aggregateId),
+						expectedVersion,
+						actualVersion: headInSnapshot,
+					});
+				},
+			},
+			"MANDATORY",
+			/must have the reason stale_version, because another writer committed a new version; got version_unchanged\. The read of the stream head must read the current stream, not the snapshot of the transaction/,
+		);
+	});
+
+	it("the suite EXPOSES a stale append conflict that reports another version than the stream head", async () => {
+		await expectMutantFails(
+			{
+				flush: (db, transaction, write) => {
+					try {
+						flushEsOrder(db, transaction, write);
+					} catch (error) {
+						if (!(error instanceof ConcurrencyConflictError)) throw error;
+						throw new ConcurrencyConflictError({
+							reason: "stale_version",
+							identity: error.identity,
+							expectedVersion: error.expectedVersion,
+							actualVersion: (error.actualVersion ?? 0) + 10,
+						});
+					}
+				},
+			},
+			"MANDATORY",
+			/the stale append conflict must name the version that the other writer committed in actualVersion \(expected 2, got 12\)/,
+		);
+	});
+
+	it("the suite EXPOSES a stale append conflict behind an error that states retryable false", async () => {
+		await expectMutantFails(
+			{
+				flush: (db, transaction, write) => {
+					try {
+						flushEsOrder(db, transaction, write);
+					} catch (error) {
+						throw new ContractEsRepositoryPersistenceError(error);
+					}
+				},
+			},
+			"MANDATORY",
+			/the stale append conflict must be retryable/,
+		);
+	});
+
 	it("the suite EXPOSES a wrong fold order: a reversed read fails the replay-equality test", async () => {
 		class ReversedReadRepository extends InMemoryEsOrderRepository {
 			override async findById(

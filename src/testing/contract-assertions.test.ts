@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { ConcurrencyConflictError } from "../errors/kit-errors";
 import {
 	assert,
+	assertChainConflictNamesStaleVersion,
 	assertChainContainsKitError,
 	assertKeptOrRejected,
 	assertRunPermitsOverlappingCalls,
@@ -117,6 +118,77 @@ describe("assertChainContainsKitError", () => {
 				"either conflict is acceptable",
 			),
 		).not.toThrow();
+	});
+});
+
+describe("assertChainConflictNamesStaleVersion", () => {
+	const identity = { aggregateType: "Order", aggregateId: "o-1" };
+	const expectation = {
+		storedVersion: 2,
+		subject: "the stale update conflict",
+		versionReadRule:
+			"currentVersion must read the current row, not the snapshot of the transaction",
+	};
+
+	it("passes for a stale_version conflict in the cause chain that names the stored version", () => {
+		const wrapped = new Error("use case failed", { cause: conflict() });
+
+		expect(() =>
+			assertChainConflictNamesStaleVersion(wrapped, expectation),
+		).not.toThrow();
+	});
+
+	it("fails for a version_unchanged conflict and names the rule of the version read", () => {
+		const versionUnchanged = new ConcurrencyConflictError({
+			reason: "version_unchanged",
+			identity,
+			expectedVersion: 1,
+			actualVersion: 1,
+		});
+
+		expect(() =>
+			assertChainConflictNamesStaleVersion(versionUnchanged, expectation),
+		).toThrow(
+			"Contract violated: the stale update conflict must have the reason stale_version, because another writer committed a new version; got version_unchanged. currentVersion must read the current row, not the snapshot of the transaction",
+		);
+	});
+
+	it("fails for another reason and names it, without the rule of the version read", () => {
+		const aggregateAbsent = new ConcurrencyConflictError({
+			reason: "aggregate_absent",
+			identity,
+			expectedVersion: 1,
+		});
+
+		const violation = () =>
+			assertChainConflictNamesStaleVersion(aggregateAbsent, expectation);
+
+		expect(violation).toThrow(
+			"Contract violated: the stale update conflict must have the reason stale_version, because another writer committed a new version; got aggregate_absent",
+		);
+		expect(violation).not.toThrow(/currentVersion/);
+	});
+
+	it("fails when actualVersion is not the stored version", () => {
+		expect(() =>
+			assertChainConflictNamesStaleVersion(conflict(), {
+				...expectation,
+				storedVersion: 3,
+			}),
+		).toThrow(
+			"Contract violated: the stale update conflict must name the version that the other writer committed in actualVersion (expected 3, got 2)",
+		);
+	});
+
+	it("fails when the cause chain holds no conflict, and names the rejection", () => {
+		expect(() =>
+			assertChainConflictNamesStaleVersion(
+				new Error("some driver error"),
+				expectation,
+			),
+		).toThrow(
+			"Contract violated: the stale update conflict must be a CONCURRENCY_CONFLICT; got Error: some driver error",
+		);
 	});
 });
 

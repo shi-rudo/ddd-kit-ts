@@ -236,10 +236,11 @@ removed the aggregate under a running use case. On a remove, two removals
 raced, and the aggregate is gone as intended. A conflict outside a unit of
 work, for example from a direct `withCommit` flush, has `intent: null`.
 
-An adapter whose version read is a snapshot read can retry `version_unchanged`
-after all. Pass an `isRetryable` to the retry policy that accepts it. Prefer
-the locking read: a retry of a predicate defect fires on every write and
-multiplies the load of a broken deployment.
+Do not make `version_unchanged` retryable in the `isRetryable` of a retry
+policy. A retry of a predicate defect fires on every write and multiplies the
+load of a broken deployment. If the version read of the adapter answers from
+the snapshot of the transaction, make it a locking read. The repository
+contract suites reject an adapter whose version read answers from the snapshot.
 
 Do not catch the conflict inside the same `run` callback and continue using the
 aggregate. Its decision was made from stale facts. A retry must start a fresh

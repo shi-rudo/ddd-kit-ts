@@ -1,4 +1,6 @@
 import {
+	InfrastructureError,
+	KitWiringError,
 	nearestRetryableMarker,
 	outboxWriterAcceptingEventLoss,
 	RetryingTransactionScope,
@@ -87,6 +89,18 @@ function unitOfWorkAfterStatement(
 		scope: scopeWithStatement,
 		outbox: outboxWriterAcceptingEventLoss(),
 		repositories: {},
+	});
+}
+
+/**
+ * The wiring error that the kit raises with the driver error as its cause when
+ * the `mapError` function of a repository definition throws.
+ */
+function wiringErrorWithCause(cause: unknown): KitWiringError {
+	return new KitWiringError({
+		code: "REPOSITORY_ERROR_MAPPING_FAILED",
+		message: "The mapError function of the repository definition threw.",
+		cause,
 	});
 }
 
@@ -687,6 +701,74 @@ describe("PgTransactionScope", () => {
 
 			expect(attempts).toBe(2);
 			expect(await counterValue(1)).toBe(2);
+		});
+
+		it("marks a serialization failure as retryable when a store error that states retryable false wraps it", async () => {
+			class CounterStoreError extends InfrastructureError<"COUNTER_STORE_FAILED"> {
+				constructor(cause: unknown) {
+					super({
+						code: "COUNTER_STORE_FAILED",
+						message: "The counter store failed.",
+						cause,
+					});
+				}
+			}
+
+			const failure = await scope
+				.transactional((executor) =>
+					loseSerializationRace(executor).catch((driverError: unknown) => {
+						throw new CounterStoreError(driverError);
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(failure).toMatchObject({
+				code: "PG_RETRYABLE_TRANSACTION_FAILURE",
+				sqlState: "40001",
+				cause: { code: "COUNTER_STORE_FAILED", retryable: false },
+			});
+			expect(nearestRetryableMarker(failure)).toBe(true);
+		});
+
+		it("rejects with the same wiring error when a serialization failure is its cause", async () => {
+			let wiringError: KitWiringError | undefined;
+
+			const failure = await scope
+				.transactional((executor) =>
+					loseSerializationRace(executor).catch((driverError: unknown) => {
+						wiringError = wiringErrorWithCause(driverError);
+						throw wiringError;
+					}),
+				)
+				.catch((error: unknown) => error);
+
+			expect(wiringError).toMatchObject({ cause: { code: "40001" } });
+			expect(failure).toBe(wiringError);
+		});
+
+		it("does not let RetryingTransactionScope run the work again after a wiring error with a serialization failure as its cause", async () => {
+			const retrying = new RetryingTransactionScope(scope, {
+				baseDelayMs: 1,
+			});
+			let attempts = 0;
+
+			const failure = await retrying
+				.transactional(async (executor) => {
+					attempts += 1;
+					if (attempts > 1) return;
+					await loseSerializationRace(executor).catch(
+						(driverError: unknown) => {
+							throw wiringErrorWithCause(driverError);
+						},
+					);
+				})
+				.catch((error: unknown) => error);
+
+			expect(attempts).toBe(1);
+			expect(failure).toMatchObject({
+				code: "REPOSITORY_ERROR_MAPPING_FAILED",
+				cause: { code: "40001" },
+			});
 		});
 
 		it("marks a serialization failure that the COMMIT reports as retryable", async () => {

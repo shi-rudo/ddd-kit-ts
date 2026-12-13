@@ -403,8 +403,8 @@ describe("PgOutbox with a drain job on each commit, in the outbox contract suite
 				endEventSources: writer.endEventSources,
 				getPending: (limit, context) => outbox.getPending(limit, context),
 				markDispatched: (ids, context) => outbox.markDispatched(ids, context),
-				markFailed: (id, error, context) =>
-					outbox.markFailed(id, error, context),
+				markFailed: (record, error, context) =>
+					outbox.markFailed(record, error, context),
 				deadLetters: () => outbox.deadLetters(),
 				requeueDeadLetters: (ids, context) =>
 					outbox.requeueDeadLetters(ids, context),

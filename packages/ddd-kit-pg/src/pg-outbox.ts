@@ -51,6 +51,10 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	 * a crashed dispatcher, and also a record whose delivery failed. Choose a
 	 * lease longer than a delivery. Without this option, run one dispatcher per
 	 * outbox.
+	 *
+	 * Each claim gives its record a new `claimToken`. `markFailed` then accepts
+	 * only a record that `getPending` returned, and ignores the report of a claim
+	 * that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
@@ -66,6 +70,7 @@ interface OutboxRow extends StoredEventRow {
 	readonly previous_eventful_aggregate_version: string | null;
 	readonly attempts: number;
 	readonly last_error: string | null;
+	readonly claim_count: string;
 }
 
 const OUTBOX_COLUMNS = `
@@ -78,7 +83,8 @@ const OUTBOX_COLUMNS = `
 	outbox.previous_eventful_aggregate_version::text
 		AS previous_eventful_aggregate_version,
 	outbox.attempts,
-	outbox.last_error`;
+	outbox.last_error,
+	outbox.claim_count::text AS claim_count`;
 
 /**
  * A durable outbox. `add` and `endEventSources` write on the transaction that
@@ -225,18 +231,18 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		if (limit < 1) return [];
-		const { rows } =
-			this.leaseMs === undefined
-				? await this.poll.query<OutboxRow>(
-						`SELECT ${OUTBOX_COLUMNS}
-						FROM ddd_kit_outbox AS outbox
-						WHERE outbox.status = 'pending'
-						ORDER BY outbox.position
-						LIMIT $1`,
-						[limit],
-						context,
-					)
-				: await this.claimPending(limit, this.leaseMs, context);
+		if (this.leaseMs !== undefined) {
+			return this.claimPending(limit, this.leaseMs, context);
+		}
+		const { rows } = await this.poll.query<OutboxRow>(
+			`SELECT ${OUTBOX_COLUMNS}
+			FROM ddd_kit_outbox AS outbox
+			WHERE outbox.status = 'pending'
+			ORDER BY outbox.position
+			LIMIT $1`,
+			[limit],
+			context,
+		);
 		return rows.map((row) => this.toRecord(row));
 	}
 
@@ -245,6 +251,11 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	 * statement a new snapshot. In one statement, the snapshot would come before
 	 * the lock. The poll would then miss the claim of the poll before it, and hand
 	 * a later event of a source to another dispatcher.
+	 *
+	 * The decode runs before the commit. A codec failure then rolls the claims
+	 * back, and a dispatcher whose codec decodes the records can claim them at
+	 * once. After the commit, the records would stay claimed for the lease, and
+	 * no dispatcher would hold them.
 	 */
 	private claimPending(
 		limit: number,
@@ -262,7 +273,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			// a late markFailed after its lease. A later event of that source must
 			// then wait too, so chosen keeps an event only after every earlier
 			// pending event of its source in the same claim.
-			return tx.query<OutboxRow>(
+			const { rows } = await tx.query<OutboxRow>(
 				`WITH locked AS (
 					SELECT candidate.position, candidate.aggregate_type, candidate.aggregate_id
 					FROM ddd_kit_outbox AS candidate
@@ -299,7 +310,9 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				),
 				claimed AS (
 					UPDATE ddd_kit_outbox AS target
-					SET claimed_until = clock_timestamp() + $2 * interval '1 millisecond'
+					SET
+						claimed_until = clock_timestamp() + $2 * interval '1 millisecond',
+						claim_count = target.claim_count + 1
 					FROM chosen
 					WHERE target.position = chosen.position
 					RETURNING target.*
@@ -309,6 +322,10 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				ORDER BY outbox.position`,
 				[limit, leaseMs],
 			);
+			return rows.map((row) => ({
+				...this.toRecord(row),
+				claimToken: row.claim_count,
+			}));
 		};
 		return context === undefined
 			? this.claimScope.transactional(claim)
@@ -358,10 +375,26 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		dispatchId: string,
+		{
+			dispatchId,
+			claimToken,
+		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		error?: unknown,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
+		// An unknown id is a legal no-op, so a report without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"PgOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
+		// Without the token, the report of a replaced claim would count.
+		if (this.leaseMs !== undefined && claimToken === undefined) {
+			throw new TypeError(
+				`PgOutbox: the failure report for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
+			);
+		}
 		const lastError = replaceNulBytes(
 			error instanceof Error ? error.message : String(error ?? "unknown"),
 		);
@@ -374,12 +407,14 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 					attempts = attempts + 1,
 					last_error = $2,
 					status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
-				WHERE event_id = $1 AND status = 'pending'
+				WHERE event_id = $1
+					AND status = 'pending'
+					AND ($4::text IS NULL OR claim_count::text = $4)
 				RETURNING *
 			)
 			SELECT ${OUTBOX_COLUMNS}, outbox.status
 			FROM failed AS outbox`,
-			[dispatchId, lastError, this.maxDeliveryAttempts],
+			[dispatchId, lastError, this.maxDeliveryAttempts, claimToken ?? null],
 			context,
 		);
 		const row = rows[0];
@@ -400,9 +435,16 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		dispatchIds: ReadonlyArray<string>,
 		context?: ExecutionContext,
 	): Promise<void> {
+		// The new count ends the claim from before the requeue, so a late failure
+		// report for that claim does not count against the fresh budget.
 		await this.poll.query(
 			`UPDATE ddd_kit_outbox
-			SET status = 'pending', attempts = 0, last_error = NULL, claimed_until = NULL
+			SET
+				status = 'pending',
+				attempts = 0,
+				last_error = NULL,
+				claimed_until = NULL,
+				claim_count = claim_count + 1
 			WHERE event_id = ANY($1::text[]) AND status = 'dead'`,
 			[dispatchIds],
 			context,

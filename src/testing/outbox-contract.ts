@@ -138,10 +138,13 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * records for competing dispatchers (lease, visibility timeout,
 	 * `FOR UPDATE SKIP LOCKED`), as the port sanctions. Every test that
 	 * re-polls records a previous poll returned without resolving them
-	 * (head stability, re-ack non-disturbance, attempts surfacing, a requeue
-	 * of a pending record) ends the claims with
-	 * {@link OutboxContractEnvironment.expireClaims} before the re-poll.
-	 * Without {@link providesClaimExpiry}, those tests are marked skipped.
+	 * (head stability, re-ack non-disturbance, attempts surfacing, a failure
+	 * report for a replaced claim, a requeue of a pending record) ends the
+	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
+	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
+	 * skipped. Three tests apply only with this declaration: the failure
+	 * report for a replaced claim, the failure report after the end of a
+	 * claim, and the failure report for a claim that a requeue ended.
 	 */
 	claimsOnGetPending?: boolean;
 
@@ -149,7 +152,8 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * Declare `true` when environments provide {@link
 	 * OutboxContractEnvironment.expireClaims}. A claiming adapter without it
 	 * gets the re-poll tests marked skipped: they apply, but the suite
-	 * cannot see the records that the claims hold back.
+	 * cannot see the records that the claims hold back. The test of a failure
+	 * report after the end of a claim is marked skipped too.
 	 */
 	providesClaimExpiry?: boolean;
 
@@ -812,7 +816,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 							await env.addCommitted(commit([harness.createEvent(1)]));
 							const [record] = await outbox.getPending(1);
 							assert(record !== undefined, "expected a pending record");
-							await outbox.markFailed(record.dispatchId, new Error("boom"));
+							await outbox.markFailed(record, new Error("boom"));
 							await expireClaims(env);
 							const [after] = await outbox.getPending(1);
 							assertEqual(
@@ -837,10 +841,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				assert(poison !== undefined, "expected a pending record");
 				let transition: DeadLetterRecord<Evt> | undefined;
 				for (let i = 0; i < attemptCeiling; i++) {
-					const current = await outbox.markFailed(
-						poison.dispatchId,
-						new Error("poison"),
-					);
+					const current = await outbox.markFailed(poison, new Error("poison"));
 					if (i < attemptCeiling - 1) {
 						assertEqual(
 							current,
@@ -861,7 +862,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					"the returned transition must carry the final attempt count",
 				);
 				assertEqual(
-					await outbox.markFailed(poison.dispatchId, new Error("late")),
+					await outbox.markFailed(poison, new Error("late")),
 					undefined,
 					"a late failure report must not repeat the dead-letter transition",
 				);
@@ -893,8 +894,13 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				await outbox.markDispatched([record.dispatchId]);
-				await outbox.markFailed(record.dispatchId, new Error("late report"));
-				await outbox.markFailed("no-such-id", new Error("unknown"));
+				await outbox.markFailed(record, new Error("late report"));
+				// The port lets an adapter that claims reject a report without a
+				// token, so the unknown id comes with the token of a claim.
+				await outbox.markFailed(
+					{ ...record, dispatchId: "no-such-id" },
+					new Error("unknown"),
+				);
 				assertEqual(
 					(await outbox.getPending(10)).length,
 					0,
@@ -907,6 +913,68 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				);
 			}),
 		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "markFailed ignores a failure report for a claim that a later claim replaced",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [replaced] = await outbox.getPending(1);
+					assert(replaced !== undefined, "expected a pending record");
+					await expireClaims(env);
+					const [newest] = await outbox.getPending(1);
+					assert(
+						newest !== undefined,
+						"expected the record again after the end of its claim",
+					);
+
+					for (let i = 0; i < attemptCeiling; i++) {
+						assertEqual(
+							await outbox.markFailed(replaced, new Error("late")),
+							undefined,
+							"a failure report for a replaced claim must not dead-letter the record",
+						);
+					}
+
+					let transition: DeadLetterRecord<Evt> | undefined;
+					for (let i = 0; i < attemptCeiling; i++) {
+						transition = await outbox.markFailed(newest, new Error("poison"));
+					}
+					assertEqual(
+						transition?.attempts,
+						attemptCeiling,
+						"a failure report for a replaced claim must count no attempt, and each report for the newest claim must count one",
+					);
+				}),
+			}),
+		),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "markFailed counts a failure report for the newest claim after the end of that claim",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					await expireClaims(env);
+
+					let transition: DeadLetterRecord<Evt> | undefined;
+					for (let i = 0; i < attemptCeiling; i++) {
+						transition = await outbox.markFailed(record, new Error("poison"));
+					}
+
+					assertEqual(
+						transition?.attempts,
+						attemptCeiling,
+						"each failure report for the newest claim must count one attempt after the end of that claim",
+					);
+				}),
+			}),
+		),
 		...whenTracking({
 			name: "markDispatched clears a dead-lettered record (manual redelivery then ack)",
 			run: inEnv(async (env) => {
@@ -916,7 +984,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record.dispatchId, new Error("poison"));
+					await outbox.markFailed(record, new Error("poison"));
 				}
 				await outbox.markDispatched([record.dispatchId]);
 				assertEqual(
@@ -935,7 +1003,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record.dispatchId, new Error("poison"));
+					await outbox.markFailed(record, new Error("poison"));
 				}
 
 				await outbox.requeueDeadLetters([record.dispatchId]);
@@ -946,22 +1014,26 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					"a requeued record must leave the dead-letter set",
 				);
 				const [requeued] = await outbox.getPending(1);
+				assert(
+					requeued !== undefined,
+					"a requeued record must return to pending",
+				);
 				assertEqual(
-					requeued?.dispatchId,
+					requeued.dispatchId,
 					record.dispatchId,
 					"a requeued record must keep its dispatchId",
 				);
 				assertEqual(
-					requeued?.event.eventId,
+					requeued.event.eventId,
 					record.event.eventId,
 					"a requeued record must keep its event",
 				);
 				assert(
-					deepEqual(requeued?.source, record.source),
+					deepEqual(requeued.source, record.source),
 					"a requeued record must keep its source",
 				);
 				assert(
-					deepEqual(requeued?.position, record.position),
+					deepEqual(requeued.position, record.position),
 					"a requeued record must keep its commit position: a dead letter is a delivery state, not a new commit",
 				);
 				let transition: DeadLetterRecord<Evt> | undefined;
@@ -972,7 +1044,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						"a requeued record must get a fresh attempt budget",
 					);
 					transition = await outbox.markFailed(
-						record.dispatchId,
+						requeued,
 						new Error("still poison"),
 					);
 				}
@@ -983,6 +1055,49 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				);
 			}),
 		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			{
+				name: "markFailed ignores a failure report for a claim that a requeue ended",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [beforeRequeue] = await outbox.getPending(1);
+					assert(beforeRequeue !== undefined, "expected a pending record");
+					for (let i = 0; i < attemptCeiling; i++) {
+						await outbox.markFailed(beforeRequeue, new Error("poison"));
+					}
+					await outbox.requeueDeadLetters([beforeRequeue.dispatchId]);
+
+					for (let i = 0; i < attemptCeiling; i++) {
+						assertEqual(
+							await outbox.markFailed(beforeRequeue, new Error("late")),
+							undefined,
+							"a failure report for a claim that a requeue ended must not dead-letter the record",
+						);
+					}
+
+					const [requeued] = await outbox.getPending(1);
+					assert(
+						requeued !== undefined,
+						"a requeued record must return to pending",
+					);
+					let transition: DeadLetterRecord<Evt> | undefined;
+					for (let i = 0; i < attemptCeiling; i++) {
+						transition = await outbox.markFailed(
+							requeued,
+							new Error("still poison"),
+						);
+					}
+					assertEqual(
+						transition?.attempts,
+						attemptCeiling,
+						"a failure report for a claim that a requeue ended must count no attempt",
+					);
+				}),
+			},
+		),
 		...whenTracking({
 			name: "a requeued record returns to its commit-order place",
 			run: inEnv(async (env) => {
@@ -994,7 +1109,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record.dispatchId, new Error("poison"));
+					await outbox.markFailed(record, new Error("poison"));
 				}
 
 				await outbox.requeueDeadLetters([record.dispatchId]);
@@ -1021,7 +1136,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					const [record] = await outbox.getPending(1);
 					assert(record !== undefined, "expected a pending record");
 					for (let i = 0; i < attemptCeiling; i++) {
-						await outbox.markFailed(record.dispatchId, new Error("poison"));
+						await outbox.markFailed(record, new Error("poison"));
 					}
 					deadLetterIds.push(record.dispatchId);
 				}
@@ -1078,7 +1193,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 							await env.addCommitted(commit([harness.createEvent(1)]));
 							const [record] = await outbox.getPending(1);
 							assert(record !== undefined, "expected a pending record");
-							await outbox.markFailed(record.dispatchId, new Error("boom"));
+							await outbox.markFailed(record, new Error("boom"));
 
 							await outbox.requeueDeadLetters([record.dispatchId]);
 							await expireClaims(env);
@@ -1104,7 +1219,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record.dispatchId, new Error("poison"));
+					await outbox.markFailed(record, new Error("poison"));
 				}
 
 				const retry = env.addCommitted(original);

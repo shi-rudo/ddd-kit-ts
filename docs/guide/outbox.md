@@ -552,7 +552,7 @@ Use `DispatchTrackingOutbox` when you run a poller:
 interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
   extends Outbox<Evt, TCtx> {
   markFailed(
-    dispatchId: string,
+    record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
     error?: unknown,
     context?: ExecutionContext,
   ): Promise<DeadLetterRecord<Evt> | undefined>;
@@ -564,7 +564,8 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
 }
 ```
 
-On delivery failure, the dispatcher calls `markFailed` if the outbox exposes
+On delivery failure, the dispatcher calls `markFailed` with the record that
+`getPending` returned, if the outbox exposes
 both `markFailed` and `deadLetters`. The store counts attempts and moves the
 record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
@@ -666,6 +667,18 @@ idempotent: a late acknowledgement may validly complete after the worker
 stopped waiting, and a later ack remains safe. A late `markFailed` may count its
 original delivery attempt; it must no-op if the record was dispatched in the
 meantime. The worker never resubmits the same timed-out store call.
+
+An adapter whose `getPending` claims its records has one more rule. A delivery
+can outlast its claim, and another dispatcher then claims the record. The
+failure report of the first dispatcher must not count against that record.
+So the adapter sets `claimToken` on each record that `getPending` returns,
+with a new token for each claim of a record. Its `markFailed` accepts a report
+only with the token of the newest claim of the record. A report with an older
+token counts no attempt and dead-letters nothing. A requeue ends each claim of
+the record, so a report with a token from before the requeue counts no attempt.
+The end of a claim does not replace it: the report for the newest claim counts
+until a later claim or a requeue. The outbox contract suite has a test for each
+of the three cases.
 
 Broker mapping is usually straightforward:
 

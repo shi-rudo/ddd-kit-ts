@@ -442,12 +442,23 @@ class UniqueViolation extends Error {
 	}
 }
 
+type OrderVersionRead = (
+	transaction: InMemoryTransaction,
+	id: OrderId,
+) => number | undefined;
+
 /**
  * The reference flush: the store statements, with `versionedFlush` owning
  * the error branches of the OCC contract. `update` and `remove` report the
  * affected rows, like a SQL statement with a version predicate.
+ * `currentVersion` is a parameter for the mutant tests, which pass a
+ * defective version read. A flush of your own states its statement in place.
  */
-function flushOrder(db: InMemoryDb): OrderFlush {
+function flushOrder(
+	db: InMemoryDb,
+	currentVersion: OrderVersionRead = (_transaction, id) =>
+		db.rows.get(id)?.version,
+): OrderFlush {
 	return versionedFlush({
 		insert: (transaction: InMemoryTransaction, write) => {
 			if (db.rows.has(write.aggregateIdentity.aggregateId)) {
@@ -489,7 +500,7 @@ function flushOrder(db: InMemoryDb): OrderFlush {
 			db.rows.delete(write.aggregateIdentity.aggregateId);
 			return 1;
 		},
-		currentVersion: (_transaction, id) => db.rows.get(id)?.version,
+		currentVersion,
 	});
 }
 
@@ -606,6 +617,57 @@ describe("repository contract test suite (in-memory reference adapter)", () => {
 			},
 			"stale remove conflicts",
 			/stale remove must reject/,
+		);
+	});
+
+	/**
+	 * Reads the version from the snapshot of the transaction, like a plain
+	 * `SELECT` under MySQL `REPEATABLE READ`. The compare-and-set of `update`
+	 * and `remove` still reads the current row.
+	 */
+	const versionReadFromSnapshot: OrderFlushFor = (db) =>
+		flushOrder(
+			db,
+			(transaction, id) => transaction.snapshot.rows.get(id)?.version,
+		);
+
+	it.each(["MANDATORY stale update", "stale remove conflicts"])(
+		"the suite EXPOSES a version read from the snapshot of the transaction: the %s proof names currentVersion",
+		async (prefix) => {
+			await expectMutantFails(
+				versionReadFromSnapshot,
+				prefix,
+				/must have the reason stale_version, because another writer committed a new version; got version_unchanged\. currentVersion must read the current row, not the snapshot of the transaction/,
+			);
+		},
+	);
+
+	it("the suite EXPOSES a version read that reports another version than the stored one", async () => {
+		await expectMutantFails(
+			(db) =>
+				flushOrder(
+					db,
+					(_transaction, id) => (db.rows.get(id)?.version ?? 0) + 10,
+				),
+			"MANDATORY",
+			/the stale update conflict must name the version that the other writer committed in actualVersion \(expected 2, got 12\)/,
+		);
+	});
+
+	it("the suite EXPOSES a stale update conflict behind an error that states retryable false", async () => {
+		await expectMutantFails(
+			(db) => {
+				const reference = flushOrder(db);
+				return async (transaction, write) => {
+					try {
+						await reference(transaction, write);
+					} catch (error) {
+						throw new ContractRepositoryPersistenceError(error);
+					}
+				};
+			},
+			"MANDATORY",
+			/the stale update conflict must be retryable/,
 		);
 	});
 

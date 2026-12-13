@@ -20,6 +20,8 @@ CREATE TABLE ddd_kit_outbox (
 	attempts integer NOT NULL DEFAULT 0,
 	last_error text,
 	claimed_until timestamptz,
+	-- The claim token of a record. Each claim adds 1.
+	claim_count bigint NOT NULL DEFAULT 0,
 	dispatched_at timestamptz,
 	UNIQUE (aggregate_type, aggregate_id, aggregate_version, commit_sequence)
 );
