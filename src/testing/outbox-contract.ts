@@ -149,15 +149,18 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * lock), as the port sanctions. Every test that re-polls records a
 	 * previous poll returned without resolving them
 	 * (head stability, re-ack non-disturbance, attempts surfacing, the four
-	 * tests of a redelivery delay, a failure report for a replaced claim, the
-	 * tests of a postponement, a requeue of a pending record) ends the claims
-	 * with {@link OutboxContractEnvironment.expireClaims} before the re-poll.
+	 * tests of a redelivery delay, a failure report and a move to the dead
+	 * letters for a replaced claim, the tests of a postponement, a requeue of
+	 * a pending record) ends the claims with
+	 * {@link OutboxContractEnvironment.expireClaims} before the re-poll.
 	 * Without {@link providesClaimExpiry}, those tests are marked skipped.
-	 * Seven tests apply only with this declaration: the failure report and
-	 * the postponement for a replaced claim, the failure report after the end
-	 * of a claim, the failure report and the postponement for a claim that a
-	 * requeue ended, the end of a claim by a postponement, and the later
-	 * record of a source that a claim holds.
+	 * Ten tests apply only with this declaration. Three are for a replaced
+	 * claim: the failure report, the postponement, and the move to the dead
+	 * letters. Two are for the time after the end of a claim: the failure
+	 * report and the move to the dead letters. Three are for a claim that a
+	 * requeue ended: the failure report, the postponement, and the move to the
+	 * dead letters. The last two are the end of a claim by a postponement and
+	 * the later record of a source that a claim holds.
 	 *
 	 * A claim of the harness must last longer than one test. A claim that
 	 * ends between two polls of a test gives a false contract violation.
@@ -168,8 +171,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * Declare `true` when environments provide {@link
 	 * OutboxContractEnvironment.expireClaims}. A claiming adapter without it
 	 * gets the re-poll tests marked skipped: they apply, but the suite
-	 * cannot see the records that the claims hold back. The test of a failure
-	 * report after the end of a claim is marked skipped too.
+	 * cannot see the records that the claims hold back. The tests of a failure
+	 * report and of a move to the dead letters after the end of a claim are
+	 * marked skipped too.
 	 */
 	providesClaimExpiry?: boolean;
 
@@ -185,8 +189,8 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 
 /**
  * `isDispatchTrackingOutbox` checks only two methods. A tracking adapter also
- * owes the dispatcher `postpone` and the operator the requeue, so the suite
- * names each gap.
+ * owes the dispatcher `postpone` and `moveToDeadLetters`, and the operator
+ * the requeue, so the suite names each gap.
  */
 function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
@@ -199,6 +203,11 @@ function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).postpone ===
 			"function",
 		"a DispatchTrackingOutbox must implement postpone",
+	);
+	assert(
+		typeof (outbox as DispatchTrackingOutbox<Evt, never>).moveToDeadLetters ===
+			"function",
+		"a DispatchTrackingOutbox must implement moveToDeadLetters",
 	);
 	assert(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).requeueDeadLetters ===
@@ -1561,6 +1570,200 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 			}),
 		),
 		...whenTracking({
+			name: "moveToDeadLetters dead-letters a pending record below the attempt ceiling and unblocks getPending",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(
+					commit([harness.createEvent(1), harness.createEvent(2)]),
+				);
+				const [poison] = await outbox.getPending(1);
+				assert(poison !== undefined, "expected a pending record");
+
+				const transition = await outbox.moveToDeadLetters(poison, {
+					error: new Error("poison"),
+				});
+
+				assertEqual(
+					transition?.dispatchId,
+					poison.dispatchId,
+					"moveToDeadLetters must return the dead-letter record of a pending record, whatever its attempt count",
+				);
+				assertEqual(
+					transition?.attempts,
+					1,
+					"moveToDeadLetters must count the failed delivery as one attempt",
+				);
+				const pending = await outbox.getPending(10);
+				assertEqual(
+					pending.length,
+					1,
+					"the dead-lettered record must stop coming back; successors must flow",
+				);
+				assert(
+					pending[0]?.dispatchId !== poison.dispatchId,
+					"the surviving record must be the successor, not the poison one",
+				);
+				const dead = await outbox.deadLetters();
+				assertEqual(
+					dead.map((record) => record.dispatchId).join(),
+					poison.dispatchId,
+					"the record must appear in deadLetters()",
+				);
+				assertEqual(
+					dead[0]?.attempts,
+					1,
+					"the dead-letter record must carry its attempt count",
+				);
+			}),
+		}),
+		...whenTracking(
+			gatedContractTest(survivesOneFailureGate, {
+				name: "moveToDeadLetters counts the failed delivery as one attempt on top of the earlier attempts",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					// The end of a claim does not replace it, so the call can use
+					// the record of the first poll.
+					await outbox.markFailed(record, failedWithoutDelay("boom"));
+
+					const transition = await outbox.moveToDeadLetters(record, {
+						error: new Error("poison"),
+					});
+
+					assertEqual(
+						transition?.attempts,
+						2,
+						"moveToDeadLetters must add one attempt to the attempts of the earlier failure reports",
+					);
+				}),
+			}),
+		),
+		...whenTracking({
+			name: "moveToDeadLetters on unknown, dispatched, or dead-lettered ids changes nothing",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)], 1));
+				const [dispatched] = await outbox.getPending(1);
+				assert(dispatched !== undefined, "expected a pending record");
+				await outbox.markDispatched([dispatched.dispatchId]);
+				await env.addCommitted(commit([harness.createEvent(2)], 2));
+				const [deadLettered] = await outbox.getPending(1);
+				assert(deadLettered !== undefined, "expected a pending record");
+				await outbox.moveToDeadLetters(deadLettered, {
+					error: new Error("poison"),
+				});
+
+				const late = { error: new Error("late") };
+				assertEqual(
+					await outbox.moveToDeadLetters(dispatched, late),
+					undefined,
+					"moveToDeadLetters must not dead-letter a dispatched record",
+				);
+				assertEqual(
+					await outbox.moveToDeadLetters(deadLettered, late),
+					undefined,
+					"moveToDeadLetters must not repeat the dead-letter transition",
+				);
+				// The port lets an adapter that claims reject a call without a
+				// token, so the unknown id comes with the token of a claim.
+				assertEqual(
+					await outbox.moveToDeadLetters(
+						{ ...dispatched, dispatchId: "no-such-id" },
+						late,
+					),
+					undefined,
+					"moveToDeadLetters must not dead-letter an unknown id",
+				);
+
+				assertEqual(
+					(await outbox.getPending(10)).length,
+					0,
+					"moveToDeadLetters must not return a dispatched or dead-lettered record to pending",
+				);
+				const dead = await outbox.deadLetters();
+				assertEqual(
+					dead.map((record) => record.dispatchId).join(),
+					deadLettered.dispatchId,
+					"moveToDeadLetters must add no dead letter for a dispatched or unknown id",
+				);
+				assertEqual(
+					dead[0]?.attempts,
+					1,
+					"moveToDeadLetters must count no attempt for a dead-lettered record",
+				);
+			}),
+		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "moveToDeadLetters ignores a call for a claim that a later claim replaced",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [replaced] = await outbox.getPending(1);
+					assert(replaced !== undefined, "expected a pending record");
+					await expireClaims(env);
+					const [newest] = await outbox.getPending(1);
+					assert(
+						newest !== undefined,
+						"expected the record again after the end of its claim",
+					);
+
+					assertEqual(
+						await outbox.moveToDeadLetters(replaced, {
+							error: new Error("late"),
+						}),
+						undefined,
+						"a call for a replaced claim must not dead-letter the record",
+					);
+
+					assertEqual(
+						(await outbox.deadLetters()).length,
+						0,
+						"a call for a replaced claim must add no dead letter",
+					);
+					const transition = await outbox.moveToDeadLetters(newest, {
+						error: new Error("poison"),
+					});
+					assertEqual(
+						transition?.attempts,
+						1,
+						"a call for a replaced claim must count no attempt, and the call for the newest claim must count one",
+					);
+				}),
+			}),
+		),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "moveToDeadLetters dead-letters for the newest claim after the end of that claim",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					await expireClaims(env);
+
+					const transition = await outbox.moveToDeadLetters(record, {
+						error: new Error("poison"),
+					});
+
+					assertEqual(
+						transition?.dispatchId,
+						record.dispatchId,
+						"a call for the newest claim must dead-letter the record after the end of that claim",
+					);
+				}),
+			}),
+		),
+		...whenTracking({
 			name: "markDispatched clears a dead-lettered record (manual redelivery then ack)",
 			run: inEnv(async (env) => {
 				const outbox = env.outbox;
@@ -1775,6 +1978,91 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						requeued?.postponements,
 						0,
 						"a postponement for a claim that a requeue ended must count nothing",
+					);
+				}),
+			},
+		),
+		...whenTracking({
+			name: "requeueDeadLetters returns a record that moveToDeadLetters dead-lettered to pending with a fresh attempt budget",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+				await outbox.moveToDeadLetters(record, { error: new Error("poison") });
+
+				await outbox.requeueDeadLetters([record.dispatchId]);
+
+				assertEqual(
+					(await outbox.deadLetters()).length,
+					0,
+					"a requeued record must leave the dead-letter set",
+				);
+				const [requeued] = await outbox.getPending(1);
+				assertEqual(
+					requeued?.dispatchId,
+					record.dispatchId,
+					"a requeued record must return to pending",
+				);
+				assert(requeued !== undefined, "expected the requeued record");
+				let transition: DeadLetterRecord<Evt> | undefined;
+				for (let i = 0; i < attemptCeiling; i++) {
+					assertEqual(
+						transition,
+						undefined,
+						"a requeued record must get a fresh attempt budget",
+					);
+					transition = await outbox.markFailed(
+						requeued,
+						failedWithoutDelay("still poison"),
+					);
+				}
+				assertEqual(
+					transition?.attempts,
+					attemptCeiling,
+					"a requeued record must dead-letter again at the attempt ceiling",
+				);
+			}),
+		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			{
+				name: "moveToDeadLetters ignores a call for a claim that a requeue ended",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [beforeRequeue] = await outbox.getPending(1);
+					assert(beforeRequeue !== undefined, "expected a pending record");
+					for (let i = 0; i < attemptCeiling; i++) {
+						await outbox.markFailed(
+							beforeRequeue,
+							failedWithoutDelay("poison"),
+						);
+					}
+					await outbox.requeueDeadLetters([beforeRequeue.dispatchId]);
+
+					assertEqual(
+						await outbox.moveToDeadLetters(beforeRequeue, {
+							error: new Error("late"),
+						}),
+						undefined,
+						"a call for a claim that a requeue ended must not dead-letter the record",
+					);
+
+					const [requeued] = await outbox.getPending(1);
+					assert(
+						requeued !== undefined,
+						"a call for a claim that a requeue ended must leave the record pending",
+					);
+					const transition = await outbox.moveToDeadLetters(requeued, {
+						error: new Error("still poison"),
+					});
+					assertEqual(
+						transition?.attempts,
+						1,
+						"a call for a claim that a requeue ended must count no attempt",
 					);
 				}),
 			},

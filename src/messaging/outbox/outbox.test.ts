@@ -1590,6 +1590,43 @@ describe("InMemoryOutbox", () => {
 			expect(await outbox.getPending()).toMatchObject([{ postponements: 0 }]);
 		});
 
+		it("moveToDeadLetters records the error of the failed delivery in the dead letter", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			const deadLetter = await outbox.moveToDeadLetters(
+				{ dispatchId: e.eventId },
+				{ error: new Error("rejected payload") },
+			);
+
+			expect(deadLetter).toMatchObject({
+				dispatchId: e.eventId,
+				attempts: 1,
+				lastError: "rejected payload",
+			});
+			expect(await outbox.deadLetters()).toEqual([deadLetter]);
+		});
+
+		it("moveToDeadLetters rejects a call without a string dispatchId", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const idInPlaceOfTheRecord = e.eventId as unknown as {
+				dispatchId: string;
+			};
+
+			const move = outbox.moveToDeadLetters(idInPlaceOfTheRecord, {
+				error: new Error("rejected payload"),
+			});
+
+			await expect(move).rejects.toThrow(
+				new TypeError(
+					"InMemoryOutbox: the move to the dead letters has no string dispatchId. Pass the record that getPending returned.",
+				),
+			);
+		});
+
 		it("keeps insertion order across failures (a failed record does not move)", async () => {
 			const outbox = new InMemoryOutbox<OrderCreated>();
 			const e1 = createDomainEvent("OrderCreated", { orderId: "o-1" });

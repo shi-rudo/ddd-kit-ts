@@ -2034,6 +2034,22 @@ The root entry no longer exports `capturePersistenceBaseline`,
 
   The outbox contract suite has a test for each rule, and it names an adapter
   without `postpone`.
+- `DispatchTrackingOutbox` has the new required method
+  `moveToDeadLetters(record, { error }, context?)`. A custom tracking adapter
+  does not compile until it has the method. Make these changes:
+  - Move a pending record to the dead-letter set, whatever its attempt count.
+    Add 1 to the attempt count, record the error as `markFailed` does, and
+    return the dead-letter record. A SQL adapter can use the statement of
+    `markFailed` without the test of the attempt ceiling.
+  - For an id that is not pending, do nothing and return `undefined`.
+  - If the adapter claims its records, accept the call only with the
+    `claimToken` of the newest claim of the record, as `markFailed` does.
+  - Make sure that `deadLetters`, `requeueDeadLetters`, and `markDispatched`
+    make no difference between this dead letter and a dead letter of
+    `markFailed`.
+
+  The outbox contract suite has a test for each rule, and it names an adapter
+  without `moveToDeadLetters`.
 - `OutboxDispatcher` passes a redelivery delay with each failure report. The
   new option `redeliveryDelayMs` (default 1 second) is the delay after the
   first counted failure of a record. The delay doubles for each earlier
@@ -2088,6 +2104,18 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A tracking outbox must return `postponements` on each pending record.
     Without a valid count, the dispatcher reports a `TypeError` through
     `onDispatchError` and postpones nothing.
+- With a tracking outbox, `OutboxDispatcher` moves a record to the dead
+  letters at its first permanent failure. It calls `moveToDeadLetters`, and
+  the later records of the source flow in the same batch. Before, the record
+  got each attempt up to the attempt ceiling. Check these points:
+  - A failure is permanent when `classifyFailure` returns `"permanent"`. The
+    default classifier returns it when the nearest marker in the cause chain
+    is `retryable: false`. If such a failure of your sink can heal, return
+    `"unknown"` for it in `classifyFailure`.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `moveToDeadLetters`. Without it, the constructor throws a `TypeError`.
+  - A test that expects more than one delivery of a record with a permanent
+    failure must change.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
   a custom tracking adapter whose `getPending` declares `OutboxRecord` as

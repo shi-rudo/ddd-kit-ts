@@ -1465,6 +1465,193 @@ describe("OutboxDispatcher", () => {
 		expect(errors[1]).toBe(postponementError);
 	});
 
+	it("moves a record to the dead letters at its first permanent failure, with no failure report and no postponement", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const moveToDeadLetters = vi.spyOn(outbox, "moveToDeadLetters");
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const postpone = vi.spyOn(outbox, "postpone");
+		const deliveryError = new Error("rejected payload");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async () => {
+					throw deliveryError;
+				},
+			},
+			classifyFailure: () => "permanent",
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(
+			moveToDeadLetters.mock.calls.map(([record, failure]) => [
+				record.dispatchId,
+				failure,
+			]),
+		).toEqual([["evt-1", { error: deliveryError }]]);
+		expect(markFailed).not.toHaveBeenCalled();
+		expect(postpone).not.toHaveBeenCalled();
+		expect(await outbox.deadLetters()).toMatchObject([
+			{ dispatchId: "evt-1", attempts: 1 },
+		]);
+	});
+
+	it("reports the dead letter of a permanent failure to onDeadLetter", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const deadLettered: DeadLetterRecord<TestEvent>[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			classifyFailure: () => "permanent",
+			observers: { onDeadLetter: (record) => deadLettered.push(record) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(deadLettered).toEqual(await outbox.deadLetters());
+		expect(deadLettered).toMatchObject([{ dispatchId: "evt-1", attempts: 1 }]);
+	});
+
+	it("delivers the later record of a source in the batch in which a permanent failure dead-letters its earlier record", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeLaterCommitted(2, 1)]);
+		const poll = vi.spyOn(outbox, "getPending");
+		const delivered: { n: number; poll: number }[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1) throw new Error("poison");
+				delivered.push({
+					n: record.event.payload.n,
+					poll: poll.mock.calls.length,
+				});
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			classifyFailure: () => "permanent",
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([{ n: 2, poll: 1 }]);
+	});
+
+	it("moves a record to the dead letters when a permanent failure is the end of the delivery budget", async () => {
+		vi.useFakeTimers();
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		let sinkStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			sinkStarted = resolve;
+		});
+		const sink: OutboxSink<TestEvent> = {
+			publish: async () => {
+				sinkStarted();
+				await new Promise<void>(() => {});
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			deliveryTimeoutMs: 5,
+			classifyFailure: () => "permanent",
+		});
+
+		try {
+			const execution = dispatcher.drainOnce();
+			await started;
+			await vi.advanceTimersByTimeAsync(5);
+			await execution;
+
+			expect(await outbox.deadLetters()).toMatchObject([
+				{ dispatchId: "evt-1", attempts: 1 },
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("holds back the later record of a source in the batch when the outbox ignores the move to the dead letters", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([
+			makeCommitted(1),
+			makeLaterCommitted(2, 1),
+			makeCommitted(3),
+		]);
+		outbox.moveToDeadLetters = async () => undefined;
+		const poll = vi.spyOn(outbox, "getPending");
+		const attempted: { n: number; poll: number }[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push({
+					n: record.event.payload.n,
+					poll: poll.mock.calls.length,
+				});
+				if (record.event.payload.n === 1) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			classifyFailure: () => "permanent",
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(attempted.filter((attempt) => attempt.poll === 1)).toEqual([
+			{ n: 1, poll: 1 },
+			{ n: 3, poll: 1 },
+		]);
+	});
+
+	it("ends the pass when the outbox rejects the move to the dead letters", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const moveError = new Error("storage blip");
+		outbox.moveToDeadLetters = async () => {
+			throw moveError;
+		};
+		const attempted: number[] = [];
+		const errors: unknown[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			classifyFailure: () => "permanent",
+			observers: { onDispatchError: (error) => errors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1]);
+		expect(errors[1]).toBe(moveError);
+	});
+
+	it("ends the pass at the second failed delivery in a row, so a sink that rejects each record dead-letters two records in one pass", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([1, 2, 3, 4, 5].map(makeCommitted));
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			classifyFailure: () => "permanent",
+		});
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(
+			(await outbox.deadLetters()).map((record) => record.dispatchId),
+		).toEqual(["evt-1", "evt-2"]);
+		expect(outcome).toBe("stopped");
+	});
+
 	it("reports the failed delivery and ends the pass when the outbox rejects the acknowledgement of the records before it", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>();
 		await outbox.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);
@@ -1501,6 +1688,7 @@ describe("OutboxDispatcher", () => {
 			postpone: async (...postponement: unknown[]) => {
 				postponements.push(postponement);
 			},
+			moveToDeadLetters: async () => undefined,
 			deadLetters: async () => [],
 		};
 		const errors: unknown[] = [];
@@ -1531,6 +1719,7 @@ describe("OutboxDispatcher", () => {
 				return undefined;
 			},
 			postpone: async () => {},
+			moveToDeadLetters: async () => undefined,
 			deadLetters: async () => [],
 		};
 		const errors: unknown[] = [];
@@ -1673,6 +1862,24 @@ describe("OutboxDispatcher", () => {
 		expect(construct).toThrow(
 			new TypeError(
 				"OutboxDispatcher: the outbox has markFailed and deadLetters, but no postpone. A tracking outbox must implement postpone, and a wrapper must forward it.",
+			),
+		);
+	});
+
+	it("rejects at construction a tracking outbox that does not implement moveToDeadLetters", () => {
+		const outbox = {
+			...recordingOutbox<TestEvent>(),
+			markFailed: async () => undefined,
+			postpone: async () => {},
+			deadLetters: async () => [],
+		};
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		const construct = () => fastDispatcher({ outbox, sink });
+
+		expect(construct).toThrow(
+			new TypeError(
+				"OutboxDispatcher: the outbox has markFailed and deadLetters, but no moveToDeadLetters. A tracking outbox must implement moveToDeadLetters, and a wrapper must forward it.",
 			),
 		);
 	});

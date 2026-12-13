@@ -41,10 +41,11 @@ import {
  * captures and freezes these function references at construction, so later
  * mutation of the supplied object cannot disable an operational channel.
  *
- * `onDeadLetter` fires immediately after `markFailed` reports the exact
- * transition. It is not a durable notification boundary: a process can stop
- * after the store commits the transition and before the callback runs. Keep
- * polling {@link DispatchTrackingOutbox.deadLetters} for durable alerting and
+ * `onDeadLetter` fires immediately after `markFailed` or
+ * `moveToDeadLetters` reports the exact transition. It is not a durable
+ * notification boundary: a process can stop after the store commits the
+ * transition and before the callback runs. Keep polling
+ * {@link DispatchTrackingOutbox.deadLetters} for durable alerting and
  * reconciliation; the hook provides low-latency diagnostics.
  */
 export interface OutboxDispatcherObservers<Evt extends AnyDomainEvent> {
@@ -60,7 +61,7 @@ export interface OutboxDispatcherObservers<Evt extends AnyDomainEvent> {
 	) => void;
 	/** Reading the pending page failed. */
 	readonly onPollError: (error: unknown) => void;
-	/** A tracked record crossed the store's dead-letter threshold. */
+	/** The store moved a tracked record to its dead-letter set. */
 	readonly onDeadLetter: (record: DeadLetterRecord<Evt>) => void;
 }
 
@@ -170,10 +171,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * (`markFailed` and `deadLetters` both present). A wrapper or
 	 * decorator around a tracking outbox must forward both methods;
 	 * one that exposes only the plain `Outbox` surface silently turns
-	 * bounded retries off. It must also forward `postpone` and
-	 * `requeueDeadLetters`. The dispatcher throws at construction when a
-	 * tracking outbox has no `postpone`. An operator calls
-	 * `requeueDeadLetters`.
+	 * bounded retries off. It must also forward `postpone`,
+	 * `moveToDeadLetters`, and `requeueDeadLetters`. The dispatcher throws
+	 * at construction when a tracking outbox has no `postpone` or no
+	 * `moveToDeadLetters`. An operator calls `requeueDeadLetters`.
 	 *
 	 * The dispatcher never writes, so `never` accepts an outbox of any
 	 * transaction type.
@@ -245,9 +246,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 
 	/**
 	 * Maximum time to await one poll-store read, acknowledgement, failure
-	 * update, or postponement. The store receives the same cooperative context. This bounds the
-	 * worker's wait; production adapters must also cancel or natively bound the
-	 * underlying I/O. Default `30000`ms.
+	 * update, postponement, or move to the dead letters. The store receives
+	 * the same cooperative context. This bounds the worker's wait; production
+	 * adapters must also cancel or natively bound the underlying I/O. Default
+	 * `30000`ms.
 	 */
 	storageTimeoutMs?: number;
 
@@ -260,11 +262,13 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Classifies delivery errors as transient, permanent, or unknown. With a
 	 * tracking outbox, a transient failure postpones the record and counts no
-	 * attempt. Permanent and unknown failures count. The default is
-	 * `classifyDeliveryFailure`: the nearest marker in the cause chain
-	 * decides, and unmapped errors are unknown. A throwing or invalid custom classifier becomes unknown and is
-	 * exposed through the observer assessment without replacing the original
-	 * delivery error.
+	 * attempt. An unknown failure counts an attempt, and the record
+	 * dead-letters at the attempt ceiling. A permanent failure counts an
+	 * attempt and moves the record to the dead letters, whatever its attempt
+	 * count. The default is `classifyDeliveryFailure`: the nearest marker in
+	 * the cause chain decides, and unmapped errors are unknown. A throwing or
+	 * invalid custom classifier becomes unknown and is exposed through the
+	 * observer assessment without replacing the original delivery error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -307,15 +311,20 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   whose record waits in a tracking outbox for its redelivery delay is
  *   not a failed cycle: the delay is the pace of that record.
  * - **Bounded retries only with tracking.** With a
- *   {@link DispatchTrackingOutbox}, permanent and unknown delivery failures
- *   are reported via `markFailed`. A transient failure is reported via
+ *   {@link DispatchTrackingOutbox}, unknown delivery failures are
+ *   reported via `markFailed`. A transient failure is reported via
  *   `postpone`, which counts no attempt. A failure report carries a
  *   redelivery delay that grows with the attempts of the record. A
  *   postponement carries one that grows with the postponements of the
  *   record. The outbox holds back the record for that delay, so a failing
- *   record does not stop the other sources. The expiry of the dispatcher's
- *   own delivery budget always consumes an attempt. The shared default is
- *   `classifyDeliveryFailure`, and consumers can
+ *   record does not stop the other sources. A permanent failure is
+ *   reported via `moveToDeadLetters`: the record dead-letters below the
+ *   attempt ceiling, and the later records of its source flow. Two
+ *   permanent failures in a row end the pass, as each two failed
+ *   deliveries in a row do. As a result, a sink that rejects each record
+ *   dead-letters two records for each cycle, not the backlog. The expiry
+ *   of the dispatcher's own delivery budget always consumes an attempt.
+ *   The shared default is `classifyDeliveryFailure`, and consumers can
  *   override it through {@link OutboxDispatcherOptions.classifyFailure};
  *   the store owns the ceiling and the dead-letter set (wire
  *   `deadLetters()` to alerting). An ack failure
@@ -377,7 +386,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * silently turns tracking off, and this flag is where that loss
 	 * becomes visible instead of surfacing as an endless poison retry.
 	 * The constructor throws when the outbox implements the protocol and
-	 * has no `postpone`.
+	 * has no `postpone` or no `moveToDeadLetters`.
 	 */
 	readonly usesDispatchTracking: boolean;
 
@@ -634,9 +643,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 
 	/**
 	 * Reports one failed delivery to the observers and to a tracking outbox:
-	 * a transient failure as a postponement, each other failure as a failure
-	 * report. Returns the state of the record after the report. The state is
-	 * `"unreported"` when the outbox did not store the report.
+	 * a permanent failure as a move to the dead letters, a transient failure
+	 * as a postponement, each other failure as a failure report. Returns the
+	 * state of the record after the report. The state is `"unreported"` when
+	 * the outbox did not store the report.
 	 */
 	private async reportFailedDelivery(
 		record: OutboxRecord<Evt>,
@@ -651,6 +661,16 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		const tracking = this.trackingOutbox;
 		if (tracking === undefined) return "pending";
 		try {
+			// A retry cannot repair a permanent failure. A further attempt
+			// only holds back the source of the record.
+			if (assessment.kind === "permanent") {
+				const deadLetter = await runBoundedExecution(
+					"OutboxDispatcher.moveToDeadLetters",
+					{ signal, timeoutMs: this.storageTimeoutMs },
+					(context) => tracking.moveToDeadLetters(record, { error }, context),
+				);
+				return this.deadLetterState(deadLetter);
+			}
 			// The expiry of the dispatcher's own delivery budget is evidence
 			// against this record, not a transient fault: without an attempt,
 			// a sink that hangs on it would block its source forever.
@@ -675,9 +695,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				(context) =>
 					tracking.markFailed(record, { error, redeliveryDelayMs }, context),
 			);
-			if (deadLetter === undefined) return "pending";
-			reportToObserver(() => this.observers.onDeadLetter(deadLetter));
-			return "dead-lettered";
+			return this.deadLetterState(deadLetter);
 		} catch (reportError) {
 			if (!signal?.aborted) {
 				reportToObserver(() =>
@@ -687,28 +705,41 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			return "unreported";
 		}
 	}
+
+	/** Reports a dead letter to the observers and returns the state of its record. */
+	private deadLetterState(
+		deadLetter: DeadLetterRecord<Evt> | undefined,
+	): "pending" | "dead-lettered" {
+		if (deadLetter === undefined) return "pending";
+		reportToObserver(() => this.observers.onDeadLetter(deadLetter));
+		return "dead-lettered";
+	}
 }
 
 type TrackingView<Evt extends AnyDomainEvent> = Pick<
 	DispatchTrackingOutbox<Evt, never>,
-	"markFailed" | "postpone"
+	"markFailed" | "postpone" | "moveToDeadLetters"
 >;
 
 /**
  * The tracking view of the outbox, or `undefined` for a plain outbox.
- * Throws for an outbox that counts attempts and cannot postpone: with it,
- * each transient failure would count an attempt.
+ * Throws for an outbox that counts attempts and has no `postpone` or no
+ * `moveToDeadLetters`. Without `postpone`, the dispatcher has no report
+ * for a transient failure. Without `moveToDeadLetters`, it has no report
+ * for a permanent failure.
  */
 function trackingViewOf<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
 ): TrackingView<Evt> | undefined {
 	if (!isDispatchTrackingOutbox(outbox)) return undefined;
-	const { postpone } = outbox as Partial<TrackingView<Evt>>;
-	if (typeof postpone !== "function") {
-		throw new TypeError(
-			"OutboxDispatcher: the outbox has markFailed and deadLetters, but no postpone. " +
-				"A tracking outbox must implement postpone, and a wrapper must forward it.",
-		);
+	const view = outbox as Partial<TrackingView<Evt>>;
+	for (const method of ["postpone", "moveToDeadLetters"] as const) {
+		if (typeof view[method] !== "function") {
+			throw new TypeError(
+				`OutboxDispatcher: the outbox has markFailed and deadLetters, but no ${method}. ` +
+					`A tracking outbox must implement ${method}, and a wrapper must forward it.`,
+			);
+		}
 	}
 	return outbox as TrackingView<Evt>;
 }
