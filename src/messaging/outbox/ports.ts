@@ -233,6 +233,11 @@ export interface DispatchTrackingOutbox<
 	 * record is a no-op too. Without this rule, a late report counts against
 	 * the fresh attempt budget.
 	 *
+	 * The end of a claim does not replace it. The report for the newest
+	 * claim counts until a later claim or a requeue. Without this rule, a
+	 * delivery that outlasts its claim counts no attempt, and a slow poison
+	 * record does not dead-letter.
+	 *
 	 * Returns the exact dead-letter record only on the call that performs
 	 * that transition; retries below the ceiling and no-ops return
 	 * `undefined`. This lets productive pollers emit an immediate signal

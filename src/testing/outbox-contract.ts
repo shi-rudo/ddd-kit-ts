@@ -142,9 +142,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * report for a replaced claim, a requeue of a pending record) ends the
 	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
 	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
-	 * skipped. Two tests apply only with this declaration: the failure report
-	 * for a replaced claim, and the failure report for a claim that a requeue
-	 * ended.
+	 * skipped. Three tests apply only with this declaration: the failure
+	 * report for a replaced claim, the failure report after the end of a
+	 * claim, and the failure report for a claim that a requeue ended.
 	 */
 	claimsOnGetPending?: boolean;
 
@@ -152,7 +152,8 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * Declare `true` when environments provide {@link
 	 * OutboxContractEnvironment.expireClaims}. A claiming adapter without it
 	 * gets the re-poll tests marked skipped: they apply, but the suite
-	 * cannot see the records that the claims hold back.
+	 * cannot see the records that the claims hold back. The test of a failure
+	 * report after the end of a claim is marked skipped too.
 	 */
 	providesClaimExpiry?: boolean;
 
@@ -945,6 +946,31 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						transition?.attempts,
 						attemptCeiling,
 						"a failure report for a replaced claim must count no attempt, and each report for the newest claim must count one",
+					);
+				}),
+			}),
+		),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "markFailed counts a failure report for the newest claim after the end of that claim",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					await expireClaims(env);
+
+					let transition: DeadLetterRecord<Evt> | undefined;
+					for (let i = 0; i < attemptCeiling; i++) {
+						transition = await outbox.markFailed(record, new Error("poison"));
+					}
+
+					assertEqual(
+						transition?.attempts,
+						attemptCeiling,
+						"each failure report for the newest claim must count one attempt after the end of that claim",
 					);
 				}),
 			}),

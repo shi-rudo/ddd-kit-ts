@@ -298,6 +298,13 @@ immutable. Run one kit version per process during a cutover.
   requeue. The port states the rule, and the outbox contract suite has a test
   for a harness that declares `claimsOnGetPending`. Before, a late failure
   report counted against the fresh attempt budget of a requeued record.
+- An adapter whose `getPending` claims must count the failure report for the
+  newest claim of a record after the end of that claim. The port states the
+  rule, and the outbox contract suite has a test for a harness that declares
+  `claimsOnGetPending` and `providesClaimExpiry`. Before, a custom adapter
+  that counted a report only during the claim passed the suite. With that
+  adapter, a delivery that outlasted its claim counted no attempt, and a slow
+  poison record did not dead-letter.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores

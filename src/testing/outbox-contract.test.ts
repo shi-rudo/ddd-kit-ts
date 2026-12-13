@@ -169,6 +169,12 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 		this.newestClaimTokens.delete(dispatchId);
 	}
 
+	protected isClaimed(
+		record: Pick<OutboxRecord<TestEvent>, "dispatchId">,
+	): boolean {
+		return this.claimed.has(record.dispatchId);
+	}
+
 	expireClaims(): void {
 		this.claimed.clear();
 	}
@@ -190,6 +196,17 @@ class OutboxAcceptingTheReportOfAReplacedClaim extends ClaimingInMemoryOutbox {
 /** A claiming outbox that accepts a failure report for a claim that a requeue ended. */
 class OutboxKeepingAClaimThroughARequeue extends ClaimingInMemoryOutbox {
 	protected override endClaimToken(): void {}
+}
+
+/** A claiming outbox that drops a failure report after the end of its claim. */
+class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
+	override async markFailed(
+		record: FailureReportTarget,
+		error?: unknown,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (!this.isClaimed(record)) return undefined;
+		return super.markFailed(record, error);
+	}
 }
 
 /** A port-legal outbox that returns one record per poll. */
@@ -547,8 +564,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		// Head stability, re-ack non-disturbance, attempts surfacing, the
 		// failure report for a replaced claim, and the requeue of a pending
 		// record all re-poll records an earlier poll returned without
-		// resolving them.
+		// resolving them. The failure report after the end of a claim needs
+		// the end of the claim itself.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
+			"providesClaimExpiry",
 			"providesClaimExpiry",
 			"providesClaimExpiry",
 			"providesClaimExpiry",
@@ -659,6 +678,35 @@ describe("the requeue-ended-claim test of the outbox contract suite", () => {
 		);
 
 		expect(names).not.toContain(REQUEUE_ENDED_CLAIM_TEST);
+	});
+});
+
+describe("the ended-claim test of the outbox contract suite", () => {
+	const ENDED_CLAIM_TEST =
+		"markFailed counts a failure report for the newest claim after the end of that claim";
+
+	it("rejects a claiming outbox that drops a failure report after the end of its claim", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxCountingOnlyALiveClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const endedClaimTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === ENDED_CLAIM_TEST,
+		);
+
+		await expect(endedClaimTest?.run()).rejects.toThrow(
+			/each failure report for the newest claim must count one attempt after the end of that claim/,
+		);
+	});
+
+	it("is left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(ENDED_CLAIM_TEST);
 	});
 });
 

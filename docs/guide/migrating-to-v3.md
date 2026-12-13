@@ -1967,6 +1967,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   from before a requeue must count no attempt. Change `requeueDeadLetters`: it
   must end each claim of the record, for example with an increment of the
   count of its claims.
+- A custom outbox adapter whose `getPending` claims has one more new suite
+  test, for a harness that declares `claimsOnGetPending` and
+  `providesClaimExpiry`. A failure report for the newest claim of a record
+  must count after the end of that claim. Make `markFailed` compare the token
+  only. Do not compare the end of the claim with the clock.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts
