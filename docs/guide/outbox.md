@@ -672,6 +672,12 @@ returns the dead letter, and the dispatcher gives it to `onDeadLetter`. No
 redelivery delay applies. A dead letter does not hold back its source, so the
 next poll returns the later records of the source.
 
+A permanent failure counts as a failed delivery of the pass, so the pass ends
+at the second one in a row. If a classifier answers `"permanent"` for an
+outage, each pass moves two records to the dead letters, and not each pending
+record. So a series of permanent failures costs one failure backoff for each
+two records.
+
 The ceiling and the delays give the time from the first attempt to the dead
 letter. A record that fails each time gets that time. An outage that the
 classifier does not read as transient gets the same time. With the default
