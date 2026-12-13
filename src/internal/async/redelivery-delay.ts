@@ -28,9 +28,11 @@ export function createRedeliveryDelay(
 		options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
 	assertTimerDelay(owner, "maxRedeliveryDelayMs", maxDelayMs);
 	if (baseDelayMs > maxDelayMs) {
+		const base = describeOption(baseDelayMs, options.redeliveryDelayMs);
+		const max = describeOption(maxDelayMs, options.maxRedeliveryDelayMs);
 		throw new RangeError(
-			`${owner}: redeliveryDelayMs (${baseDelayMs}) must not be above ` +
-				`maxRedeliveryDelayMs (${maxDelayMs})`,
+			`${owner}: redeliveryDelayMs (${base}) must not be above ` +
+				`maxRedeliveryDelayMs (${max})`,
 		);
 	}
 	const random = options.random ?? Math.random;
@@ -40,4 +42,8 @@ export function createRedeliveryDelay(
 			maxDelayMs,
 			random,
 		});
+}
+
+function describeOption(value: number, given: number | undefined): string {
+	return given === undefined ? `${value}, the default` : `${value}`;
 }

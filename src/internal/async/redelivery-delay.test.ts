@@ -70,6 +70,28 @@ describe("createRedeliveryDelay", () => {
 		);
 	});
 
+	it("names the default redeliveryDelayMs as the default in the error", () => {
+		const create = () =>
+			createRedeliveryDelay("Loop", { maxRedeliveryDelayMs: 500 });
+
+		expect(create).toThrow(
+			new RangeError(
+				"Loop: redeliveryDelayMs (1000, the default) must not be above maxRedeliveryDelayMs (500)",
+			),
+		);
+	});
+
+	it("names the default maxRedeliveryDelayMs as the default in the error", () => {
+		const create = () =>
+			createRedeliveryDelay("Loop", { redeliveryDelayMs: 7_200_000 });
+
+		expect(create).toThrow(
+			new RangeError(
+				"Loop: redeliveryDelayMs (7200000) must not be above maxRedeliveryDelayMs (3600000, the default)",
+			),
+		);
+	});
+
 	it.each([
 		["redeliveryDelayMs", { redeliveryDelayMs: -1 }, -1],
 		["redeliveryDelayMs", { redeliveryDelayMs: Number.NaN }, Number.NaN],
