@@ -285,6 +285,14 @@ immutable. Run one kit version per process during a cutover.
   identity, and the commit `position`. `DispatchTrackingOutbox.markFailed`
   returns the dead-letter record on the call that crosses the attempt
   ceiling. The poll methods accept an optional `ExecutionContext`.
+- `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
+  returned, in place of its `dispatchId`: `markFailed(record, error?, context?)`.
+  It reads the `dispatchId` and the new optional field `claimToken` of
+  `OutboxRecord`. An adapter whose `getPending` claims sets a new token for
+  each claim of a record. Its `markFailed` ignores a report whose token is
+  not the token of the newest claim. Before, a dispatcher whose delivery
+  outlasted its claim dead-lettered a record that another dispatcher held.
+  The outbox contract suite has a test for this rule.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -371,7 +379,8 @@ immutable. Run one kit version per process during a cutover.
   every claim as if each lease ran out, and the harness declares
   `providesClaimExpiry: true`. The suite ends the claims before each re-poll,
   so a claiming adapter runs the tests for head stability, re-ack
-  non-disturbance, attempts surfacing, the requeue of a pending record, and
+  non-disturbance, attempts surfacing, the failure report for a replaced
+  claim, the requeue of a pending record, and
   the reschedule race. Without the hook, those tests stay skipped, and the
   capability they name is `providesClaimExpiry`, where it was
   `non-claiming getPending` or `non-claiming due`.

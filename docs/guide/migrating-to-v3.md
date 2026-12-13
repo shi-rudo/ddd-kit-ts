@@ -1949,6 +1949,19 @@ The root entry no longer exports `capturePersistenceBaseline`,
   a commit that failed with a retryable conflict is transient and counts no
   attempt. Remove a custom `classifyFailure` that existed only to read the
   cause of these two errors.
+- `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
+  returned, in place of its `dispatchId`. The compiler reports each old call
+  and each old adapter. Pass the record: `markFailed(record, error)`. An
+  adapter reads `record.dispatchId`. `OutboxRecord` has the new optional field
+  `claimToken`. A custom adapter whose `getPending` claims must set a new
+  token for each claim of a record. Its `markFailed` must ignore a report
+  whose token is not the token of the newest claim of the record: such a
+  report counts no attempt and dead-letters nothing. A SQL adapter needs a
+  column for the token, for example a count of the claims of the record. The
+  outbox contract suite has a test for this rule, for a harness that declares
+  `claimsOnGetPending` and `providesClaimExpiry`. One suite test changed: after
+  a requeue, it reports the failures with the record of the new claim.
+  `InMemoryOutbox` does not claim, so it sets no token.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

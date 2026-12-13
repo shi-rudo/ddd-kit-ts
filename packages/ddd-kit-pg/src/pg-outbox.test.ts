@@ -66,6 +66,12 @@ async function openOutbox({
 	};
 }
 
+async function claimOne(outbox: PgOutbox<ThingHappened>) {
+	const [record] = await outbox.getPending(1);
+	if (!record) throw new Error("The outbox holds no record to claim");
+	return record;
+}
+
 describe.each([
 	["without claiming", undefined],
 	["with claiming", { leaseMs: 60_000 }],
@@ -187,7 +193,10 @@ describe("PgOutbox", () => {
 		const { add, database, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);
 
-		await outbox.markFailed("event-1", new Error("the broker said \u0000"));
+		await outbox.markFailed(
+			{ dispatchId: "event-1" },
+			new Error("the broker said \u0000"),
+		);
 
 		expect(await outbox.getPending(10)).toMatchObject([
 			{ dispatchId: "event-1", attempts: 1 },
@@ -352,7 +361,7 @@ describe("PgOutbox", () => {
 			const { add, database, outbox, scope, teardown } = await openOutbox();
 			await add([candidate(eventNamed("event-1"), 1)]);
 			for (let attempt = 0; attempt < ATTEMPT_CEILING; attempt++) {
-				await outbox.markFailed("event-1", new Error("poison"));
+				await outbox.markFailed({ dispatchId: "event-1" }, new Error("poison"));
 			}
 			await scope.transactional((tx) => outbox.endEventSources([removed], tx));
 
@@ -634,9 +643,9 @@ describe("PgOutbox", () => {
 				claim: { leaseMs: 500 },
 			});
 			await add([candidate(eventNamed("event-1"))]);
-			await outbox.getPending(10);
+			const claimed = await claimOne(outbox);
 
-			await outbox.markFailed("event-1", new Error("the broker is down"));
+			await outbox.markFailed(claimed, new Error("the broker is down"));
 
 			expect(await outbox.getPending(10)).toEqual([]);
 			await expect
@@ -728,13 +737,79 @@ describe("PgOutbox", () => {
 				claim: { leaseMs: 60_000 },
 			});
 			await add([candidate(eventNamed("event-1"))]);
-			await outbox.getPending(10);
+			const replaced = await claimOne(outbox);
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			await otherDispatcher.getPending(10);
 
-			await outbox.markFailed("event-1", new Error("the late failure"));
+			await outbox.markFailed(replaced, new Error("the late failure"));
 
 			expect(await otherDispatcher.getPending(10)).toEqual([]);
+			await teardown();
+		});
+
+		it("ignores a failure report at the attempt ceiling for a claim that another dispatcher replaced", async () => {
+			const { add, database, teardown } = await openOutbox();
+			const lateDispatcher = new PgOutbox<ThingHappened>({
+				pool: database.pool,
+				maxDeliveryAttempts: 1,
+				claim: { leaseMs: 1 },
+			});
+			const holdingDispatcher = new PgOutbox<ThingHappened>({
+				pool: database.pool,
+				maxDeliveryAttempts: 1,
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"), 1)]);
+			await add([candidate(eventNamed("event-2"), 2)]);
+			const replaced = await claimOne(lateDispatcher);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			const held = await holdingDispatcher.getPending(1);
+
+			const deadLetter = await lateDispatcher.markFailed(
+				replaced,
+				new Error("the late failure"),
+			);
+
+			expect(held.map((r) => r.dispatchId)).toEqual(["event-1"]);
+			expect(deadLetter).toBeUndefined();
+			expect(await holdingDispatcher.deadLetters()).toEqual([]);
+			expect(await holdingDispatcher.getPending(10)).toEqual([]);
+			await teardown();
+		});
+
+		it("counts the failure report of a claim whose lease ended when no later claim replaced it", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 1 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			const claimed = await claimOne(outbox);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			await outbox.markFailed(claimed, new Error("the broker is down"));
+
+			expect(await outbox.getPending(10)).toMatchObject([
+				{ dispatchId: "event-1", attempts: 1 },
+			]);
+			await teardown();
+		});
+
+		it("rejects a failure report without a claim token", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await outbox.getPending(10);
+
+			const report = outbox.markFailed(
+				{ dispatchId: "event-1" },
+				new Error("the broker is down"),
+			);
+
+			await expect(report).rejects.toThrow(
+				new TypeError(
+					'PgOutbox: the failure report for record "event-1" has no claimToken. With the option `claim`, pass the record that getPending returned.',
+				),
+			);
 			await teardown();
 		});
 	});
@@ -1046,7 +1121,10 @@ describe("PgOutbox.addForDeliveryByCaller", () => {
 			await openOutboxOfACaller();
 		await addForDeliveryByCaller([candidate(eventNamed("event-1"))]);
 
-		const deadLetter = await outbox.markFailed("event-1", new Error("late"));
+		const deadLetter = await outbox.markFailed(
+			{ dispatchId: "event-1" },
+			new Error("late"),
+		);
 
 		expect(deadLetter).toBeUndefined();
 		expect(await storedRecords()).toEqual([

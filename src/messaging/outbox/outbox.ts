@@ -802,7 +802,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		dispatchId: string,
+		{ dispatchId }: Pick<OutboxRecord<Evt>, "dispatchId">,
 		error?: unknown,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
 		const record = this.pending.get(dispatchId);

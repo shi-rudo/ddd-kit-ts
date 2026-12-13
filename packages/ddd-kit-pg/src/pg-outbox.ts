@@ -51,6 +51,10 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	 * a crashed dispatcher, and also a record whose delivery failed. Choose a
 	 * lease longer than a delivery. Without this option, run one dispatcher per
 	 * outbox.
+	 *
+	 * Each claim gives its record a new `claimToken`. `markFailed` then accepts
+	 * only a record that `getPending` returned, and ignores the report of a claim
+	 * that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
@@ -66,6 +70,7 @@ interface OutboxRow extends StoredEventRow {
 	readonly previous_eventful_aggregate_version: string | null;
 	readonly attempts: number;
 	readonly last_error: string | null;
+	readonly claim_count: string;
 }
 
 const OUTBOX_COLUMNS = `
@@ -78,7 +83,8 @@ const OUTBOX_COLUMNS = `
 	outbox.previous_eventful_aggregate_version::text
 		AS previous_eventful_aggregate_version,
 	outbox.attempts,
-	outbox.last_error`;
+	outbox.last_error,
+	outbox.claim_count::text AS claim_count`;
 
 /**
  * A durable outbox. `add` and `endEventSources` write on the transaction that
@@ -304,7 +310,9 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				),
 				claimed AS (
 					UPDATE ddd_kit_outbox AS target
-					SET claimed_until = clock_timestamp() + $2 * interval '1 millisecond'
+					SET
+						claimed_until = clock_timestamp() + $2 * interval '1 millisecond',
+						claim_count = target.claim_count + 1
 					FROM chosen
 					WHERE target.position = chosen.position
 					RETURNING target.*
@@ -314,7 +322,10 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				ORDER BY outbox.position`,
 				[limit, leaseMs],
 			);
-			return rows.map((row) => this.toRecord(row));
+			return rows.map((row) => ({
+				...this.toRecord(row),
+				claimToken: row.claim_count,
+			}));
 		};
 		return context === undefined
 			? this.claimScope.transactional(claim)
@@ -364,10 +375,19 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		dispatchId: string,
+		{
+			dispatchId,
+			claimToken,
+		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		error?: unknown,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
+		// Without the token, the report of a replaced claim would count.
+		if (this.leaseMs !== undefined && claimToken === undefined) {
+			throw new TypeError(
+				`PgOutbox: the failure report for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
+			);
+		}
 		const lastError = replaceNulBytes(
 			error instanceof Error ? error.message : String(error ?? "unknown"),
 		);
@@ -380,12 +400,14 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 					attempts = attempts + 1,
 					last_error = $2,
 					status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
-				WHERE event_id = $1 AND status = 'pending'
+				WHERE event_id = $1
+					AND status = 'pending'
+					AND ($4::text IS NULL OR claim_count::text = $4)
 				RETURNING *
 			)
 			SELECT ${OUTBOX_COLUMNS}, outbox.status
 			FROM failed AS outbox`,
-			[dispatchId, lastError, this.maxDeliveryAttempts],
+			[dispatchId, lastError, this.maxDeliveryAttempts, claimToken ?? null],
 			context,
 		);
 		const row = rows[0];

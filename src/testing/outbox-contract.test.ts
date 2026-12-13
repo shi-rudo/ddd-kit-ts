@@ -6,7 +6,11 @@ import {
 } from "../domain/event/domain-event";
 import type { EventCommitCandidate } from "../messaging/committed-event";
 import { InMemoryOutbox } from "../messaging/outbox/outbox";
-import type { Outbox, OutboxRecord } from "../messaging/outbox/ports";
+import type {
+	DeadLetterRecord,
+	Outbox,
+	OutboxRecord,
+} from "../messaging/outbox/ports";
 import { InMemoryTransactionScope } from "../persistence/repository/adapters/in-memory-transaction-scope";
 import type { InMemoryTransaction } from "../persistence/repository/in-memory-transaction";
 import {
@@ -15,6 +19,11 @@ import {
 } from "./outbox-contract";
 
 type TestEvent = DomainEvent<"ThingHappened", { n: number }>;
+
+type FailureReportTarget = Pick<
+	OutboxRecord<TestEvent>,
+	"dispatchId" | "claimToken"
+>;
 
 const MAX_ATTEMPTS = 3;
 const ROLLBACK = Symbol("rollback");
@@ -103,10 +112,13 @@ class OutboxWithoutRequeue extends InMemoryOutbox<TestEvent> {
 
 /**
  * A claiming reference: `getPending` hides each record that it returned until
- * `expireClaims` runs, as a lease hides it until the lease ends.
+ * `expireClaims` runs, as a lease hides it until the lease ends. Each claim
+ * has a new token, and `markFailed` accepts only the newest token of a record.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	private readonly claimed = new Set<string>();
+	private readonly newestClaimTokens = new Map<string, string>();
+	private claims = 0;
 
 	override async getPending(
 		limit?: number,
@@ -116,8 +128,27 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 		);
 		const page =
 			limit === undefined ? unclaimed : unclaimed.slice(0, Math.max(0, limit));
-		for (const record of page) this.claimed.add(record.dispatchId);
-		return page;
+		return page.map((record) => {
+			this.claims += 1;
+			const claimToken = String(this.claims);
+			this.claimed.add(record.dispatchId);
+			this.newestClaimTokens.set(record.dispatchId, claimToken);
+			return { ...record, claimToken };
+		});
+	}
+
+	override async markFailed(
+		record: FailureReportTarget,
+		error?: unknown,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
+			return undefined;
+		}
+		return super.markFailed(record, error);
+	}
+
+	protected newestClaimToken(dispatchId: string): string | undefined {
+		return this.newestClaimTokens.get(dispatchId);
 	}
 
 	/** A requeue returns the record to pending, so it ends the old claim. */
@@ -130,6 +161,19 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 
 	expireClaims(): void {
 		this.claimed.clear();
+	}
+}
+
+/** A claiming outbox that accepts the failure report of a replaced claim. */
+class OutboxAcceptingTheReportOfAReplacedClaim extends ClaimingInMemoryOutbox {
+	override async markFailed(
+		record: FailureReportTarget,
+		error?: unknown,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		return super.markFailed(
+			{ ...record, claimToken: this.newestClaimToken(record.dispatchId) },
+			error,
+		);
 	}
 }
 
@@ -226,11 +270,12 @@ function createPlainOutboxHarness(): OutboxContractHarness<TestEvent> {
 	};
 }
 
-/** The claiming reference, with the hook that ends its claims. */
-function createClaimingInMemoryHarness(): OutboxContractHarness<TestEvent> {
-	const harness = createInMemoryHarness(
-		() => new ClaimingInMemoryOutbox({ maxDeliveryAttempts: MAX_ATTEMPTS }),
-	);
+/** A claiming outbox, with the hook that ends its claims. */
+function createClaimingInMemoryHarness(
+	createOutbox = () =>
+		new ClaimingInMemoryOutbox({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+): OutboxContractHarness<TestEvent> {
+	const harness = createInMemoryHarness(createOutbox);
 	return {
 		...harness,
 		createEnvironment: async () => {
@@ -484,10 +529,12 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		claiming.claimsOnGetPending = true;
 		const claimingTests = createOutboxContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
-		// Head stability, re-ack non-disturbance, attempts surfacing, and the
-		// requeue of a pending record all re-poll records an earlier poll
-		// returned without resolving them.
+		// Head stability, re-ack non-disturbance, attempts surfacing, the
+		// failure report for a replaced claim, and the requeue of a pending
+		// record all re-poll records an earlier poll returned without
+		// resolving them.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
+			"providesClaimExpiry",
 			"providesClaimExpiry",
 			"providesClaimExpiry",
 			"providesClaimExpiry",
@@ -540,6 +587,35 @@ describe("outbox contract suite against a claiming outbox", () => {
 	)) {
 		(test.skipped ? it.skip : it)(test.name, test.run);
 	}
+});
+
+describe("the replaced-claim test of the outbox contract suite", () => {
+	const REPLACED_CLAIM_TEST =
+		"markFailed ignores a failure report for a claim that a later claim replaced";
+
+	it("rejects a claiming outbox that accepts the failure report of a replaced claim", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxAcceptingTheReportOfAReplacedClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const replacedClaimTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a failure report for a replaced claim must not dead-letter the record/,
+		);
+	});
+
+	it("is left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(REPLACED_CLAIM_TEST);
+	});
 });
 
 describe("the declaration check of an outbox contract harness", () => {

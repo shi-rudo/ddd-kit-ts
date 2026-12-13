@@ -57,7 +57,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   dispatcher deadline cancels a poll in the database, and a claim that its
   caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
   decode a record claims nothing, so a dispatcher with a newer codec can claim
-  the records at once.
+  the records at once. Each claim gives its record a new `claimToken`, which
+  the column `claim_count` keeps. `markFailed` ignores the failure report of a
+  claim that a later claim replaced. So a dispatcher whose delivery outlasted
+  its lease cannot dead-letter a record that another dispatcher holds. With
+  `claim`, a failure report without a token throws a `TypeError`.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

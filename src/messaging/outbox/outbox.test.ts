@@ -216,7 +216,7 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 		const scope = new InMemoryTransactionScope([outbox]);
 		const event = orderEvent("evt-1");
 		await scope.transactional(() => outbox.add([candidate(event, 1)]));
-		await outbox.markFailed("evt-1", new Error("broker down"));
+		await outbox.markFailed({ dispatchId: "evt-1" }, new Error("broker down"));
 
 		const transaction = await holdOpen(scope, () =>
 			outbox.requeueDeadLetters(["evt-1"]),
@@ -328,7 +328,8 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 
 		const transaction = await afterBeginAndOutsideWrite(
 			scope,
-			() => outbox.markFailed("evt-1", new Error("broker down")),
+			() =>
+				outbox.markFailed({ dispatchId: "evt-1" }, new Error("broker down")),
 			() => outbox.add([candidate(event, 1)]),
 		);
 		const duringTransaction = await outbox.getPending();
@@ -347,7 +348,7 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 
 		const transaction = await afterBeginAndOutsideWrite(
 			scope,
-			() => outbox.markFailed("evt-1", new Error("poison")),
+			() => outbox.markFailed({ dispatchId: "evt-1" }, new Error("poison")),
 			() => outbox.requeueDeadLetters(["evt-1"]),
 		);
 		const duringTransaction = await pendingIds(outbox);
@@ -388,7 +389,7 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 		});
 		await firstWrite;
 
-		await outbox.markFailed("evt-1", new Error("poison"));
+		await outbox.markFailed({ dispatchId: "evt-1" }, new Error("poison"));
 		deadLettered();
 		await secondWrite;
 		const duringTransaction = await pendingIds(outbox);
@@ -523,7 +524,10 @@ describe("InMemoryOutbox", () => {
 			const event = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(event)]);
 
-			await outbox.markFailed(event.eventId, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: event.eventId },
+				new Error("poison"),
+			);
 			expect(await outbox.deadLetters()).toHaveLength(1);
 			await expect(outbox.add([candidate(event)])).resolves.toBeUndefined();
 			await outbox.requeueDeadLetters([event.eventId]);
@@ -655,7 +659,10 @@ describe("InMemoryOutbox", () => {
 			const original = eventFor("evt-collision", "Order", "o-1");
 			const collision = eventFor("evt-collision", "Invoice", "i-1");
 			await outbox.add([candidate(original)]);
-			await outbox.markFailed(original.eventId, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: original.eventId },
+				new Error("poison"),
+			);
 
 			await expect(outbox.add([candidate(collision)])).rejects.toMatchObject({
 				code: "EVENT_COLLECTION_FAILED",
@@ -1366,7 +1373,10 @@ describe("InMemoryOutbox", () => {
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
 
-			await outbox.markFailed(e.eventId, new Error("broker down"));
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				new Error("broker down"),
+			);
 
 			const pending = await outbox.getPending();
 			expect(pending).toHaveLength(1);
@@ -1379,7 +1389,10 @@ describe("InMemoryOutbox", () => {
 			const e2 = createDomainEvent("OrderCreated", { orderId: "o-2" });
 			await outbox.add([candidate(e1), candidate(e2)]);
 
-			await outbox.markFailed(e1.eventId, new Error("transient"));
+			await outbox.markFailed(
+				{ dispatchId: e1.eventId },
+				new Error("transient"),
+			);
 
 			const pending = await outbox.getPending();
 			expect(pending.map((r) => r.event.eventId)).toEqual([
@@ -1396,10 +1409,16 @@ describe("InMemoryOutbox", () => {
 			const healthy = createDomainEvent("OrderCreated", { orderId: "o-2" });
 			await outbox.add([candidate(poison), candidate(healthy)]);
 
-			await outbox.markFailed(poison.eventId, new Error("first failure"));
+			await outbox.markFailed(
+				{ dispatchId: poison.eventId },
+				new Error("first failure"),
+			);
 			expect(await outbox.getPending()).toHaveLength(2);
 
-			await outbox.markFailed(poison.eventId, new Error("second failure"));
+			await outbox.markFailed(
+				{ dispatchId: poison.eventId },
+				new Error("second failure"),
+			);
 
 			// The poison record stops coming back; the healthy one still does.
 			const pending = await outbox.getPending();
@@ -1419,10 +1438,10 @@ describe("InMemoryOutbox", () => {
 			await outbox.markDispatched([e.eventId]);
 
 			await expect(
-				outbox.markFailed(e.eventId, new Error("late failure")),
+				outbox.markFailed({ dispatchId: e.eventId }, new Error("late failure")),
 			).resolves.toBeUndefined();
 			await expect(
-				outbox.markFailed("never-existed", new Error("noise")),
+				outbox.markFailed({ dispatchId: "never-existed" }, new Error("noise")),
 			).resolves.toBeUndefined();
 
 			expect(await outbox.deadLetters()).toHaveLength(0);
@@ -1446,7 +1465,10 @@ describe("InMemoryOutbox", () => {
 				{ eventId: "evt-1" },
 			);
 			await outbox.add([candidate(staleCopy, 3)]);
-			await outbox.markFailed("evt-1", new Error("broker down"));
+			await outbox.markFailed(
+				{ dispatchId: "evt-1" },
+				new Error("broker down"),
+			);
 
 			await outbox.add([candidate(committedCopy, 4)]);
 
@@ -1466,7 +1488,7 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed(e.eventId, new Error("poison"));
+			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
 
 			await outbox.requeueDeadLetters([e.eventId]);
 
@@ -1488,8 +1510,8 @@ describe("InMemoryOutbox", () => {
 				),
 			);
 			await outbox.add(events.map((event) => candidate(event)));
-			await outbox.markFailed("evt-o-1", new Error("poison"));
-			await outbox.markFailed("evt-o-2", new Error("poison"));
+			await outbox.markFailed({ dispatchId: "evt-o-1" }, new Error("poison"));
+			await outbox.markFailed({ dispatchId: "evt-o-2" }, new Error("poison"));
 
 			await outbox.requeueDeadLetters(["evt-o-2", "evt-o-1"]);
 
@@ -1509,7 +1531,7 @@ describe("InMemoryOutbox", () => {
 			await outbox.add([candidate(e)]);
 
 			const transition = await outbox.markFailed(
-				e.eventId,
+				{ dispatchId: e.eventId },
 				new Error("poison"),
 			);
 
@@ -1534,7 +1556,10 @@ describe("InMemoryOutbox", () => {
 				orderId: "o-2",
 			});
 			await outbox.add([candidate(pendingEvent), candidate(dispatchedEvent)]);
-			await outbox.markFailed(pendingEvent.eventId, new Error("boom"));
+			await outbox.markFailed(
+				{ dispatchId: pendingEvent.eventId },
+				new Error("boom"),
+			);
 			await outbox.markDispatched([dispatchedEvent.eventId]);
 
 			await outbox.requeueDeadLetters([
@@ -1555,7 +1580,7 @@ describe("InMemoryOutbox", () => {
 			const scope = new InMemoryTransactionScope([outbox]);
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await scope.transactional(() => outbox.add([candidate(e)]));
-			await outbox.markFailed(e.eventId, new Error("poison"));
+			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
 
 			await expect(
 				scope.transactional(async () => {
@@ -1576,7 +1601,7 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed(e.eventId, new Error("poison"));
+			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
 
 			await outbox.add([candidate(e)]);
 
@@ -1600,7 +1625,10 @@ describe("InMemoryOutbox", () => {
 				},
 			);
 			await outbox.add([candidate(event, 1)]);
-			await outbox.markFailed(event.eventId, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: event.eventId },
+				new Error("poison"),
+			);
 
 			await expect(outbox.add([candidate(event, 2)])).rejects.toMatchObject({
 				code: "EVENT_COLLECTION_FAILED",
@@ -1615,7 +1643,7 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed(e.eventId, new Error("poison"));
+			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
 			expect(await outbox.deadLetters()).toHaveLength(1);
 
 			await outbox.markDispatched([e.eventId]);

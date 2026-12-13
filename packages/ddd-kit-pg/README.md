@@ -185,8 +185,15 @@ an earlier one is claimed or locked by another statement, so the order per
 aggregate stays. Choose a lease longer
 than one delivery: a record returns to the other dispatchers when its lease ends,
 and it is then delivered twice. A record whose delivery failed also waits for the
-end of its lease, so a late failure report cannot release the claim of another
-dispatcher. The claims of all dispatchers run one after another, each in a short
+end of its lease.
+
+Each claim gives its record a new `claimToken`. `markFailed` counts a failure
+only for the newest claim of a record. So a dispatcher whose delivery outlasted
+its lease cannot dead-letter a record that another dispatcher holds. With
+`claim`, pass `markFailed` the record that `getPending` returned: a report
+without a `claimToken` throws a `TypeError`.
+
+The claims of all dispatchers run one after another, each in a short
 transaction at READ COMMITTED. A dispatcher deadline cancels a poll in the
 database. If the caller aborts a claim before its `COMMIT`, the claim rolls back.
 An abort during the `COMMIT` cannot stop it, and the records then wait for the
