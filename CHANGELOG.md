@@ -337,8 +337,7 @@ immutable. Run one kit version per process during a cutover.
   first counted failure of a record. The delay doubles for each earlier
   attempt of the record, with jitter, up to the new option
   `maxRedeliveryDelayMs` (default 1 hour). The outbox holds back the record
-  for that delay, and the dispatcher delivers the records of the other
-  sources at its next poll. The constructor throws a `RangeError` when
+  for that delay. The constructor throws a `RangeError` when
   `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. The failure backoff of
   the poll loop (`baseDelayMs`, `maxDelayMs`) now grows one step for each
   failed cycle. It no longer reads the attempts of the failed record. Before,
@@ -361,6 +360,33 @@ immutable. Run one kit version per process during a cutover.
   that must not count against the attempt ceiling: a dispatcher was able to
   pace such a record only with a stop of the records of every source.
   `InMemoryOutbox` implements the method.
+- With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
+  only its source. The pass skips the later records of that source and
+  delivers the records of the other sources. The pass ends at the second
+  failed delivery in a row, so an outage of the sink costs two failed
+  deliveries for each pass. After a transient failure, the dispatcher calls
+  `postpone`. The delay of a postponement starts at `redeliveryDelayMs`. It
+  doubles for each earlier postponement of the record, with jitter, up to the
+  new option `maxTransientRedeliveryDelayMs` (default 30 seconds). Before,
+  the first failed delivery ended the pass. A record whose delivery failed
+  with a transient failure got no delay, so it stayed at the head of the
+  queue and each pass ended at it. The records of the other sources were not
+  delivered until that delivery succeeded. After a counted failure, they
+  waited for the next pass. More changes of the dispatcher:
+  - `drainOnce` returns `"stopped"` for each pass in which a delivery failed,
+    also when the pass delivered every other record.
+  - One failed delivery whose record waits for its redelivery delay no longer
+    starts the failure backoff of the poll loop. The loop polls again after
+    `pollIntervalMs`. Two failed deliveries in a row, and each failure of the
+    store, start the failure backoff as before.
+  - The constructor throws a `RangeError` when `redeliveryDelayMs` is above
+    `maxTransientRedeliveryDelayMs`. It throws a `TypeError` when the outbox
+    has `markFailed` and `deadLetters`, and no `postpone`.
+  - When a tracking outbox returns a record without a valid `postponements`
+    count, the dispatcher reports a `TypeError` through `onDispatchError`
+    and postpones nothing.
+
+  With a plain `Outbox`, the first failed delivery ends the pass as before.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only

@@ -2047,11 +2047,38 @@ The root entry no longer exports `capturePersistenceBaseline`,
     can return `"drained"`.
   - The failure backoff of `run` (`baseDelayMs`, `maxDelayMs`) no longer
     reads the attempts of the failed record. It grows one step for each
-    failed cycle. A transient failure and a plain `Outbox` get no redelivery
-    delay, so the failure backoff is their only pace.
+    failed cycle. A plain `Outbox` gets no redelivery delay, so the failure
+    backoff is its only pace.
   - A tracking outbox must return `attempts` on each pending record, as the
     outbox contract suite requires. Without a valid count, the dispatcher
     reports a `TypeError` through `onDispatchError` and counts no attempt.
+- With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
+  only its source, and a transient failure postpones the record. The pass
+  skips the later records of the source and delivers the records of the
+  other sources. It ends at the second failed delivery in a row. With a
+  plain `Outbox`, the first failed delivery ends the pass as before. Check
+  these points:
+  - After a transient failure, the dispatcher calls `postpone`. The record
+    returns after a delay that starts at `redeliveryDelayMs`. The delay
+    doubles for each earlier postponement of the record, up to the new
+    option `maxTransientRedeliveryDelayMs` (default 30 seconds).
+  - If `redeliveryDelayMs` is above 30 seconds, set
+    `maxTransientRedeliveryDelayMs` to that value or to a higher value.
+    Without it, the constructor throws a `RangeError`.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `postpone`. Without it, the constructor throws a `TypeError`.
+  - One pass can report more than one failed delivery to `onDispatchError`
+    and to the outbox. A test that expects the end of the pass at the first
+    failed delivery must change.
+  - `drainOnce` returns `"stopped"` for each pass in which a delivery failed,
+    also when the pass delivered every other record.
+  - After one failed delivery whose record waits for its redelivery delay,
+    `run` polls again after `pollIntervalMs`. The failure backoff starts
+    after two failed deliveries in a row, and after each failure of the
+    store.
+  - A tracking outbox must return `postponements` on each pending record.
+    Without a valid count, the dispatcher reports a `TypeError` through
+    `onDispatchError` and postpones nothing.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
   a custom tracking adapter whose `getPending` declares `OutboxRecord` as

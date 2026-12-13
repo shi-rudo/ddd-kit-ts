@@ -1,3 +1,4 @@
+import { encodeAggregateIdentity } from "../../domain/aggregate/aggregate-identity";
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
 import {
@@ -6,7 +7,10 @@ import {
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
-import { createRedeliveryDelay } from "../../internal/async/redelivery-delay";
+import {
+	createRedeliveryDelay,
+	createTransientRedeliveryDelay,
+} from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
 	type DeliveryFailureAssessment,
@@ -24,6 +28,7 @@ import {
 	isDispatchTrackingOutbox,
 	type Outbox,
 	type OutboxRecord,
+	type TrackedOutboxRecord,
 } from "./ports";
 
 /**
@@ -64,8 +69,8 @@ export interface OutboxDispatcherObservers<Evt extends AnyDomainEvent> {
  * setups without a broker.
  *
  * The sink is called once per record, sequentially, in the order of `getPending`. A
- * throw signals delivery failure; the dispatcher stops the batch,
- * reports the failure, and retries later (see the dispatcher contract).
+ * throw signals delivery failure; the dispatcher reports the failure and
+ * retries later (see the dispatcher contract).
  * Sinks must tolerate duplicate delivery: the dispatcher is
  * at-least-once by construction (a crash or ack failure between
  * `publish` and `markDispatched` redelivers). Dedupe on
@@ -162,8 +167,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * (`markFailed` and `deadLetters` both present). A wrapper or
 	 * decorator around a tracking outbox must forward both methods;
 	 * one that exposes only the plain `Outbox` surface silently turns
-	 * bounded retries off. It must also forward `requeueDeadLetters`, which
-	 * an operator calls.
+	 * bounded retries off. It must also forward `postpone` and
+	 * `requeueDeadLetters`. The dispatcher throws at construction when a
+	 * tracking outbox has no `postpone`. An operator calls
+	 * `requeueDeadLetters`.
 	 *
 	 * The dispatcher never writes, so `never` accepts an outbox of any
 	 * transaction type.
@@ -198,21 +205,32 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 
 	/**
 	 * How long a tracking outbox holds back a record after its first counted
-	 * failure. The delay doubles for each earlier attempt of the record, with
-	 * jitter, up to `maxRedeliveryDelayMs`. The outbox measures the delay with
-	 * its own clock. It holds back the later records of that source too, and
-	 * the records of the other sources flow. `0` means the next poll. A
-	 * transient failure gets no redelivery delay: the failure backoff of the
-	 * poll loop paces it. Default `1000`ms.
+	 * failure, and after its first transient failure. After a counted
+	 * failure, the delay doubles for each earlier attempt of the record, with
+	 * jitter, up to `maxRedeliveryDelayMs`. After a transient failure, the
+	 * delay doubles for each earlier postponement of the record, with jitter,
+	 * up to `maxTransientRedeliveryDelayMs`. The outbox measures the delay
+	 * with its own clock. It holds back the later records of that source too,
+	 * and the records of the other sources flow. `0` means the next poll.
+	 * Default `1000`ms.
 	 */
 	redeliveryDelayMs?: number;
 
 	/**
-	 * Ceiling for the redelivery delay. It must not be below
-	 * `redeliveryDelayMs`. The same value gives a delay that does not grow.
-	 * Default `3600000`ms (1 hour).
+	 * Ceiling for the redelivery delay after a counted failure. It must not
+	 * be below `redeliveryDelayMs`. The same value gives a delay that does
+	 * not grow. Default `3600000`ms (1 hour).
 	 */
 	maxRedeliveryDelayMs?: number;
+
+	/**
+	 * Ceiling for the redelivery delay after a transient failure. It must not
+	 * be below `redeliveryDelayMs`. The same value gives a delay that does
+	 * not grow. A transient failure counts no attempt, so no attempt ceiling
+	 * ends an outage. When the outage ends, a postponed record waits at most
+	 * this long, and then for the next poll. Default `30000`ms.
+	 */
+	maxTransientRedeliveryDelayMs?: number;
 
 	/**
 	 * Maximum time to await one sink publication. The sink receives the same
@@ -223,8 +241,8 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	deliveryTimeoutMs?: number;
 
 	/**
-	 * Maximum time to await one poll-store read, acknowledgement, or failure
-	 * update. The store receives the same cooperative context. This bounds the
+	 * Maximum time to await one poll-store read, acknowledgement, failure
+	 * update, or postponement. The store receives the same cooperative context. This bounds the
 	 * worker's wait; production adapters must also cancel or natively bound the
 	 * underlying I/O. Default `30000`ms.
 	 */
@@ -237,11 +255,11 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	random?: () => number;
 
 	/**
-	 * Classifies delivery errors as transient, permanent, or unknown. Transient
-	 * failures back off without consuming the poison ceiling; permanent and
-	 * unknown failures count. The default is `classifyDeliveryFailure`: the
-	 * nearest marker in the cause chain decides, and unmapped errors are
-	 * unknown. A throwing or invalid custom classifier becomes unknown and is
+	 * Classifies delivery errors as transient, permanent, or unknown. With a
+	 * tracking outbox, a transient failure postpones the record and counts no
+	 * attempt. Permanent and unknown failures count. The default is
+	 * `classifyDeliveryFailure`: the nearest marker in the cause chain
+	 * decides, and unmapped errors are unknown. A throwing or invalid custom classifier becomes unknown and is
 	 * exposed through the observer assessment without replacing the original
 	 * delivery error.
 	 */
@@ -259,30 +277,40 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  * Contract:
  *
  * - **At-least-once.** `markDispatched` runs only AFTER successful
- *   `sink.publish` calls (the delivered prefix of a batch is acked in
- *   one call); a crash or a failed ack between publish and ack
- *   redelivers. Sinks and subscribers dedupe on `eventId` or the
- *   full gap-proof commit cursor
+ *   `sink.publish` calls (one call acks the delivered records before
+ *   each failure report and at the end of a batch); a crash or a failed
+ *   ack between publish and ack redelivers. Sinks and subscribers dedupe
+ *   on `eventId` or the full gap-proof commit cursor
  *   (`domain-event-design.md`).
- * - **Sequential, stop-on-failure.** Records dispatch one at a time in
- *   the order of `getPending`, and the first failure stops the batch: continuing
- *   past a failed event would break the per-aggregate causal order
- *   `withCommit` promises subscribers. The price is head-of-line
- *   blocking; the escape is the tracking outbox's attempt ceiling,
- *   which dead-letters a poison record so the queue flows again.
+ * - **Sequential, in the order of each source.** Records dispatch one at
+ *   a time in the order of `getPending`. With a tracking outbox, a failed
+ *   delivery holds back only its source. The pass skips the later records
+ *   of that source, because a delivery past a failed event breaks the
+ *   per-aggregate causal order that `withCommit` promises subscribers. The
+ *   records of the other sources flow. The pass ends at the second failed
+ *   delivery in a row, so an outage of the sink costs two failed
+ *   deliveries for each pass. With a plain {@link Outbox}, the first failed delivery
+ *   ends the pass, and the failed record blocks the queue until its
+ *   delivery succeeds.
  * - **Never rejects, always backs off.** Storage errors from
  *   `getPending` and `markDispatched` are reported to the observers and
  *   absorbed; every failed cycle grows the backoff of the poll loop
  *   toward `maxDelayMs`, so a persistent fault degrades to a slow,
- *   observable retry cadence instead of a hot loop or a dead loop.
+ *   observable retry cadence instead of a hot loop or a dead loop. A
+ *   cycle fails when the store fails, when two deliveries fail in a row,
+ *   when a delivery fails with a plain `Outbox`, or when a failed record
+ *   is pending again in the same pass. One failed delivery whose record
+ *   waits in a tracking outbox for its redelivery delay is not a failed
+ *   cycle: the delay is the pace of that record.
  * - **Bounded retries only with tracking.** With a
  *   {@link DispatchTrackingOutbox}, permanent and unknown delivery failures
- *   are reported via `markFailed`; transient failures back off without
- *   consuming the poison ceiling. Each report carries a redelivery delay
- *   that grows with the attempts of the record. The outbox holds back the
- *   record for that delay, so a failing record does not stop the other
- *   sources. The expiry of the dispatcher's own
- *   delivery budget always consumes an attempt. The shared default is
+ *   are reported via `markFailed`. A transient failure is reported via
+ *   `postpone`, which counts no attempt. A failure report carries a
+ *   redelivery delay that grows with the attempts of the record. A
+ *   postponement carries one that grows with the postponements of the
+ *   record. The outbox holds back the record for that delay, so a failing
+ *   record does not stop the other sources. The expiry of the dispatcher's
+ *   own delivery budget always consumes an attempt. The shared default is
  *   `classifyDeliveryFailure`, and consumers can
  *   override it through {@link OutboxDispatcherOptions.classifyFailure};
  *   the store owns the ceiling and the dead-letter set (wire
@@ -290,7 +318,7 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   (`markDispatched` throwing) is NOT reported as a delivery failure:
  *   the events were delivered, and counting them toward the poison
  *   ceiling would dead-letter healthy records; they surface via
- *   `onDispatchError`, once per record of the delivered prefix (every
+ *   `onDispatchError`, once per record of the failed ack (every
  *   one of them will redeliver), and a persistent ack fault is an
  *   operational incident the observer makes visible on every cycle.
  * - **One logical instance per outbox** unless the adapter's
@@ -332,6 +360,9 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
 	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
+	private readonly transientRedeliveryDelayAfter: (
+		earlierPostponements: number,
+	) => number;
 
 	/**
 	 * Whether the outbox passed at construction implements the
@@ -341,14 +372,13 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * tests: a decorator that forwards only the plain `Outbox` methods
 	 * silently turns tracking off, and this flag is where that loss
 	 * becomes visible instead of surfacing as an endless poison retry.
+	 * The constructor throws when the outbox implements the protocol and
+	 * has no `postpone`.
 	 */
 	readonly usesDispatchTracking: boolean;
 
 	/** The tracking view of the outbox, when it qualifies (see above). */
-	private readonly trackingOutbox?: Pick<
-		DispatchTrackingOutbox<Evt, never>,
-		"markFailed"
-	>;
+	private readonly trackingOutbox?: TrackingView<Evt>;
 
 	constructor(options: OutboxDispatcherOptions<Evt>) {
 		super("OutboxDispatcher", options);
@@ -358,9 +388,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			["onDispatchError", "onPollError", "onDeadLetter"],
 		);
 		this.outbox = options.outbox;
-		this.trackingOutbox = isDispatchTrackingOutbox(options.outbox)
-			? options.outbox
-			: undefined;
+		this.trackingOutbox = trackingViewOf(options.outbox);
 		this.usesDispatchTracking = this.trackingOutbox !== undefined;
 		this.sink = options.sink;
 		this.classifyFailure = options.classifyFailure;
@@ -382,18 +410,27 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			"OutboxDispatcher",
 			options,
 		);
+		this.transientRedeliveryDelayAfter = createTransientRedeliveryDelay(
+			"OutboxDispatcher",
+			options,
+		);
 	}
 
 	/**
 	 * One full dispatch pass (the `run`/`drainOnce` shell lives on the
 	 * shared poll loop): dispatches pending records batch by batch until
-	 * the backlog is empty or a failure stops progress. A `"stopped"`
-	 * pass leaves the failed record pending (or dead-lettered by a
-	 * tracking outbox). A tracking outbox returns the record when its
+	 * the backlog is empty or a failure ends the pass. The result is
+	 * `"drained"` only when the backlog is empty and no delivery failed in
+	 * the pass. A failed record stays pending, or the tracking outbox
+	 * dead-letters it. A tracking outbox returns the record when its
 	 * redelivery delay ends. A plain outbox returns it at the next cycle.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
-		const acknowledged = new Set<string>();
+		const pass: DispatchPass = {
+			acknowledged: new Set(),
+			failedSources: new Set(),
+			failuresInARow: 0,
+		};
 		while (!signal?.aborted) {
 			let batch: ReadonlyArray<OutboxRecord<Evt>>;
 			try {
@@ -414,10 +451,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				// backoff at attempt 1 instead of inheriting an old streak
 				// (e.g. after the store dead-lettered a poison record).
 				this.consecutiveFailures = 0;
-				return "drained";
+				return pass.failedSources.size === 0 ? "drained" : "stopped";
 			}
 			const repeated = batch.find((record) =>
-				acknowledged.has(record.dispatchId),
+				pass.acknowledged.has(record.dispatchId),
 			);
 			if (repeated !== undefined) {
 				this.consecutiveFailures += 1;
@@ -428,31 +465,44 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return "stopped";
 			}
-			const completed = await this.dispatchBatch(batch, acknowledged, signal);
+			// No redelivery delay holds back these records, so the failure
+			// backoff of the poll loop is their pace.
+			if (batch.every((record) => failedInThisPass(pass, record))) {
+				this.consecutiveFailures += 1;
+				return "stopped";
+			}
+			const completed = await this.dispatchBatch(batch, pass, signal);
 			if (!completed) return "stopped";
 		}
 		return "stopped";
 	}
 
 	/**
-	 * Dispatches one batch sequentially and acks the delivered prefix in
-	 * a single `markDispatched` call, and adds the acked ids to
-	 * `acknowledged`. Returns `true` when every record was delivered and
-	 * acked, `false` when the pass stopped early (publish failure, ack
-	 * failure, or abort).
+	 * Dispatches one batch sequentially. Acks the delivered records in one
+	 * `markDispatched` call before each failure report and at the end of the
+	 * batch. Returns `false` when the pass must end: after a failed delivery
+	 * that ends it, after a store failure, or after an abort.
 	 */
 	private async dispatchBatch(
 		batch: ReadonlyArray<OutboxRecord<Evt>>,
-		acknowledged: Set<string>,
+		pass: DispatchPass,
 		signal?: AbortSignal,
 	): Promise<boolean> {
-		const delivered: string[] = [];
-		let failedRecord: OutboxRecord<Evt> | undefined;
-		let failure: unknown;
-		let ownBudgetExpired = false;
+		let delivered: OutboxRecord<Evt>[] = [];
+		// An abort mid-batch leaves records unpublished; not a failure, but
+		// not a completed batch either.
+		let interrupted = false;
 		for (const record of batch) {
-			if (signal?.aborted) break;
+			if (signal?.aborted) {
+				interrupted = true;
+				break;
+			}
+			// A delivery past a failed record breaks the order of its source.
+			if (failedInThisPass(pass, record)) continue;
 			let boundedContext: ExecutionContext | undefined;
+			let failed:
+				| { readonly error: unknown; readonly ownBudgetExpired: boolean }
+				| undefined;
 			try {
 				await runBoundedExecution(
 					"OutboxDispatcher.publish",
@@ -462,129 +512,221 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						return this.sink.publish(record, context);
 					},
 				);
-				delivered.push(record.dispatchId);
 			} catch (error) {
 				if (signal?.aborted) {
+					interrupted = true;
 					break;
 				}
-				failedRecord = record;
-				failure = error;
-				ownBudgetExpired = boundedContext?.signal.aborted === true;
-				break;
+				failed = {
+					error,
+					ownBudgetExpired: boundedContext?.signal.aborted === true,
+				};
 			}
-		}
-
-		// Ack the delivered prefix in one round-trip, before handling the
-		// failure, so delivered records do not redeliver.
-		let acked = true;
-		if (delivered.length > 0) {
-			try {
-				// A broker acknowledgement that won the publish/abort race must still
-				// get one bounded persistence attempt. If shutdown had already fired
-				// before this ack starts, the storage timeout owns that short grace
-				// period; an ack already in flight remains owner-cancellable.
-				const acknowledgementSignal = signal?.aborted ? undefined : signal;
-				await runBoundedExecution(
-					"OutboxDispatcher.markDispatched",
-					{
-						signal: acknowledgementSignal,
-						timeoutMs: this.storageTimeoutMs,
-					},
-					(context) => this.outbox.markDispatched(delivered, context),
-				);
-				for (const dispatchId of delivered) acknowledged.add(dispatchId);
-				this.consecutiveFailures = 0;
-			} catch (error) {
-				// The events WERE delivered; a failed ack means they will
-				// redeliver (the documented at-least-once duplicates), so it
-				// must not count toward the poison ceiling. The growing
-				// consecutive-failure backoff rate-limits the duplicates.
-				// Every record in the delivered prefix is affected; report
-				// each one, so the operator can match the coming duplicates
-				// to this ack failure instead of chasing them individually.
-				acked = false;
-				if (!signal?.aborted) {
-					for (const context of batch.slice(0, delivered.length)) {
-						reportToObserver(() =>
-							this.observers.onDispatchError(error, context),
-						);
-					}
-				}
+			if (failed === undefined) {
+				delivered.push(record);
+				pass.failuresInARow = 0;
+				continue;
 			}
-		}
 
-		if (failedRecord !== undefined) {
-			const record = failedRecord;
-			const error = failure;
-			const assessment = assessDeliveryFailure(error, this.classifyFailure);
-			reportToObserver(() =>
-				this.observers.onDispatchError(error, record, assessment),
+			pass.failedSources.add(encodeAggregateIdentity(record.source));
+			pass.failuresInARow += 1;
+			// Ack before the failure report, so that the delivered records do
+			// not redeliver when the report fails.
+			const acked = await this.acknowledge(delivered, pass, signal);
+			delivered = [];
+			const reported = await this.reportFailedDelivery(
+				record,
+				failed.error,
+				failed.ownBudgetExpired,
+				signal,
 			);
-			// The expiry of the dispatcher's own delivery budget is evidence
-			// against this record, not a transient fault: without an attempt,
-			// a sink that hangs on it would block the outbox forever.
-			const tracking = this.trackingOutbox;
 			if (
-				tracking !== undefined &&
-				(assessment.kind !== "transient" || ownBudgetExpired)
+				!acked ||
+				!reported ||
+				this.trackingOutbox === undefined ||
+				pass.failuresInARow >= FAILURES_IN_A_ROW_THAT_END_A_PASS
 			) {
-				try {
-					const redeliveryDelayMs = this.redeliveryDelay(record);
-					const deadLetter = await runBoundedExecution(
-						"OutboxDispatcher.markFailed",
-						{ signal, timeoutMs: this.storageTimeoutMs },
-						(context) =>
-							tracking.markFailed(
-								record,
-								{ error, redeliveryDelayMs },
-								context,
-							),
-					);
-					if (deadLetter !== undefined) {
-						reportToObserver(() => this.observers.onDeadLetter(deadLetter));
-					}
-				} catch (markError) {
-					if (!signal?.aborted) {
-						reportToObserver(() =>
-							this.observers.onDispatchError(markError, record),
-						);
-					}
-				}
+				// One streak bump per failed cycle, whatever combination of
+				// failures occurred, so the backoff grows exactly one
+				// exponential step per cycle as documented.
+				this.consecutiveFailures += 1;
+				return false;
 			}
 		}
 
-		// One streak bump per failed cycle, whatever combination of ack and
-		// publish failures occurred, so the backoff grows exactly one
-		// exponential step per cycle as documented.
-		if (failedRecord !== undefined || !acked) {
+		const acked = await this.acknowledge(delivered, pass, signal);
+		if (!acked) {
 			this.consecutiveFailures += 1;
+			return false;
 		}
-		if (failedRecord !== undefined) return false;
-		if (!acked) return false;
-		// An abort mid-batch left records unpublished; not a failure, but
-		// not a completed batch either.
-		if (signal?.aborted && delivered.length < batch.length) return false;
-		return true;
+		return !interrupted;
 	}
 
 	/**
-	 * The delay for the failure report of this record: `redeliveryDelayMs`,
-	 * doubled for each earlier attempt of the record, with jitter, up to the
-	 * ceiling. Throws when the outbox returned no valid attempt count,
-	 * because the delay cannot grow without it.
+	 * Acks the delivered records in one round-trip and adds their ids to the
+	 * pass. Returns `false` when the outbox did not store the ack.
 	 */
-	private redeliveryDelay(record: OutboxRecord<Evt>): number {
-		const { attempts } = record;
-		if (
-			attempts === undefined ||
-			!Number.isSafeInteger(attempts) ||
-			attempts < 0
-		) {
-			throw new TypeError(
-				`OutboxDispatcher: the outbox returned record "${record.dispatchId}" with attempts ${String(attempts)}. ` +
-					"A tracking outbox must return an integer of at least 0.",
+	private async acknowledge(
+		delivered: ReadonlyArray<OutboxRecord<Evt>>,
+		pass: DispatchPass,
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		if (delivered.length === 0) return true;
+		const dispatchIds = delivered.map((record) => record.dispatchId);
+		try {
+			// A broker acknowledgement that won the publish/abort race must still
+			// get one bounded persistence attempt. If shutdown had already fired
+			// before this ack starts, the storage timeout owns that short grace
+			// period; an ack already in flight remains owner-cancellable.
+			const acknowledgementSignal = signal?.aborted ? undefined : signal;
+			await runBoundedExecution(
+				"OutboxDispatcher.markDispatched",
+				{
+					signal: acknowledgementSignal,
+					timeoutMs: this.storageTimeoutMs,
+				},
+				(context) => this.outbox.markDispatched(dispatchIds, context),
 			);
+			for (const dispatchId of dispatchIds) pass.acknowledged.add(dispatchId);
+			this.consecutiveFailures = 0;
+			return true;
+		} catch (error) {
+			// The events WERE delivered; a failed ack means they will
+			// redeliver (the documented at-least-once duplicates), so it
+			// must not count toward the poison ceiling. The growing
+			// consecutive-failure backoff rate-limits the duplicates.
+			// Every record of the ack is affected; report each one, so the
+			// operator can match the coming duplicates to this ack failure
+			// instead of chasing them individually.
+			if (!signal?.aborted) {
+				for (const record of delivered) {
+					reportToObserver(() => this.observers.onDispatchError(error, record));
+				}
+			}
+			return false;
 		}
-		return this.redeliveryDelayAfter(attempts);
 	}
+
+	/**
+	 * Reports one failed delivery to the observers and to a tracking outbox:
+	 * a transient failure as a postponement, each other failure as a failure
+	 * report. Returns `false` when the outbox did not store the report.
+	 */
+	private async reportFailedDelivery(
+		record: OutboxRecord<Evt>,
+		error: unknown,
+		ownBudgetExpired: boolean,
+		signal?: AbortSignal,
+	): Promise<boolean> {
+		const assessment = assessDeliveryFailure(error, this.classifyFailure);
+		reportToObserver(() =>
+			this.observers.onDispatchError(error, record, assessment),
+		);
+		const tracking = this.trackingOutbox;
+		if (tracking === undefined) return true;
+		try {
+			// The expiry of the dispatcher's own delivery budget is evidence
+			// against this record, not a transient fault: without an attempt,
+			// a sink that hangs on it would block its source forever.
+			if (assessment.kind === "transient" && !ownBudgetExpired) {
+				const redeliveryDelayMs = this.transientRedeliveryDelayAfter(
+					countOf(record, "postponements"),
+				);
+				await runBoundedExecution(
+					"OutboxDispatcher.postpone",
+					{ signal, timeoutMs: this.storageTimeoutMs },
+					(context) =>
+						tracking.postpone(record, { redeliveryDelayMs }, context),
+				);
+				return true;
+			}
+			const redeliveryDelayMs = this.redeliveryDelayAfter(
+				countOf(record, "attempts"),
+			);
+			const deadLetter = await runBoundedExecution(
+				"OutboxDispatcher.markFailed",
+				{ signal, timeoutMs: this.storageTimeoutMs },
+				(context) =>
+					tracking.markFailed(record, { error, redeliveryDelayMs }, context),
+			);
+			if (deadLetter !== undefined) {
+				reportToObserver(() => this.observers.onDeadLetter(deadLetter));
+			}
+			return true;
+		} catch (reportError) {
+			if (!signal?.aborted) {
+				reportToObserver(() =>
+					this.observers.onDispatchError(reportError, record),
+				);
+			}
+			return false;
+		}
+	}
+}
+
+type TrackingView<Evt extends AnyDomainEvent> = Pick<
+	DispatchTrackingOutbox<Evt, never>,
+	"markFailed" | "postpone"
+>;
+
+/**
+ * The tracking view of the outbox, or `undefined` for a plain outbox.
+ * Throws for an outbox that counts attempts and cannot postpone: with it,
+ * each transient failure would count an attempt.
+ */
+function trackingViewOf<Evt extends AnyDomainEvent>(
+	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
+): TrackingView<Evt> | undefined {
+	if (!isDispatchTrackingOutbox(outbox)) return undefined;
+	const { postpone } = outbox as Partial<TrackingView<Evt>>;
+	if (typeof postpone !== "function") {
+		throw new TypeError(
+			"OutboxDispatcher: the outbox has markFailed and deadLetters, but no postpone. " +
+				"A tracking outbox must implement postpone, and a wrapper must forward it.",
+		);
+	}
+	return outbox as TrackingView<Evt>;
+}
+
+/** The state of one pass of the dispatcher. */
+interface DispatchPass {
+	/** The ids of the records that the pass acked. */
+	readonly acknowledged: Set<string>;
+	/** The encoded sources that had a failed delivery in the pass. */
+	readonly failedSources: Set<string>;
+	/** The failed deliveries after the last delivery of the pass. */
+	failuresInARow: number;
+}
+
+/**
+ * One failed delivery is evidence against one record. A second failed
+ * delivery with no delivery between the two is evidence against the sink,
+ * so the pass ends and an outage costs two failed deliveries for each
+ * pass.
+ */
+const FAILURES_IN_A_ROW_THAT_END_A_PASS = 2;
+
+function failedInThisPass<Evt extends AnyDomainEvent>(
+	pass: DispatchPass,
+	record: OutboxRecord<Evt>,
+): boolean {
+	return pass.failedSources.has(encodeAggregateIdentity(record.source));
+}
+
+/**
+ * The count that grows a delay of the record. Throws when the outbox
+ * returned no valid count, because the delay cannot grow without it.
+ */
+function countOf<Evt extends AnyDomainEvent>(
+	record: OutboxRecord<Evt>,
+	count: "attempts" | "postponements",
+): number {
+	const value = (record as Partial<TrackedOutboxRecord<Evt>>)[count];
+	if (value === undefined || !Number.isSafeInteger(value) || value < 0) {
+		throw new TypeError(
+			`OutboxDispatcher: the outbox returned record "${record.dispatchId}" with ${count} ${String(value)}. ` +
+				"A tracking outbox must return an integer of at least 0.",
+		);
+	}
+	return value;
 }

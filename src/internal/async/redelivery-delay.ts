@@ -8,8 +8,19 @@ export interface RedeliveryDelayOptions {
 	readonly random?: () => number;
 }
 
+/**
+ * The options that give a delivery its redelivery delay after a transient
+ * failure.
+ */
+export interface TransientRedeliveryDelayOptions {
+	readonly redeliveryDelayMs?: number;
+	readonly maxTransientRedeliveryDelayMs?: number;
+	readonly random?: () => number;
+}
+
 const DEFAULT_REDELIVERY_DELAY_MS = 1000;
 const DEFAULT_MAX_REDELIVERY_DELAY_MS = 3_600_000;
+const DEFAULT_MAX_TRANSIENT_REDELIVERY_DELAY_MS = 30_000;
 
 /**
  * The rule for the redelivery delay of a delivery loop. The returned
@@ -22,20 +33,55 @@ export function createRedeliveryDelay(
 	owner: string,
 	options: RedeliveryDelayOptions,
 ): (earlierFailures: number) => number {
-	const baseDelayMs = options.redeliveryDelayMs ?? DEFAULT_REDELIVERY_DELAY_MS;
+	return createGrowingDelay(owner, options.redeliveryDelayMs, options.random, {
+		option: "maxRedeliveryDelayMs",
+		given: options.maxRedeliveryDelayMs,
+		defaultMs: DEFAULT_MAX_REDELIVERY_DELAY_MS,
+	});
+}
+
+/**
+ * The rule for the redelivery delay after a transient failure. It is the
+ * rule of {@link createRedeliveryDelay} with a ceiling of its own,
+ * `maxTransientRedeliveryDelayMs`. The returned function takes the earlier
+ * transient failures of the same work.
+ */
+export function createTransientRedeliveryDelay(
+	owner: string,
+	options: TransientRedeliveryDelayOptions,
+): (earlierTransientFailures: number) => number {
+	return createGrowingDelay(owner, options.redeliveryDelayMs, options.random, {
+		option: "maxTransientRedeliveryDelayMs",
+		given: options.maxTransientRedeliveryDelayMs,
+		defaultMs: DEFAULT_MAX_TRANSIENT_REDELIVERY_DELAY_MS,
+	});
+}
+
+interface DelayCeiling {
+	readonly option: string;
+	readonly given: number | undefined;
+	readonly defaultMs: number;
+}
+
+function createGrowingDelay(
+	owner: string,
+	givenBaseDelayMs: number | undefined,
+	givenRandom: (() => number) | undefined,
+	ceiling: DelayCeiling,
+): (earlierFailures: number) => number {
+	const baseDelayMs = givenBaseDelayMs ?? DEFAULT_REDELIVERY_DELAY_MS;
 	assertTimerDelay(owner, "redeliveryDelayMs", baseDelayMs);
-	const maxDelayMs =
-		options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
-	assertTimerDelay(owner, "maxRedeliveryDelayMs", maxDelayMs);
+	const maxDelayMs = ceiling.given ?? ceiling.defaultMs;
+	assertTimerDelay(owner, ceiling.option, maxDelayMs);
 	if (baseDelayMs > maxDelayMs) {
-		const base = describeOption(baseDelayMs, options.redeliveryDelayMs);
-		const max = describeOption(maxDelayMs, options.maxRedeliveryDelayMs);
+		const base = describeOption(baseDelayMs, givenBaseDelayMs);
+		const max = describeOption(maxDelayMs, ceiling.given);
 		throw new RangeError(
 			`${owner}: redeliveryDelayMs (${base}) must not be above ` +
-				`maxRedeliveryDelayMs (${max})`,
+				`${ceiling.option} (${max})`,
 		);
 	}
-	const random = options.random ?? Math.random;
+	const random = givenRandom ?? Math.random;
 	return (earlierFailures) =>
 		computeBackoffDelay(earlierFailures + 1, {
 			baseDelayMs,

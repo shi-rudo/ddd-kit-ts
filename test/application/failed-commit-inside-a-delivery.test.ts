@@ -63,6 +63,7 @@ describe("a unit of work that fails with a retryable cause inside a delivery", (
 						throw failedUnitOfWork();
 					},
 				},
+				redeliveryDelayMs: 0,
 				observers: {
 					onDispatchError: (_error, _record, assessment) =>
 						assessments.push(assessment),
