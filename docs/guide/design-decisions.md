@@ -718,6 +718,15 @@ fails at the construction of the dispatcher. The cost: a wrong `"permanent"`
 gets no second attempt. The record waits in the dead letters for a requeue,
 and the sink gets the later records of its source without it.
 
+**Only a custom classifier answers permanent.** The default classifier reads
+`retryable: false` as unknown, so the failure counts an attempt. The marker
+states that the error knows no safe retry. It does not state that each later
+attempt fails. For example, a unit of work that loses its connection at the
+commit rejects with such an error. The application knows the failures that
+no retry can repair, and it names them in `classifyFailure`. The cost: with
+the default classifier, a failure that no retry can repair gets each attempt
+up to the ceiling.
+
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
 `EHOSTUNREACH`, or `ENETUNREACH` is transient and counts no attempt. The

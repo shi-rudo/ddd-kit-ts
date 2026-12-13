@@ -138,8 +138,9 @@ attempt. After a permanent failure, the processor calls `moveToDeadLetters`,
 and the deadline is a dead letter at once, whatever its attempt count.
 Without a custom classifier, the nearest marker in the
 cause chain decides: native `TimeoutError`, `retryable: true`, and a
-connection code of the platform such as `ECONNREFUSED` are transient,
-`retryable: false` is permanent, and unmapped errors are unknown. The
+connection code of the platform such as `ECONNREFUSED` are transient.
+`retryable: false` and unmapped errors are unknown. The default rule never
+answers `"permanent"`. The
 [outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) lists the
 connection codes, and it shows how to classify the errors of a client library.
 `classifyDeliveryFailure` is this default rule. A custom classifier calls it

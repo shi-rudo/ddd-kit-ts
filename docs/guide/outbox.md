@@ -734,15 +734,19 @@ classifier replaces the default rule. So give each error that it does not
 name to `classifyDeliveryFailure`, which is the default rule. It
 walks the error cause chain, and the nearest marker decides: native
 `TimeoutError`, `retryable: true`, and a connection code of the platform are
-transient, while `retryable: false` is permanent. The connection codes are
+transient, while `retryable: false` is unknown. The connection codes are
 `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
 `EHOSTUNREACH`, and `ENETUNREACH`, in the `code` property of an error.
-Unmapped errors remain unknown. A sink that runs a unit of work
-can reject with a `CommitError` or a `RollbackError`. Each takes its marker
+Unmapped errors remain unknown. The default rule never answers
+`"permanent"`: `retryable: false` states that the error knows no safe retry,
+and it does not state that each later attempt fails. A sink that runs a unit
+of work can reject with a `CommitError` or a `RollbackError`. Each takes its
+marker
 from its cause, so a commit that failed with a retryable conflict is
 transient. Each other `CommitError` or `RollbackError` has
 `retryable: false`, also when its cause has a connection code. The default
-rule reads such an error as permanent. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
+rule reads such an error as unknown, so the failure counts an attempt. The
+expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid value, the
 original delivery error remains the primary error, the failure counts as
