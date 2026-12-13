@@ -266,9 +266,11 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * dead-letters at the attempt ceiling. A permanent failure counts an
 	 * attempt and moves the record to the dead letters, whatever its attempt
 	 * count. The default is `classifyDeliveryFailure`: the nearest marker in
-	 * the cause chain decides, and unmapped errors are unknown. A throwing or
-	 * invalid custom classifier becomes unknown and is exposed through the
-	 * observer assessment without replacing the original delivery error.
+	 * the cause chain decides between transient and unknown, and unmapped
+	 * errors are unknown. Only a custom classifier answers permanent. A
+	 * throwing or invalid custom classifier becomes unknown and is exposed
+	 * through the observer assessment without replacing the original
+	 * delivery error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -324,8 +326,9 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   deliveries in a row do. As a result, a sink that rejects each record
  *   dead-letters two records for each cycle, not the backlog. The expiry
  *   of the dispatcher's own delivery budget always consumes an attempt.
- *   The shared default is `classifyDeliveryFailure`, and consumers can
- *   override it through {@link OutboxDispatcherOptions.classifyFailure};
+ *   The shared default is `classifyDeliveryFailure`, which never answers
+ *   permanent. Consumers can override it through
+ *   {@link OutboxDispatcherOptions.classifyFailure};
  *   the store owns the ceiling and the dead-letter set (wire
  *   `deadLetters()` to alerting). An ack failure
  *   (`markDispatched` throwing) is NOT reported as a delivery failure:

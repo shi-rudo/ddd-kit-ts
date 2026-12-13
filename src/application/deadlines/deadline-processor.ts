@@ -136,9 +136,10 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * store dead-letters the deadline at its ceiling. A permanent failure
 	 * counts an attempt and moves the deadline to the dead letters, whatever
 	 * its attempt count. The default is `classifyDeliveryFailure`: the
-	 * nearest marker in the cause chain decides,
-	 * and unmapped errors are unknown. A throwing or invalid custom classifier
-	 * becomes unknown and is exposed through the observer assessment without
+	 * nearest marker in the cause chain decides between transient and
+	 * unknown, and unmapped errors are unknown. Only a custom classifier
+	 * answers permanent. A throwing or invalid custom classifier becomes
+	 * unknown and is exposed through the observer assessment without
 	 * replacing the original handler error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;

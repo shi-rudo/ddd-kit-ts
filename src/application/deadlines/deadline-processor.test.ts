@@ -1621,13 +1621,14 @@ describe("DeadlineProcessor", () => {
 		expect(assessments).toEqual([{ kind: "transient" }]);
 	});
 
-	it("the default classifier counts an explicit non-retryable failure as permanent", async () => {
-		const store = await seeded([{ key: "permanent" }], {
-			maxDeliveryAttempts: 1,
+	it("the default classifier counts one attempt for a failure that states retryable false, and the deadline stays pending below the ceiling", async () => {
+		const store = await seeded([{ key: "not-retryable" }], {
+			maxDeliveryAttempts: 2,
 		});
 		const assessments: unknown[] = [];
 		const processor = new DeadlineProcessor({
 			store,
+			clock: () => at(T1),
 			handler: () => {
 				throw Object.assign(new Error("invalid deadline payload"), {
 					retryable: false,
@@ -1643,8 +1644,10 @@ describe("DeadlineProcessor", () => {
 
 		await expect(processor.drainOnce()).resolves.toBe("drained");
 
-		expect(await store.deadLetters()).toHaveLength(1);
-		expect(assessments).toEqual([{ kind: "permanent" }]);
+		const [pending] = await store.due(new Date(at(T1).getTime() + 60_000), 10);
+		expect(pending).toMatchObject({ key: "not-retryable", attempts: 1 });
+		expect(await store.deadLetters()).toEqual([]);
+		expect(assessments).toEqual([{ kind: "unknown" }]);
 	});
 
 	it("a throwing deadline classifier is reported as unknown and safely counts", async () => {

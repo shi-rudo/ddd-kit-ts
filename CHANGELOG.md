@@ -414,8 +414,8 @@ immutable. Run one kit version per process during a cutover.
   the default ceiling, the dispatcher delivered the record 10 times, and the
   record held back its source for 511 seconds of redelivery delays. More
   points:
-  - The default classifier reports a failure as permanent when the nearest
-    marker in the cause chain is `retryable: false`.
+  - A failure is permanent only when a custom `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it.
   - Two permanent failures in a row end the pass, as each two failed
     deliveries in a row do. As a result, a sink that rejects each record
     dead-letters two records for each cycle, not the backlog.
@@ -440,8 +440,18 @@ immutable. Run one kit version per process during a cutover.
   failure was unknown and counted against the attempt ceiling. Now it counts
   no attempt. So the work stays pending while the connection fails, and it
   does not become a dead letter. The nearest marker in the cause chain still
-  decides, and `retryable: false` on an error with a connection code is
-  permanent. Each other code stays unknown, also `ENOTFOUND`.
+  decides, and `retryable: false` on an error with a connection code counts
+  an attempt. Each other code stays unknown, also `ENOTFOUND`.
+- `classifyDeliveryFailure` returns `"unknown"` for an error whose nearest
+  marker in the cause chain is `retryable: false`. Before, it returned
+  `"permanent"`. Its return type no longer has `"permanent"`. The failure
+  counts one attempt as before, and the attempt ceiling applies. The marker
+  states that the error knows no safe retry. It does not state that each
+  later attempt fails. Each kit error states `retryable: false` by default,
+  also a `CommitError` or a `RollbackError` whose cause is a lost connection.
+  As a permanent failure, such an error moves work to the dead letters at its
+  first failed delivery. A custom `classifyFailure` names the failures that
+  no retry can repair.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -1014,7 +1024,7 @@ immutable. Run one kit version per process during a cutover.
 - The default delivery classifier of `OutboxDispatcher` and
   `DeadlineProcessor` takes the nearest `retryable` marker in the cause chain.
   Before, a deeper `retryable: true` won over an outer `retryable: false`, so
-  a wrapper that marked a failure permanent was retried instead.
+  the failure counted no attempt.
 - `OutboxDispatcher` counts the expiry of its own `deliveryTimeoutMs` as a
   failed attempt, as `DeadlineProcessor` already did. Before, the default
   classifier called the timeout transient. A record that made the sink hang

@@ -1661,7 +1661,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   your adapter if a slow sink reaches the dead letter too early.
 - The default delivery classifier takes the nearest `retryable` marker in the
   cause chain. An outer `retryable: false` over a retryable cause now counts
-  as permanent. In rc.15 the deeper `retryable: true` won.
+  an attempt. In rc.15 the deeper `retryable: true` won.
 - `routeEventsToCommandOutbox` drops an invalid `traceparent` or
   `tracestate` instead of throwing `InvalidCommandMessageError`. A kept
   `tracestate` is stored without empty list-members and their white space.
@@ -2108,10 +2108,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   letters at its first permanent failure. It calls `moveToDeadLetters`, and
   the later records of the source flow in the same batch. Before, the record
   got each attempt up to the attempt ceiling. Check these points:
-  - A failure is permanent when `classifyFailure` returns `"permanent"`. The
-    default classifier returns it when the nearest marker in the cause chain
-    is `retryable: false`. If such a failure of your sink can heal, return
-    `"unknown"` for it in `classifyFailure`.
+  - A failure is permanent only when `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it. Return
+    `"permanent"` only for a failure that no retry can repair.
   - If a wrapper has `markFailed` and `deadLetters`, make it forward
     `moveToDeadLetters`. Without it, the constructor throws a `TypeError`.
   - A test that expects more than one delivery of a record with a permanent
@@ -2131,6 +2130,17 @@ The root entry no longer exports `capturePersistenceBaseline`,
     count 10, or set the option.
   - An alert on dead letters fires later than before. If you need the dead
     letter earlier, set `maxDeliveryAttempts` or the redelivery delay options.
+- `classifyDeliveryFailure`, the default of `classifyFailure`, returns
+  `"unknown"` for an error whose nearest marker in the cause chain is
+  `retryable: false`. Before, it returned `"permanent"`. The failure counts
+  one attempt as before. Check these points:
+  - An observer that reads the kind `"permanent"` from the default classifier
+    now gets `"unknown"`.
+  - The return type no longer has `"permanent"`. Code that compares the
+    result of `classifyDeliveryFailure` with `"permanent"` does not compile.
+    Name the failures that no retry can repair in that code.
+  - If a failure with `retryable: false` must move work to the dead letters
+    at once, return `"permanent"` for it in `classifyFailure`.
 - `classifyDeliveryFailure`, the default of `classifyFailure`, reads seven
   connection codes of the platform as transient: `ECONNREFUSED`,
   `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`, `EHOSTUNREACH`, and
@@ -2189,10 +2199,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   permanent failure. It calls `moveToDeadLetters`, and `onDeadLetter` gets
   the dead letter. Before, the deadline got each attempt up to the attempt
   ceiling. Check these points:
-  - A failure is permanent when `classifyFailure` returns `"permanent"`. The
-    default classifier returns it when the nearest marker in the cause chain
-    is `retryable: false`. If such a failure of your handler can heal, return
-    `"unknown"` for it in `classifyFailure`.
+  - A failure is permanent only when `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it. Return
+    `"permanent"` only for a failure that no retry can repair.
   - The constructor throws a `TypeError` when the store lacks `due`,
     `markDelivered`, `markFailed`, `postpone`, or `moveToDeadLetters`. Make
     sure that each wrapper of a store forwards these methods.
