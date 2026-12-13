@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { AggregateIdentity } from "../domain/aggregate/aggregate-identity";
+import {
+	type AggregateIdentity,
+	encodeAggregateIdentity,
+} from "../domain/aggregate/aggregate-identity";
 import {
 	createDomainEvent,
 	type DomainEvent,
@@ -231,6 +234,44 @@ class OutboxClaimingPastAHeldRecord extends ClaimingInMemoryOutbox {
 		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
 	): ReadonlyArray<OutboxRecord<TestEvent>> {
 		return pending.filter((record) => !this.isClaimed(record));
+	}
+}
+
+class OutboxHoldingOnlyTheNextRecord extends ClaimingInMemoryOutbox {
+	protected override claimable(
+		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
+	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		const predecessorIsClaimed = new Map<string, boolean>();
+		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		for (const record of pending) {
+			const source = encodeAggregateIdentity(record.source);
+			const claimed = this.isClaimed(record);
+			if (!claimed && predecessorIsClaimed.get(source) !== true) {
+				claimable.push(record);
+			}
+			predecessorIsClaimed.set(source, claimed);
+		}
+		return claimable;
+	}
+}
+
+class OutboxHoldingByAggregateVersion extends ClaimingInMemoryOutbox {
+	protected override claimable(
+		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
+	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		const claimedVersions = new Map<string, number>();
+		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		for (const record of pending) {
+			const source = encodeAggregateIdentity(record.source);
+			const version = record.position.aggregateVersion;
+			const claimedVersion = claimedVersions.get(source);
+			if (this.isClaimed(record)) {
+				if (claimedVersion === undefined) claimedVersions.set(source, version);
+			} else if (claimedVersion === undefined || version <= claimedVersion) {
+				claimable.push(record);
+			}
+		}
+		return claimable;
 	}
 }
 
@@ -743,6 +784,38 @@ describe("the held-source test of the outbox contract suite", () => {
 		const mutant = createClaimingInMemoryHarness(
 			() =>
 				new OutboxClaimingPastAHeldRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const heldSourceTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === HELD_SOURCE_TEST,
+		);
+
+		await expect(heldSourceTest?.run()).rejects.toThrow(
+			/a poll must not return a later record of a source while a claim holds an earlier record/,
+		);
+	});
+
+	it("rejects a claiming outbox that holds back only the next record of a claimed record", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxHoldingOnlyTheNextRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const heldSourceTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === HELD_SOURCE_TEST,
+		);
+
+		await expect(heldSourceTest?.run()).rejects.toThrow(
+			/a poll must not return a later record of a source while a claim holds an earlier record/,
+		);
+	});
+
+	it("rejects a claiming outbox that returns a later record of the commit of a claimed record", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxHoldingByAggregateVersion({
 					maxDeliveryAttempts: MAX_ATTEMPTS,
 				}),
 		);

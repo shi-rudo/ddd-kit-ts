@@ -608,23 +608,28 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 		...applicableContractTests(harness.claimsOnGetPending === true, {
 			name: "getPending holds back a later record of a source while a claim holds an earlier record",
 			run: inEnv(async (env) => {
-				const earlier = harness.createEvent(1);
-				const later = harness.createEvent(2);
-				await env.addCommitted(commit([earlier], 1));
-				await env.addCommitted(commit([later], 2));
+				// A hold that reads only the direct predecessor returns the record of
+				// the later commit. A hold that compares the aggregate version returns
+				// the second record of the first commit.
+				const earliest = harness.createEvent(1);
+				const sameCommit = harness.createEvent(2);
+				const laterCommit = harness.createEvent(3);
+				await env.addCommitted(commit([earliest, sameCommit], 1));
+				await env.addCommitted(commit([laterCommit], 2));
+				const laterEventIds = [sameCommit.eventId, laterCommit.eventId];
 				const [claimed] = await env.outbox.getPending(1);
 				assert(claimed !== undefined, "expected a pending record");
 				assertEqual(
 					claimed.event.eventId,
-					earlier.eventId,
-					"the first poll must claim the earlier record of the source",
+					earliest.eventId,
+					"the first poll must claim the earliest record of the source",
 				);
 
 				const whileClaimed = await env.outbox.getPending(10);
 
 				assert(
-					!whileClaimed.some(
-						(record) => record.event.eventId === later.eventId,
+					!whileClaimed.some((record) =>
+						laterEventIds.includes(record.event.eventId),
 					),
 					"a poll must not return a later record of a source while a claim holds an earlier record",
 				);
@@ -633,9 +638,9 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				assert(
 					deepEqual(
 						afterAcknowledgement.map((record) => record.event.eventId),
-						[later.eventId],
+						laterEventIds,
 					),
-					"the later record must come back after the acknowledgement of the earlier record",
+					"the later records must come back in their order after the acknowledgement of the earlier record",
 				);
 			}),
 		}),
