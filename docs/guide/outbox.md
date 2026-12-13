@@ -563,7 +563,7 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
   extends Outbox<Evt, TCtx> {
   markFailed(
     record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
-    error?: unknown,
+    failure: FailedOutboxDelivery,
     context?: ExecutionContext,
   ): Promise<DeadLetterRecord<Evt> | undefined>;
   deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>>;
@@ -581,6 +581,11 @@ record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
 required `onDeadLetter` observer emit a low-latency alarm without scanning the
 whole set.
+
+The failure report is a `FailedOutboxDelivery`: the `error` and a
+`redeliveryDelayMs`. While the record stays pending, the store holds it back
+until the delay ends, by the clock of the store. The poll holds back the
+later records of that source too. The records of the other sources flow.
 
 Dead-lettering is a trade-off. Once the poison record leaves the pending set,
 later records can flow again, but strict ordering for that aggregate has been

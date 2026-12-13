@@ -1951,7 +1951,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   cause of these two errors.
 - `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
   returned, in place of its `dispatchId`. The compiler reports each old call
-  and each old adapter. Pass the record: `markFailed(record, error)`. In a
+  and each old adapter. Pass the record: `markFailed(record, failure)`. In a
   call that the compiler does not check, the id in place of the record throws
   a `TypeError` in `InMemoryOutbox`. Add the same check to a custom adapter.
   Without the check, the adapter finds no record for that report and counts
@@ -1990,6 +1990,26 @@ The root entry no longer exports `capturePersistenceBaseline`,
   other poll, for example when a statement reads its snapshot before the
   other poll commits. Serialize the claims of an outbox, for example with one
   lock for each poll. Then test concurrent polls in the suite of your adapter.
+- `DispatchTrackingOutbox.markFailed` takes a failure report in place of the
+  error: `markFailed(record, { error, redeliveryDelayMs }, context?)`. The
+  type of the report is `FailedOutboxDelivery`. The compiler reports each old
+  call. It does not report an old adapter, because a parameter of the type
+  `unknown` accepts the report. Change each custom adapter:
+  - Read the error from `failure.error`.
+  - If `failure.redeliveryDelayMs` is not a finite number of at least `0`,
+    reject the call and count no attempt.
+  - While the record stays pending, hold it back for
+    `failure.redeliveryDelayMs`. Measure the delay with the clock of the
+    store, from the moment of the count. A poll must not return the record
+    before the delay ends. It must hold back the later records of that
+    source too, and it must return the records of the other sources.
+  - At a requeue, end the delay.
+
+  A SQL adapter needs a column for the time at which the delay ends. The
+  outbox contract suite has a test for each rule. One test waits in real time
+  for a delay of 1 ms, so the outbox of the harness must use a clock that
+  runs. If your code calls `markFailed` and needs no delay, pass
+  `redeliveryDelayMs: 0`.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

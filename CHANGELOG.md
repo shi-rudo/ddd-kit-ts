@@ -286,7 +286,7 @@ immutable. Run one kit version per process during a cutover.
   returns the dead-letter record on the call that crosses the attempt
   ceiling. The poll methods accept an optional `ExecutionContext`.
 - `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
-  returned, in place of its `dispatchId`: `markFailed(record, error?, context?)`.
+  returned, in place of its `dispatchId`: `markFailed(record, failure, context?)`.
   It reads the `dispatchId` and the new optional field `claimToken` of
   `OutboxRecord`. An adapter whose `getPending` claims sets a new token for
   each claim of a record. Its `markFailed` ignores a report whose token is
@@ -318,6 +318,18 @@ immutable. Run one kit version per process during a cutover.
   claiming adapter passed the suite and gave two events of one aggregate to
   two dispatchers at the same time. The second dispatcher then delivered the
   later event before its predecessor.
+- `DispatchTrackingOutbox.markFailed` takes a failure report in place of the
+  error: `markFailed(record, { error, redeliveryDelayMs }, context?)`. The new
+  type `FailedOutboxDelivery` describes the report. While the record stays
+  pending, the outbox holds it back for `redeliveryDelayMs`, by its own
+  clock. The poll holds back the later records of that source too, and it
+  returns the records of the other sources. A requeue ends the delay. An
+  adapter must reject a report whose `redeliveryDelayMs` is not a finite
+  number of at least `0`. It must count no attempt for that report. The
+  port states these rules, and the outbox contract suite has a test for each
+  rule. Before, the port had no delay for one record: a dispatcher was able
+  to pace a failed record only with a pause of its whole poll loop.
+  `InMemoryOutbox` has the new option `clock` for the time of the delay.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores

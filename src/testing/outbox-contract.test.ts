@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
 	type AggregateIdentity,
 	encodeAggregateIdentity,
@@ -11,6 +11,7 @@ import type { EventCommitCandidate } from "../messaging/committed-event";
 import { InMemoryOutbox } from "../messaging/outbox/outbox";
 import type {
 	DeadLetterRecord,
+	FailedOutboxDelivery,
 	Outbox,
 	OutboxRecord,
 } from "../messaging/outbox/ports";
@@ -142,12 +143,12 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 
 	override async markFailed(
 		record: FailureReportTarget,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
 			return undefined;
 		}
-		return super.markFailed(record, error);
+		return super.markFailed(record, failure);
 	}
 
 	protected newestClaimToken(dispatchId: string): string | undefined {
@@ -200,11 +201,11 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 class OutboxAcceptingTheReportOfAReplacedClaim extends ClaimingInMemoryOutbox {
 	override async markFailed(
 		record: FailureReportTarget,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		return super.markFailed(
 			{ ...record, claimToken: this.newestClaimToken(record.dispatchId) },
-			error,
+			failure,
 		);
 	}
 }
@@ -218,10 +219,104 @@ class OutboxKeepingAClaimThroughARequeue extends ClaimingInMemoryOutbox {
 class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
 	override async markFailed(
 		record: FailureReportTarget,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (!this.isClaimed(record)) return undefined;
-		return super.markFailed(record, error);
+		return super.markFailed(record, failure);
+	}
+}
+
+/** An outbox that counts a failure and holds back nothing. */
+class OutboxIgnoringTheRedeliveryDelay extends InMemoryOutbox<TestEvent> {
+	override async markFailed(
+		record: FailureReportTarget,
+		failure: FailedOutboxDelivery,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		return super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+	}
+}
+
+/**
+ * Keeps its own set of delayed records in place of the redelivery delay of
+ * the reference, so that a subclass can break one rule of the delay.
+ */
+class OutboxWithItsOwnDelayedRecords extends InMemoryOutbox<TestEvent> {
+	protected readonly delayedIds = new Set<string>();
+
+	override async markFailed(
+		record: FailureReportTarget,
+		failure: FailedOutboxDelivery,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (failure.redeliveryDelayMs > 0) this.delayedIds.add(record.dispatchId);
+		return super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+	}
+}
+
+/** An outbox that returns the later records of a source while an earlier record waits. */
+class OutboxHoldingBackOnlyTheFailedRecord extends OutboxWithItsOwnDelayedRecords {
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+		const pending = await super.getPending();
+		return pending
+			.filter((record) => !this.delayedIds.has(record.dispatchId))
+			.slice(0, limit);
+	}
+}
+
+/** An outbox that returns nothing while a record of any source waits. */
+class OutboxStoppingEverySourceForARedeliveryDelay extends OutboxWithItsOwnDelayedRecords {
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+		const pending = await super.getPending();
+		return pending.some((record) => this.delayedIds.has(record.dispatchId))
+			? []
+			: pending.slice(0, limit);
+	}
+}
+
+/** An outbox that holds back a requeued record again. */
+class OutboxKeepingTheRedeliveryDelayThroughARequeue extends InMemoryOutbox<TestEvent> {
+	override async requeueDeadLetters(
+		dispatchIds: ReadonlyArray<string>,
+	): Promise<void> {
+		await super.requeueDeadLetters(dispatchIds);
+		for (const dispatchId of dispatchIds) {
+			await super.markFailed({ dispatchId }, { redeliveryDelayMs: 3_600_000 });
+		}
+	}
+}
+
+const isValidRedeliveryDelay = (redeliveryDelayMs: number): boolean =>
+	Number.isFinite(redeliveryDelayMs) && redeliveryDelayMs >= 0;
+
+/** An outbox that reads a failure report without a valid redelivery delay as a delay of 0. */
+class OutboxAcceptingAFailureReportWithoutADelay extends InMemoryOutbox<TestEvent> {
+	override async markFailed(
+		record: FailureReportTarget,
+		failure: FailedOutboxDelivery,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		return super.markFailed(
+			record,
+			isValidRedeliveryDelay(failure.redeliveryDelayMs)
+				? failure
+				: { ...failure, redeliveryDelayMs: 0 },
+		);
+	}
+}
+
+/** An outbox that counts the attempt of a failure report that it rejects. */
+class OutboxCountingARejectedFailureReport extends InMemoryOutbox<TestEvent> {
+	override async markFailed(
+		record: FailureReportTarget,
+		failure: FailedOutboxDelivery,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (isValidRedeliveryDelay(failure.redeliveryDelayMs)) {
+			return super.markFailed(record, failure);
+		}
+		await super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+		throw new RangeError("the redelivery delay is not valid");
 	}
 }
 
@@ -612,10 +707,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the ten tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the sixteen tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 10);
+		expect(plainTests).toHaveLength(tests.length - 16);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 
@@ -624,19 +719,14 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		claiming.claimsOnGetPending = true;
 		const claimingTests = createOutboxContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
-		// Head stability, re-ack non-disturbance, attempts surfacing, the
-		// failure report for a replaced claim, and the requeue of a pending
-		// record all re-poll records an earlier poll returned without
-		// resolving them. The failure report after the end of a claim needs
-		// the end of the claim itself.
-		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
-			"providesClaimExpiry",
-			"providesClaimExpiry",
-			"providesClaimExpiry",
-			"providesClaimExpiry",
-			"providesClaimExpiry",
-			"providesClaimExpiry",
-		]);
+		// Head stability, re-ack non-disturbance, attempts surfacing, the four
+		// tests of a redelivery delay, the failure report for a replaced
+		// claim, and the requeue of a pending record all re-poll records an
+		// earlier poll returned without resolving them. The failure report
+		// after the end of a claim needs the end of the claim itself.
+		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
+			Array.from({ length: 10 }, () => "providesClaimExpiry"),
+		);
 	});
 
 	it("a claiming harness with claim expiry runs every un-acked re-poll test", () => {
@@ -653,11 +743,11 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const immediateTests = createOutboxContractTests(immediate);
 		const skipped = immediateTests.filter((test) => test.skipped);
 		// A single markFailed dead-letters the record before any re-poll
-		// could observe its attempt count; the other tracking tests run.
-		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
-			"failuresToDeadLetter >= 2",
-			"failuresToDeadLetter >= 2",
-		]);
+		// could observe its attempt count or its redelivery delay; the other
+		// tracking tests run.
+		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
+			Array.from({ length: 6 }, () => "failuresToDeadLetter >= 2"),
+		);
 	});
 
 	it("a harness without the eventId unique key skips the dedupe tests", () => {
@@ -831,6 +921,126 @@ describe("the held-source test of the outbox contract suite", () => {
 		);
 
 		expect(names).not.toContain(HELD_SOURCE_TEST);
+	});
+});
+
+describe("the redelivery-delay tests of the outbox contract suite", () => {
+	const contractTestAgainst = (
+		createOutbox: () => InMemoryOutbox<TestEvent>,
+		name: string,
+	) =>
+		createOutboxContractTests(createInMemoryHarness(createOutbox)).find(
+			(test) => test.name === name,
+		);
+
+	it("reject an outbox that holds back nothing after a failure report", async () => {
+		const heldBackTest = contractTestAgainst(
+			() =>
+				new OutboxIgnoringTheRedeliveryDelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"getPending holds back a failed record while its redelivery delay runs",
+		);
+
+		await expect(heldBackTest?.run()).rejects.toThrow(
+			/a poll must not return a failed record before its redelivery delay ends/,
+		);
+	});
+
+	it("reject an outbox that does not return a failed record after the delay", async () => {
+		vi.useFakeTimers();
+		try {
+			const returnedTest = contractTestAgainst(
+				() =>
+					new InMemoryOutbox<TestEvent>({
+						maxDeliveryAttempts: MAX_ATTEMPTS,
+						clock: () => new Date(0),
+					}),
+				"getPending returns a failed record after its redelivery delay ends",
+			);
+
+			const rejection = expect(returnedTest?.run()).rejects.toThrow(
+				/a poll must return a failed record after its redelivery delay ends/,
+			);
+			await vi.advanceTimersByTimeAsync(60_000);
+
+			await rejection;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reject an outbox that returns a later record of a source while an earlier record waits", async () => {
+		const heldSourceTest = contractTestAgainst(
+			() =>
+				new OutboxHoldingBackOnlyTheFailedRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"getPending holds back a later record of a source while an earlier record waits for its redelivery delay",
+		);
+
+		await expect(heldSourceTest?.run()).rejects.toThrow(
+			/a poll must not return a later record of a source while an earlier record waits for its redelivery delay/,
+		);
+	});
+
+	it("reject an outbox that stops every source while a record waits", async () => {
+		const otherSourceTest = contractTestAgainst(
+			() =>
+				new OutboxStoppingEverySourceForARedeliveryDelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"a redelivery delay does not hold back the record of another source",
+		);
+
+		await expect(otherSourceTest?.run()).rejects.toThrow(
+			/a redelivery delay must not hold back the record of another source/,
+		);
+	});
+
+	it("reject an outbox that keeps the delay of a record through a requeue", async () => {
+		const requeueTest = contractTestAgainst(
+			() =>
+				new OutboxKeepingTheRedeliveryDelayThroughARequeue({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"requeueDeadLetters ends the redelivery delay of the record",
+		);
+
+		await expect(requeueTest?.run()).rejects.toThrow(
+			/a requeued record must return to pending without the redelivery delay of its last failure/,
+		);
+	});
+
+	const VALIDATION_TEST =
+		"markFailed rejects a failure report without a valid redelivery delay and counts no attempt";
+
+	it("reject an outbox that accepts a failure report without a valid delay", async () => {
+		const validationTest = contractTestAgainst(
+			() =>
+				new OutboxAcceptingAFailureReportWithoutADelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			VALIDATION_TEST,
+		);
+
+		await expect(validationTest?.run()).rejects.toThrow(
+			/markFailed must reject the redelivery delay undefined/,
+		);
+	});
+
+	it("reject an outbox that counts the attempt of a failure report that it rejects", async () => {
+		const validationTest = contractTestAgainst(
+			() =>
+				new OutboxCountingARejectedFailureReport({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			VALIDATION_TEST,
+		);
+
+		await expect(validationTest?.run()).rejects.toThrow(
+			/a rejected failure report must count no attempt/,
+		);
 	});
 });
 

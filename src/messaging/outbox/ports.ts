@@ -149,13 +149,14 @@ export interface OutboxWriter<Evt extends AnyDomainEvent, TCtx = unknown> {
  * returned records (a lease, a visibility timeout, or a row lock). A
  * poll must return a record only together with each earlier pending
  * record of the same event source. A claim keeps an earlier record out
- * of a poll, and a row lock of another statement does the same. In each
- * case, the poll must hold back the later records of that source.
- * Without this rule, a second dispatcher delivers a later event of an
- * aggregate before its predecessor. `FOR UPDATE SKIP LOCKED` alone does
- * not meet this rule: the poll skips the locked record and returns the
- * later record of its source. Without claiming, run one logical
- * dispatcher per outbox.
+ * of a poll, and a row lock of another statement does the same. The
+ * redelivery delay of a failed record does the same in a
+ * {@link DispatchTrackingOutbox}. In each case, the poll must hold back
+ * the later records of that source. Without this rule, a subscriber gets
+ * a later event of an aggregate before its predecessor. `FOR UPDATE SKIP
+ * LOCKED` alone does not meet this rule: the poll skips the locked record
+ * and returns the later record of its source. Without claiming, run one
+ * logical dispatcher per outbox.
  *
  * The bundled dispatcher supplies an {@link ExecutionContext} to every poll-side
  * operation. Production adapters MUST pass its signal to native I/O or enforce
@@ -203,6 +204,22 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
 }
 
 /**
+ * One failed delivery attempt, as a dispatcher reports it with
+ * {@link DispatchTrackingOutbox.markFailed}.
+ */
+export interface FailedOutboxDelivery {
+	/** The outbox keeps a text form of it as the last error of the record. */
+	readonly error?: unknown;
+
+	/**
+	 * How long the outbox holds back the record after this failure, in
+	 * milliseconds: a finite number of at least `0`. With `0`, the next poll
+	 * can return the record.
+	 */
+	readonly redeliveryDelayMs: number;
+}
+
+/**
  * Optional extension of {@link Outbox} for dispatchers that track
  * delivery failures. Without failure tracking, a poison message (an
  * event whose delivery always throws) is redelivered forever: it comes
@@ -212,9 +229,11 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
  * {@link markFailed}; the implementation moves records past its
  * attempt ceiling to a dead-letter set that `getPending` no longer
  * returns, and {@link deadLetters} exposes them for alerting and manual
- * inspection. After the fix, {@link requeueDeadLetters} returns a record to
- * automatic dispatch. A delivery by hand followed by `markDispatched` also
- * clears a dead-lettered record.
+ * inspection. Below the ceiling, the implementation holds back a failed
+ * record for the redelivery delay of the report. After the fix,
+ * {@link requeueDeadLetters} returns a record to automatic dispatch. A
+ * delivery by hand followed by `markDispatched` also clears a dead-lettered
+ * record.
  *
  * See the outbox guide's dispatcher recipe for the retry-then-dead-letter
  * loop this port shape supports.
@@ -246,6 +265,23 @@ export interface DispatchTrackingOutbox<
 	 * delivery that outlasts its claim counts no attempt, and a slow poison
 	 * record does not dead-letter.
 	 *
+	 * While the record stays pending, the outbox holds it back for
+	 * `failure.redeliveryDelayMs`. A poll must not return the record before
+	 * the delay ends, and it must return the record after that. The outbox
+	 * measures the delay with its own clock, from the moment at which it
+	 * counts the report. A dispatcher that passes a duration does not depend
+	 * on the difference between its clock and the clock of the store. The
+	 * held-source rule of {@link Outbox} applies: the poll holds back the
+	 * later records of that source too. The delay must not hold back a
+	 * record of another source. Without the delay, a dispatcher can pace a
+	 * failed record only with a pause of its whole poll loop. One poison
+	 * record then stops every source. A requeue ends the delay.
+	 *
+	 * The adapter must reject a report whose `redeliveryDelayMs` is not a
+	 * finite number of at least `0`. It must count no attempt for that
+	 * report. Without this rule, a report without a delay holds back
+	 * nothing, and the record returns at each poll.
+	 *
 	 * Returns the exact dead-letter record only on the call that performs
 	 * that transition; retries below the ceiling and no-ops return
 	 * `undefined`. This lets productive pollers emit an immediate signal
@@ -256,7 +292,7 @@ export interface DispatchTrackingOutbox<
 	 */
 	markFailed: (
 		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 		context?: ExecutionContext,
 	) => Promise<DeadLetterRecord<Evt> | undefined>;
 
@@ -272,8 +308,9 @@ export interface DispatchTrackingOutbox<
 	 * Moves the named dead-lettered records back to pending. Each record keeps
 	 * its `dispatchId`, event, source, and commit position, and gets a fresh
 	 * attempt budget. `getPending` returns it at its position again, so before
-	 * the records of its source that committed after it. In an adapter that
-	 * claims, the requeue ends each claim of the record.
+	 * the records of its source that committed after it. The requeue ends the
+	 * redelivery delay of the record. In an adapter that claims, the requeue
+	 * ends each claim of the record.
 	 *
 	 * A no-op for an id that is not dead-lettered: unknown, pending, or
 	 * dispatched. A repeated call therefore does not reset an attempt budget.
@@ -296,7 +333,7 @@ export interface DispatchTrackingOutbox<
  * a tracking outbox cannot drift between them. `markFailed` and `deadLetters`
  * must both be present: a plain adapter that happens to expose an unrelated
  * `markFailed` helper must not be mistaken for one that implements the
- * tracking protocol and then be fed `(record, error)` arguments it never
+ * tracking protocol and then be fed `(record, failure)` arguments it never
  * asked for. The check leaves out `requeueDeadLetters`, which the dispatcher
  * does not call: an adapter without it must not lose its bounded retries. The
  * contract suite names that gap. Internal plumbing, not exported from the

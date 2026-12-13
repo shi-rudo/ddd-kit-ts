@@ -507,7 +507,12 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 					const deadLetter = await runBoundedExecution(
 						"OutboxDispatcher.markFailed",
 						{ signal, timeoutMs: this.storageTimeoutMs },
-						(context) => tracking.markFailed(record, error, context),
+						(context) =>
+							tracking.markFailed(
+								record,
+								{ error, redeliveryDelayMs: 0 },
+								context,
+							),
 					);
 					if (deadLetter !== undefined) {
 						reportToObserver(() => this.observers.onDeadLetter(deadLetter));

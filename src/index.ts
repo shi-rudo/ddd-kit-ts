@@ -355,6 +355,7 @@ export {
 export type {
 	DeadLetterRecord,
 	DispatchTrackingOutbox,
+	FailedOutboxDelivery,
 	Outbox,
 	OutboxRecord,
 	OutboxWriter,

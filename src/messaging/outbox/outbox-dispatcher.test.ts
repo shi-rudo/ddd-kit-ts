@@ -410,7 +410,7 @@ describe("OutboxDispatcher", () => {
 		const started = new Promise<void>((resolve) => {
 			updateStarted = resolve;
 		});
-		outbox.markFailed = (_record, _error, received?: ExecutionContext) => {
+		outbox.markFailed = (_record, _failure, received?: ExecutionContext) => {
 			context = received;
 			updateStarted();
 			return new Promise(() => {});
