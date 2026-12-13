@@ -782,13 +782,15 @@ shutdown likewise does not count; records not yet acknowledged stay pending
 for the next worker.
 
 The same rule applies to poll-store adapters. The dispatcher always passes an
-`ExecutionContext` to `getPending`, `markDispatched`, and `markFailed`; the optional
+`ExecutionContext` to `getPending`, `markDispatched`, `markFailed`, and
+`postpone`. The optional
 parameter preserves source compatibility for existing adapters. A storage
 timeout means the operation's outcome is unknown. Acknowledgements must be
 idempotent: a late acknowledgement may validly complete after the worker
 stopped waiting, and a later ack remains safe. A late `markFailed` may count its
 original delivery attempt; it must no-op if the record was dispatched in the
-meantime. The worker never resubmits the same timed-out store call.
+meantime. The same rule applies to a late `postpone` and its postponement. The
+worker never resubmits the same timed-out store call.
 
 An adapter whose `getPending` claims its records has one more rule. A delivery
 can outlast its claim, and another dispatcher then claims the record. The
@@ -800,7 +802,8 @@ token counts no attempt and dead-letters nothing. A requeue ends each claim of
 the record, so a report with a token from before the requeue counts no attempt.
 The end of a claim does not replace it: the report for the newest claim counts
 until a later claim or a requeue. The outbox contract suite has a test for each
-of the three cases.
+of the three cases. `postpone` has the same rule: the adapter accepts a
+postponement only with the token of the newest claim of the record.
 
 Broker mapping is usually straightforward:
 

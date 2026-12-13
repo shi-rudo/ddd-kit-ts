@@ -27,7 +27,8 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 	/**
 	 * The token of the claim that returned this record. An adapter whose
 	 * `getPending` claims sets it, with a new token for each claim of a record.
-	 * {@link DispatchTrackingOutbox.markFailed} reads it.
+	 * {@link DispatchTrackingOutbox.markFailed} and
+	 * {@link DispatchTrackingOutbox.postpone} read it.
 	 */
 	claimToken?: string;
 }
