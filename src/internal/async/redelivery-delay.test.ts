@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { MAX_TIMER_DELAY_MS } from "../validate";
 import {
 	createRedeliveryDelay,
+	createRedeliveryDelayCeiling,
 	createTransientRedeliveryDelay,
 } from "./redelivery-delay";
 
@@ -109,6 +110,41 @@ describe("createRedeliveryDelay", () => {
 		expect(create).toThrow(
 			new RangeError(
 				`Loop: ${field} must be a finite number of milliseconds from 0 to ${MAX_TIMER_DELAY_MS}, got ${value}`,
+			),
+		);
+	});
+});
+
+describe("createRedeliveryDelayCeiling", () => {
+	it("gives a delay that is not above maxRedeliveryDelayMs without a change", () => {
+		const capped = createRedeliveryDelayCeiling("Loop", {
+			maxRedeliveryDelayMs: 60_000,
+		});
+
+		expect([0, 1_500.5, 60_000].map(capped)).toEqual([0, 1_500.5, 60_000]);
+	});
+
+	it("gives maxRedeliveryDelayMs for a delay above it", () => {
+		const capped = createRedeliveryDelayCeiling("Loop", {
+			maxRedeliveryDelayMs: 60_000,
+		});
+
+		expect(capped(60_001)).toBe(60_000);
+	});
+
+	it("stops a delay at 1 hour by default", () => {
+		const capped = createRedeliveryDelayCeiling("Loop", {});
+
+		expect([3_600_000, 7_200_000].map(capped)).toEqual([3_600_000, 3_600_000]);
+	});
+
+	it("rejects a maxRedeliveryDelayMs that no timer can wait for", () => {
+		const create = () =>
+			createRedeliveryDelayCeiling("Loop", { maxRedeliveryDelayMs: -1 });
+
+		expect(create).toThrow(
+			new RangeError(
+				`Loop: maxRedeliveryDelayMs must be a finite number of milliseconds from 0 to ${MAX_TIMER_DELAY_MS}, got -1`,
 			),
 		);
 	});

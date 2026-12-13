@@ -754,10 +754,70 @@ transient. Each other `CommitError` or `RollbackError` has
 rule reads such an error as unknown, so the failure counts an attempt. The
 expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
-budget expires follows the classifier. If a custom classifier throws or returns an invalid value, the
+budget expires follows the classifier. If a custom classifier throws or returns an invalid kind, the
 original delivery error remains the primary error, the failure counts as
 unknown, and `onDispatchError` receives a third assessment argument containing
 `classifierError`.
+
+A classifier can also give the redelivery delay. It then returns an object
+with the kind and `redeliveryDelayMs`. Use this form when the error states the
+time of the next attempt, for example with the `Retry-After` header of an
+HTTP response:
+
+```ts
+class RateLimitedError extends Error {
+  constructor(readonly retryAfter: string | null) {
+    super("The receiver limits the rate of the requests");
+  }
+}
+
+// The header holds a count of seconds or an HTTP date.
+function retryAfterMs(header: string | null): number | undefined {
+  if (header === null || header.trim() === "") return undefined;
+  // `Date.parse` reads some numbers as a date, so the count comes first.
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return seconds < 0 ? undefined : seconds * 1000;
+  const date = Date.parse(header);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+const dispatcher = new OutboxDispatcher({
+  outbox,
+  sink,
+  observers: outboxObservers,
+  classifyFailure: (error) => {
+    if (error instanceof RateLimitedError) {
+      return {
+        kind: "transient",
+        redeliveryDelayMs: retryAfterMs(error.retryAfter),
+      };
+    }
+    return classifyDeliveryFailure(error);
+  },
+});
+```
+
+The sink throws `RateLimitedError` with the header of a 429 or 503 response.
+The delay of the classifier is a minimum. The dispatcher uses the larger
+value of that delay and the delay that it computes, and it adds no jitter to
+the delay of the classifier. These rules apply:
+
+- A delay of the classifier below the computed delay has no effect. So a
+  header with the value `0` cannot stop the growth of the computed delay.
+- A value above `maxRedeliveryDelayMs` becomes that ceiling, after a
+  transient failure too. So a wrong header cannot hold back a source for more
+  than that time after one failed delivery.
+- Without the property, or with the value `undefined`, the dispatcher
+  computes the delay.
+- If the value is not a finite number of at least `0`, the kind of the
+  classifier stays, and the computed delay applies. `onDispatchError` gets
+  the `classifierError` in its assessment.
+- A permanent failure has no next delivery, so the delay has no effect there.
+- An outbox without dispatch tracking cannot store a delay. So the delay of
+  the classifier has no effect there, and the failure backoff of the
+  dispatcher applies.
+- The assessment that `onDispatchError` gets has the delay of the classifier
+  in `redeliveryDelayMs`, before the ceiling and the computed delay.
 
 The default rule reads no marker of a client library. Such a marker states
 the retry policy of that client, and each library gives it another shape and

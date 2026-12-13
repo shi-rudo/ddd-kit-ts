@@ -2156,6 +2156,20 @@ The root entry no longer exports `capturePersistenceBaseline`,
     A custom `classifyFailure` can also return `"unknown"` for it.
   - A failure without a listed code stays unknown, also `ENOTFOUND`. A sink
     adapter maps the errors of its client library to `retryable`.
+- A `DeliveryFailureClassifier` returns a `DeliveryFailureKind` or a
+  `DeliveryFailureClassification`, which is an object with the kind and an
+  optional `redeliveryDelayMs`. Before, it returned only the kind. A
+  classifier that returns a kind does not change. Check these points:
+  - Code that calls a classifier must read `kind` from an object result.
+    Call the classifier through the new `assessDeliveryFailure`, and read
+    `kind` from its result. The function also catches a classifier that
+    throws.
+  - The compiler reports an assignment of the result of a classifier to a
+    `DeliveryFailureKind`. It does not report a comparison of the result
+    with a kind, which is always false for an object result. So find each
+    call of a classifier.
+  - `DeliveryFailureAssessment` has the optional `redeliveryDelayMs`. An
+    observer can read the delay that the classifier gave.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

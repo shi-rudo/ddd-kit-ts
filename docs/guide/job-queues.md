@@ -291,9 +291,13 @@ Test file:
   `DeliveryFailureClassifier`, as `OutboxDispatcher` does. A permanent
   failure answers `deadletter`: pg-boss fails the job, copies it to the dead
   letter queue, and makes no further attempt. Each other failure answers
-  `failed`, and pg-boss delivers the job again. If the classifier throws,
-  the job answers `failed`, and its output holds the failure and the error
-  of the classifier.
+  `failed`, and pg-boss delivers the job again. The handler calls the
+  classifier through `assessDeliveryFailure`, which never throws. If the
+  classifier throws or returns an invalid kind, the job answers `failed`.
+  An invalid redelivery delay does not change the answer. In each of these
+  cases, the output holds the failure and the error of the classifier. A
+  classifier can return an object with the kind and a redelivery delay. The
+  handler reads only the kind, because pg-boss owns the retry delay.
 - **The default rule never answers permanent.** `classifyDeliveryFailure`
   reads `retryable: false` as unknown. So pass a classifier that names the
   failures that no retry can repair, and let it give each other error to

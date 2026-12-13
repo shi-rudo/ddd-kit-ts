@@ -3,13 +3,40 @@ import { findInCauseChain } from "@shirudo/base-error";
 /** Operational classification applied to one failed background delivery. */
 export type DeliveryFailureKind = "transient" | "permanent" | "unknown";
 
+/**
+ * The answer of a classifier that knows more than the kind of a failure.
+ */
+export interface DeliveryFailureClassification {
+	readonly kind: DeliveryFailureKind;
+	/**
+	 * The minimum time in milliseconds before the next delivery, as a finite
+	 * number of at least `0`. The worker uses the larger value of this delay
+	 * and the delay that it computes, and it adds no jitter to this delay.
+	 * So a small value cannot stop the growth of the computed delay. A value
+	 * above the `maxRedeliveryDelayMs` of the worker becomes that ceiling. A
+	 * permanent failure has no next delivery, so the value has no effect
+	 * there. `undefined` is the same as no property. If the value is not
+	 * valid, the kind stays, and the worker computes the delay. The
+	 * assessment then holds a `classifierError`.
+	 */
+	readonly redeliveryDelayMs?: number | undefined;
+}
+
 /** Consumer-owned translation from an adapter error to delivery semantics. */
-export type DeliveryFailureClassifier = (error: unknown) => DeliveryFailureKind;
+export type DeliveryFailureClassifier = (
+	error: unknown,
+) => DeliveryFailureKind | DeliveryFailureClassification;
 
 /** Result of applying a delivery-failure classifier safely. */
 export interface DeliveryFailureAssessment {
 	/** How the shell will account for and recover from the failure. */
 	readonly kind: DeliveryFailureKind;
+	/**
+	 * The redelivery delay that the classifier gave, before the worker
+	 * applies its `maxRedeliveryDelayMs` and the delay that it computes.
+	 * Absent when the classifier gave no valid delay.
+	 */
+	readonly redeliveryDelayMs?: number;
 	/** Classifier bug or invalid return value, when classification itself failed. */
 	readonly classifierError?: unknown;
 }
@@ -76,21 +103,49 @@ function isDecisiveFailure(node: unknown): boolean {
 	);
 }
 
-/** Applies a custom/default classifier without letting it break the worker. */
+/**
+ * Applies a classifier to the error of a failed delivery, and never throws.
+ * If the classifier throws or returns an invalid kind, the kind is
+ * `"unknown"`, and `classifierError` holds the fault. An invalid redelivery
+ * delay keeps the kind, and `classifierError` holds a `TypeError`. Without
+ * a classifier, {@link classifyDeliveryFailure} applies. The assessment is
+ * frozen.
+ */
 export function assessDeliveryFailure(
 	error: unknown,
 	classifier: DeliveryFailureClassifier = classifyDeliveryFailure,
 ): DeliveryFailureAssessment {
 	try {
-		const kind = classifier(error);
-		if (KINDS.has(kind)) return Object.freeze({ kind });
+		const answer = classifier(error);
+		const { kind, redeliveryDelayMs } =
+			typeof answer === "object" && answer !== null
+				? answer
+				: { kind: answer, redeliveryDelayMs: undefined };
+		if (!KINDS.has(kind)) {
+			return Object.freeze({
+				kind: "unknown",
+				classifierError: new TypeError(
+					`Delivery failure classifier returned invalid kind: ${String(kind)}`,
+				),
+			});
+		}
+		if (redeliveryDelayMs === undefined) return Object.freeze({ kind });
+		if (isRedeliveryDelay(redeliveryDelayMs)) {
+			return Object.freeze({ kind, redeliveryDelayMs });
+		}
+		// The classifier knows the kind, so only the delay falls to the
+		// rule of the worker.
 		return Object.freeze({
-			kind: "unknown",
+			kind,
 			classifierError: new TypeError(
-				`Delivery failure classifier returned invalid kind: ${String(kind)}`,
+				`Delivery failure classifier returned invalid redeliveryDelayMs: ${String(redeliveryDelayMs)}`,
 			),
 		});
 	} catch (classifierError) {
 		return Object.freeze({ kind: "unknown", classifierError });
 	}
+}
+
+function isRedeliveryDelay(value: unknown): value is number {
+	return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }

@@ -227,6 +227,7 @@ const INDEX_SURFACE = [
 	"UnitOfWork",
 	"ValueObject",
 	"assertJsonSafe",
+	"assessDeliveryFailure",
 	"captureAggregateSnapshot",
 	"childRowChanges",
 	"classifyConcurrencyConflict",
