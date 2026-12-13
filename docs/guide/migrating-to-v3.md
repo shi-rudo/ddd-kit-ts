@@ -2002,7 +2002,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
     `failure.redeliveryDelayMs`. Measure the delay with the clock of the
     store, from the moment of the count. A poll must not return the record
     before the delay ends. It must hold back the later records of that
-    source too, and it must return the records of the other sources.
+    source too, and it must return the records of the other sources. A
+    record that the poll holds back must not count against the limit of the
+    poll.
   - At a requeue, end the delay.
 
   A SQL adapter needs a column for the time at which the delay ends. The

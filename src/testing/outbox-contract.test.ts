@@ -276,6 +276,21 @@ class OutboxStoppingEverySourceForARedeliveryDelay extends OutboxWithItsOwnDelay
 	}
 }
 
+/** An outbox that fills the page of a poll first and then removes the records that wait. */
+class OutboxCountingADelayedRecordAgainstTheLimit extends OutboxWithItsOwnDelayedRecords {
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+		const page = await super.getPending(limit);
+		const delayedSources = new Set<string>();
+		return page.filter((record) => {
+			const source = `${record.source.aggregateType}/${record.source.aggregateId}`;
+			if (this.delayedIds.has(record.dispatchId)) delayedSources.add(source);
+			return !delayedSources.has(source);
+		});
+	}
+}
+
 /** An outbox that holds back a requeued record again. */
 class OutboxKeepingTheRedeliveryDelayThroughARequeue extends InMemoryOutbox<TestEvent> {
 	override async requeueDeadLetters(
@@ -988,6 +1003,20 @@ describe("the redelivery-delay tests of the outbox contract suite", () => {
 		const otherSourceTest = contractTestAgainst(
 			() =>
 				new OutboxStoppingEverySourceForARedeliveryDelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"a redelivery delay does not hold back the record of another source",
+		);
+
+		await expect(otherSourceTest?.run()).rejects.toThrow(
+			/a redelivery delay must not hold back the record of another source/,
+		);
+	});
+
+	it("reject an outbox that counts a record that waits against the limit of a poll", async () => {
+		const otherSourceTest = contractTestAgainst(
+			() =>
+				new OutboxCountingADelayedRecordAgainstTheLimit({
 					maxDeliveryAttempts: MAX_ATTEMPTS,
 				}),
 			"a redelivery delay does not hold back the record of another source",

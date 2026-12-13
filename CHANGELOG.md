@@ -323,7 +323,9 @@ immutable. Run one kit version per process during a cutover.
   type `FailedOutboxDelivery` describes the report. While the record stays
   pending, the outbox holds it back for `redeliveryDelayMs`, by its own
   clock. The poll holds back the later records of that source too, and it
-  returns the records of the other sources. A requeue ends the delay. An
+  returns the records of the other sources. A record that the poll holds
+  back does not count against the limit of the poll. A requeue ends the
+  delay. An
   adapter must reject a report whose `redeliveryDelayMs` is not a finite
   number of at least `0`. It must count no attempt for that report. The
   port states these rules, and the outbox contract suite has a test for each

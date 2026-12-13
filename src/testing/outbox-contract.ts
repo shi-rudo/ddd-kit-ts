@@ -1085,8 +1085,9 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 							aggregateType: "ContractAggregate",
 							aggregateId: "other-contract-aggregate",
 						};
-						const ofOtherSource = harness.createEvent(2);
-						await env.addCommitted(commit([harness.createEvent(1)]));
+						const ofOtherSource = harness.createEvent(3);
+						await env.addCommitted(commit([harness.createEvent(1)], 1));
+						await env.addCommitted(commit([harness.createEvent(2)], 2));
 						const [failed] = await outbox.getPending(1);
 						assert(failed !== undefined, "expected a pending record");
 
@@ -1097,11 +1098,12 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						await env.addCommitted(commit([ofOtherSource], 1, otherSource));
 						await expireClaims(env);
 
-						const whileDelayed = await outbox.getPending(10);
-						assert(
-							whileDelayed.some(
-								(record) => record.event.eventId === ofOtherSource.eventId,
-							),
+						// A limit of 1: a poll that counts the two records of the first
+						// source against its limit returns nothing.
+						const [whileDelayed] = await outbox.getPending(1);
+						assertEqual(
+							whileDelayed?.event.eventId,
+							ofOtherSource.eventId,
 							"a redelivery delay must not hold back the record of another source",
 						);
 					}),

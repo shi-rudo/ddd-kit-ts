@@ -273,9 +273,10 @@ export interface DispatchTrackingOutbox<
 	 * on the difference between its clock and the clock of the store. The
 	 * held-source rule of {@link Outbox} applies: the poll holds back the
 	 * later records of that source too. The delay must not hold back a
-	 * record of another source. Without the delay, a dispatcher can pace a
-	 * failed record only with a pause of its whole poll loop. One poison
-	 * record then stops every source. A requeue ends the delay.
+	 * record of another source: a record that the poll holds back must not
+	 * count against the limit of the poll. Without the delay, a dispatcher
+	 * can pace a failed record only with a pause of its whole poll loop. One
+	 * poison record then stops every source. A requeue ends the delay.
 	 *
 	 * The adapter must reject a report whose `redeliveryDelayMs` is not a
 	 * finite number of at least `0`. It must count no attempt for that
