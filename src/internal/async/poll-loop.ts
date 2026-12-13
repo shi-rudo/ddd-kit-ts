@@ -33,8 +33,7 @@ export abstract class PollLoop {
 	/**
 	 * Failed cycles since the last clean one; drives the backoff.
 	 * Subclasses bump it once per failed cycle and reset it on clean or
-	 * empty cycles (a subclass may bump by more, e.g. to a record's
-	 * attempt count, via direct assignment).
+	 * empty cycles.
 	 */
 	protected consecutiveFailures = 0;
 

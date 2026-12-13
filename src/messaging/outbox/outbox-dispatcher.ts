@@ -6,6 +6,7 @@ import {
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
+import { createRedeliveryDelay } from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
 	type DeliveryFailureAssessment,
@@ -186,16 +187,32 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	pollIntervalMs?: number;
 
 	/**
-	 * First backoff delay after a failure; grows exponentially with the
-	 * failing record's attempt count or the dispatcher's own
-	 * consecutive-failure streak (whichever is larger, so the delay grows
-	 * even when the store does not track attempts) and is jittered.
-	 * Default `50`ms.
+	 * First backoff delay of the poll loop after a failed cycle. The delay
+	 * doubles for each consecutive failed cycle, with jitter, up to
+	 * `maxDelayMs`. Default `50`ms.
 	 */
 	baseDelayMs?: number;
 
 	/** Ceiling for the failure backoff. Default `5000`ms. */
 	maxDelayMs?: number;
+
+	/**
+	 * How long a tracking outbox holds back a record after its first counted
+	 * failure. The delay doubles for each earlier attempt of the record, with
+	 * jitter, up to `maxRedeliveryDelayMs`. The outbox measures the delay with
+	 * its own clock. It holds back the later records of that source too, and
+	 * the records of the other sources flow. `0` means the next poll. A
+	 * transient failure gets no redelivery delay: the failure backoff of the
+	 * poll loop paces it. Default `1000`ms.
+	 */
+	redeliveryDelayMs?: number;
+
+	/**
+	 * Ceiling for the redelivery delay. It must not be below
+	 * `redeliveryDelayMs`. The same value gives a delay that does not grow.
+	 * Default `3600000`ms (1 hour).
+	 */
+	maxRedeliveryDelayMs?: number;
 
 	/**
 	 * Maximum time to await one sink publication. The sink receives the same
@@ -214,19 +231,19 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	storageTimeoutMs?: number;
 
 	/**
-	 * Jitter source for the failure backoff, injectable for deterministic
-	 * tests. Default `Math.random`.
+	 * Jitter source for the failure backoff and the redelivery delay,
+	 * injectable for deterministic tests. Default `Math.random`.
 	 */
 	random?: () => number;
 
 	/**
 	 * Classifies delivery errors as transient, permanent, or unknown. Transient
 	 * failures back off without consuming the poison ceiling; permanent and
-	 * unknown failures count. The default walks the cause chain, and the nearest
-	 * marker decides: native `TimeoutError` and `retryable: true` are transient,
-	 * `retryable: false` is permanent, and unmapped errors are unknown. A throwing or invalid custom
-	 * classifier becomes unknown and is exposed through the observer assessment
-	 * without replacing the original delivery error.
+	 * unknown failures count. The default is `classifyDeliveryFailure`: the
+	 * nearest marker in the cause chain decides, and unmapped errors are
+	 * unknown. A throwing or invalid custom classifier becomes unknown and is
+	 * exposed through the observer assessment without replacing the original
+	 * delivery error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -255,16 +272,18 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   which dead-letters a poison record so the queue flows again.
  * - **Never rejects, always backs off.** Storage errors from
  *   `getPending` and `markDispatched` are reported to the observers and
- *   absorbed; every failed cycle grows the backoff (per the failing
- *   record's attempts or the dispatcher's consecutive-failure streak)
+ *   absorbed; every failed cycle grows the backoff of the poll loop
  *   toward `maxDelayMs`, so a persistent fault degrades to a slow,
  *   observable retry cadence instead of a hot loop or a dead loop.
  * - **Bounded retries only with tracking.** With a
  *   {@link DispatchTrackingOutbox}, permanent and unknown delivery failures
  *   are reported via `markFailed`; transient failures back off without
- *   consuming the poison ceiling. The expiry of the dispatcher's own
- *   delivery budget always consumes an attempt. The shared default
- *   recognizes native timeouts and `retryable` markers, and consumers can
+ *   consuming the poison ceiling. Each report carries a redelivery delay
+ *   that grows with the attempts of the record. The outbox holds back the
+ *   record for that delay, so a failing record does not stop the other
+ *   sources. The expiry of the dispatcher's own
+ *   delivery budget always consumes an attempt. The shared default is
+ *   `classifyDeliveryFailure`, and consumers can
  *   override it through {@link OutboxDispatcherOptions.classifyFailure};
  *   the store owns the ceiling and the dead-letter set (wire
  *   `deadLetters()` to alerting). An ack failure
@@ -312,6 +331,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	private readonly observers: OutboxDispatcherObservers<Evt>;
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
+	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
 
 	/**
 	 * Whether the outbox passed at construction implements the
@@ -358,6 +378,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			"storageTimeoutMs",
 			this.storageTimeoutMs,
 		);
+		this.redeliveryDelayAfter = createRedeliveryDelay(
+			"OutboxDispatcher",
+			options,
+		);
 	}
 
 	/**
@@ -365,7 +389,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * shared poll loop): dispatches pending records batch by batch until
 	 * the backlog is empty or a failure stops progress. A `"stopped"`
 	 * pass leaves the failed record pending (or dead-lettered by a
-	 * tracking outbox); the next cycle retries it.
+	 * tracking outbox). A tracking outbox returns the record when its
+	 * redelivery delay ends. A plain outbox returns it at the next cycle.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const acknowledged = new Set<string>();
@@ -504,10 +529,16 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				(assessment.kind !== "transient" || ownBudgetExpired)
 			) {
 				try {
+					const redeliveryDelayMs = this.redeliveryDelay(record);
 					const deadLetter = await runBoundedExecution(
 						"OutboxDispatcher.markFailed",
 						{ signal, timeoutMs: this.storageTimeoutMs },
-						(context) => tracking.markFailed(record, error, context),
+						(context) =>
+							tracking.markFailed(
+								record,
+								{ error, redeliveryDelayMs },
+								context,
+							),
 					);
 					if (deadLetter !== undefined) {
 						reportToObserver(() => this.observers.onDeadLetter(deadLetter));
@@ -526,10 +557,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		// publish failures occurred, so the backoff grows exactly one
 		// exponential step per cycle as documented.
 		if (failedRecord !== undefined || !acked) {
-			this.consecutiveFailures = Math.max(
-				this.consecutiveFailures + 1,
-				(failedRecord?.attempts ?? 0) + 1,
-			);
+			this.consecutiveFailures += 1;
 		}
 		if (failedRecord !== undefined) return false;
 		if (!acked) return false;
@@ -537,5 +565,26 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		// not a completed batch either.
 		if (signal?.aborted && delivered.length < batch.length) return false;
 		return true;
+	}
+
+	/**
+	 * The delay for the failure report of this record: `redeliveryDelayMs`,
+	 * doubled for each earlier attempt of the record, with jitter, up to the
+	 * ceiling. Throws when the outbox returned no valid attempt count,
+	 * because the delay cannot grow without it.
+	 */
+	private redeliveryDelay(record: OutboxRecord<Evt>): number {
+		const { attempts } = record;
+		if (
+			attempts === undefined ||
+			!Number.isSafeInteger(attempts) ||
+			attempts < 0
+		) {
+			throw new TypeError(
+				`OutboxDispatcher: the outbox returned record "${record.dispatchId}" with attempts ${String(attempts)}. ` +
+					"A tracking outbox must return an integer of at least 0.",
+			);
+		}
+		return this.redeliveryDelayAfter(attempts);
 	}
 }

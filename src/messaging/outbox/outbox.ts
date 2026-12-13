@@ -10,6 +10,7 @@ import {
 	type KitWiringError,
 } from "../../errors/kit-errors";
 import {
+	assertNonNegativeFinite,
 	assertPositiveInteger,
 	assertPositiveSafeInteger,
 } from "../../internal/validate";
@@ -24,8 +25,10 @@ import type {
 import type {
 	DeadLetterRecord,
 	DispatchTrackingOutbox,
+	FailedOutboxDelivery,
 	OutboxRecord,
 	OutboxWriter,
+	TrackedOutboxRecord,
 } from "./ports";
 
 /**
@@ -71,7 +74,7 @@ export interface InMemoryOutboxOptions {
 	/**
 	 * Failed-delivery ceiling: once `markFailed` has been reported this
 	 * many times for a record, it moves to {@link InMemoryOutbox.deadLetters}
-	 * and stops coming back from `getPending`. Default `5`.
+	 * and stops coming back from `getPending`. Default `10`.
 	 */
 	maxDeliveryAttempts?: number;
 
@@ -85,6 +88,12 @@ export interface InMemoryOutboxOptions {
 	 * Default `10_000`.
 	 */
 	maxRetainedDispatchedEventIds?: number;
+
+	/**
+	 * The clock that measures the redelivery delay of a failed record. Omit
+	 * it to use `() => new Date()`.
+	 */
+	clock?: () => Date;
 }
 
 type TrackedRecord<Evt extends AnyDomainEvent> = {
@@ -96,6 +105,8 @@ type TrackedRecord<Evt extends AnyDomainEvent> = {
 	persistedOrder: number;
 	attempts: number;
 	lastError?: string;
+	/** Epoch milliseconds. A poll holds back the record before this time. */
+	deliverableAt?: number;
 };
 
 type EventSourceCursor = {
@@ -139,7 +150,9 @@ type DispatchedEventReceipt = {
  *
  * Dispatch tracking: `markFailed` increments the record's attempt count
  * and, at `maxDeliveryAttempts`, moves it to the dead-letter set
- * exposed by `deadLetters()`. `requeueDeadLetters` returns a record to its
+ * exposed by `deadLetters()`. Below the ceiling, `getPending` holds back the
+ * record and the later records of its source until the redelivery delay of
+ * the report ends. `requeueDeadLetters` returns a record to its
  * commit-order place with a fresh attempts budget (the operator-facing
  * inverse of `deadLetters()`); `markDispatched` acks pending AND
  * dead-lettered records (manual redelivery then ack).
@@ -221,9 +234,10 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 	private readonly maxRetainedDispatchedEventIds: number;
 	private readonly maxRecords: number | undefined;
 	private readonly maxSources: number | undefined;
+	private readonly clock: () => Date;
 
 	constructor(options?: InMemoryOutboxOptions) {
-		const max = options?.maxDeliveryAttempts ?? 5;
+		const max = options?.maxDeliveryAttempts ?? 10;
 		assertPositiveInteger("InMemoryOutbox", "maxDeliveryAttempts", max);
 		this.maxDeliveryAttempts = max;
 		const retained = options?.maxRetainedDispatchedEventIds ?? 10_000;
@@ -249,6 +263,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		}
 		this.maxRecords = options?.maxRecords;
 		this.maxSources = options?.maxSources;
+		this.clock = options?.clock ?? (() => new Date());
 	}
 
 	async add(events: ReadonlyArray<EventCommitCandidate<Evt>>): Promise<void> {
@@ -590,27 +605,47 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		}
 	}
 
-	async getPending(limit?: number): Promise<ReadonlyArray<OutboxRecord<Evt>>> {
+	async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
 		// Copies, not the tracked internals: a caller mutating a returned
 		// record must not corrupt the attempt bookkeeping. Map iteration
 		// preserves insertion order, satisfying the port's ordering
 		// contract. Stop at the limit instead of materializing the whole
-		// backlog: a dispatcher polling a large backlog with a small batch
-		// pays O(limit), not O(total pending). The clamp keeps a negative
-		// limit (batchSize - inFlight going negative) at "nothing", not
-		// "everything but the last records".
+		// backlog. A held-back record does not count against the limit, so
+		// the cost of a poll is the limit plus the held-back records that
+		// it reads past. The clamp keeps a negative limit (batchSize -
+		// inFlight going negative) at "nothing", not "everything but the
+		// last records".
 		// NaN (e.g. batchSize - inFlight with an undefined operand) clamps
 		// to zero like the old slice(0, NaN) did, never to "everything".
 		const max =
 			typeof limit === "number"
 				? Math.max(0, Number.isNaN(limit) ? 0 : limit)
 				: Number.POSITIVE_INFINITY;
-		const batch: Array<OutboxRecord<Evt>> = [];
+		const batch: Array<TrackedOutboxRecord<Evt>> = [];
 		const versions = this.committedVersions;
+		const delayedSources = new Set<string>();
+		let now: number | undefined;
 		for (const [eventId, live] of this.pending) {
 			if (batch.length >= max) break;
 			const committed = versions?.has(eventId) ? versions.get(eventId) : live;
 			if (committed === undefined) continue;
+			// The redelivery delay is delivery state, so it comes from the
+			// live record.
+			if (live.deliverableAt !== undefined) {
+				now ??= this.now();
+				if (live.deliverableAt > now) {
+					delayedSources.add(encodeAggregateIdentity(committed.source));
+					continue;
+				}
+			}
+			if (
+				delayedSources.size > 0 &&
+				delayedSources.has(encodeAggregateIdentity(committed.source))
+			) {
+				continue;
+			}
 			batch.push({
 				dispatchId: committed.dispatchId,
 				event: committed.event,
@@ -803,7 +838,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 
 	async markFailed(
 		{ dispatchId }: Pick<OutboxRecord<Evt>, "dispatchId">,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
 		// An unknown id is a legal no-op, so a report without an id must not
 		// pass as one.
@@ -812,10 +847,23 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 				"InMemoryOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
 			);
 		}
+		// A caller without types can pass no failure at all.
+		const redeliveryDelayMs = (failure as FailedOutboxDelivery | undefined)
+			?.redeliveryDelayMs as number;
+		assertNonNegativeFinite(
+			"InMemoryOutbox.markFailed",
+			"failure.redeliveryDelayMs",
+			redeliveryDelayMs,
+		);
 		const record = this.pending.get(dispatchId);
 		// Unknown or already-dispatched (or already dead-lettered) id: a
 		// late failure report must not resurrect anything.
 		if (!record) return undefined;
+		// The clock is read before the count: a clock that throws must count
+		// no attempt.
+		const deliverableAt =
+			redeliveryDelayMs === 0 ? undefined : this.now() + redeliveryDelayMs;
+		const { error } = failure;
 		record.attempts += 1;
 		record.lastError =
 			error instanceof Error ? error.message : String(error ?? "unknown");
@@ -825,7 +873,16 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 			this.dead.set(dispatchId, record);
 			return deadLetterRecord(record);
 		}
+		record.deliverableAt = deliverableAt;
 		return undefined;
+	}
+
+	private now(): number {
+		const time = this.clock().getTime();
+		if (Number.isNaN(time)) {
+			throw new TypeError("InMemoryOutbox: clock must return a valid Date");
+		}
+		return time;
 	}
 
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>> {
@@ -839,7 +896,11 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 			if (deadLetter === undefined) continue;
 			this.dead.delete(id);
 			this.recordCommittedVersion(id);
-			this.pending.set(id, { ...deadLetter, attempts: 0 });
+			this.pending.set(id, {
+				...deadLetter,
+				attempts: 0,
+				deliverableAt: undefined,
+			});
 			moved = true;
 		}
 		if (!moved) return;

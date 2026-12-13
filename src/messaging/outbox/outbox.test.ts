@@ -10,6 +10,7 @@ import {
 import { InMemoryTransactionScope } from "../../persistence/repository/adapters/in-memory-transaction-scope";
 import type { EventCommitCandidate } from "../committed-event";
 import { InMemoryOutbox, outboxWriterAcceptingEventLoss } from "./outbox";
+import type { FailedOutboxDelivery } from "./ports";
 
 type OrderCreated = DomainEvent<"OrderCreated", { orderId: string }>;
 
@@ -30,6 +31,11 @@ function candidate(
 		},
 	};
 }
+
+const failedWithoutDelay = (message: string): FailedOutboxDelivery => ({
+	error: new Error(message),
+	redeliveryDelayMs: 0,
+});
 
 describe("InMemoryOutbox with a malformed candidate", () => {
 	const orderEvent = (eventId: string) =>
@@ -216,7 +222,10 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 		const scope = new InMemoryTransactionScope([outbox]);
 		const event = orderEvent("evt-1");
 		await scope.transactional(() => outbox.add([candidate(event, 1)]));
-		await outbox.markFailed({ dispatchId: "evt-1" }, new Error("broker down"));
+		await outbox.markFailed(
+			{ dispatchId: "evt-1" },
+			failedWithoutDelay("broker down"),
+		);
 
 		const transaction = await holdOpen(scope, () =>
 			outbox.requeueDeadLetters(["evt-1"]),
@@ -329,7 +338,10 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 		const transaction = await afterBeginAndOutsideWrite(
 			scope,
 			() =>
-				outbox.markFailed({ dispatchId: "evt-1" }, new Error("broker down")),
+				outbox.markFailed(
+					{ dispatchId: "evt-1" },
+					failedWithoutDelay("broker down"),
+				),
 			() => outbox.add([candidate(event, 1)]),
 		);
 		const duringTransaction = await outbox.getPending();
@@ -348,7 +360,11 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 
 		const transaction = await afterBeginAndOutsideWrite(
 			scope,
-			() => outbox.markFailed({ dispatchId: "evt-1" }, new Error("poison")),
+			() =>
+				outbox.markFailed(
+					{ dispatchId: "evt-1" },
+					failedWithoutDelay("poison"),
+				),
 			() => outbox.requeueDeadLetters(["evt-1"]),
 		);
 		const duringTransaction = await pendingIds(outbox);
@@ -389,7 +405,10 @@ describe("InMemoryOutbox in an InMemoryTransactionScope", () => {
 		});
 		await firstWrite;
 
-		await outbox.markFailed({ dispatchId: "evt-1" }, new Error("poison"));
+		await outbox.markFailed(
+			{ dispatchId: "evt-1" },
+			failedWithoutDelay("poison"),
+		);
 		deadLettered();
 		await secondWrite;
 		const duringTransaction = await pendingIds(outbox);
@@ -526,7 +545,7 @@ describe("InMemoryOutbox", () => {
 
 			await outbox.markFailed(
 				{ dispatchId: event.eventId },
-				new Error("poison"),
+				failedWithoutDelay("poison"),
 			);
 			expect(await outbox.deadLetters()).toHaveLength(1);
 			await expect(outbox.add([candidate(event)])).resolves.toBeUndefined();
@@ -661,7 +680,7 @@ describe("InMemoryOutbox", () => {
 			await outbox.add([candidate(original)]);
 			await outbox.markFailed(
 				{ dispatchId: original.eventId },
-				new Error("poison"),
+				failedWithoutDelay("poison"),
 			);
 
 			await expect(outbox.add([candidate(collision)])).rejects.toMatchObject({
@@ -1375,7 +1394,7 @@ describe("InMemoryOutbox", () => {
 
 			await outbox.markFailed(
 				{ dispatchId: e.eventId },
-				new Error("broker down"),
+				failedWithoutDelay("broker down"),
 			);
 
 			const pending = await outbox.getPending();
@@ -1393,7 +1412,7 @@ describe("InMemoryOutbox", () => {
 
 			const report = outbox.markFailed(
 				idInPlaceOfTheRecord,
-				new Error("broker down"),
+				failedWithoutDelay("broker down"),
 			);
 
 			await expect(report).rejects.toThrow(
@@ -1401,6 +1420,75 @@ describe("InMemoryOutbox", () => {
 					"InMemoryOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
 				),
 			);
+		});
+
+		it("holds back a failed record until its clock reaches the end of the redelivery delay", async () => {
+			let now = Date.UTC(2026, 0, 1);
+			const outbox = new InMemoryOutbox<OrderCreated>({
+				clock: () => new Date(now),
+			});
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				{ error: new Error("broker down"), redeliveryDelayMs: 1000 },
+			);
+			now += 999;
+			const beforeTheEnd = await outbox.getPending();
+			now += 1;
+			const atTheEnd = await outbox.getPending();
+
+			expect(beforeTheEnd).toEqual([]);
+			expect(atTheEnd).toMatchObject([{ dispatchId: e.eventId, attempts: 1 }]);
+		});
+
+		it("re-adding a pending event keeps its redelivery delay", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				{ error: new Error("broker down"), redeliveryDelayMs: 3_600_000 },
+			);
+
+			await outbox.add([candidate(e)]);
+
+			expect(await outbox.getPending()).toEqual([]);
+		});
+
+		it("markFailed rejects a call without a failure and counts no attempt", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const noFailure = undefined as unknown as FailedOutboxDelivery;
+
+			const report = outbox.markFailed({ dispatchId: e.eventId }, noFailure);
+
+			await expect(report).rejects.toThrow(
+				new RangeError(
+					"InMemoryOutbox.markFailed: failure.redeliveryDelayMs must be a non-negative finite number, got undefined",
+				),
+			);
+			expect(await outbox.getPending()).toMatchObject([{ attempts: 0 }]);
+		});
+
+		it("markFailed counts no attempt when the clock returns an invalid Date", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>({
+				clock: () => new Date(Number.NaN),
+			});
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			const report = outbox.markFailed(
+				{ dispatchId: e.eventId },
+				{ error: new Error("broker down"), redeliveryDelayMs: 1000 },
+			);
+
+			await expect(report).rejects.toThrow(
+				new TypeError("InMemoryOutbox: clock must return a valid Date"),
+			);
+			expect(await outbox.getPending()).toMatchObject([{ attempts: 0 }]);
 		});
 
 		it("keeps insertion order across failures (a failed record does not move)", async () => {
@@ -1411,7 +1499,7 @@ describe("InMemoryOutbox", () => {
 
 			await outbox.markFailed(
 				{ dispatchId: e1.eventId },
-				new Error("transient"),
+				failedWithoutDelay("transient"),
 			);
 
 			const pending = await outbox.getPending();
@@ -1431,13 +1519,13 @@ describe("InMemoryOutbox", () => {
 
 			await outbox.markFailed(
 				{ dispatchId: poison.eventId },
-				new Error("first failure"),
+				failedWithoutDelay("first failure"),
 			);
 			expect(await outbox.getPending()).toHaveLength(2);
 
 			await outbox.markFailed(
 				{ dispatchId: poison.eventId },
-				new Error("second failure"),
+				failedWithoutDelay("second failure"),
 			);
 
 			// The poison record stops coming back; the healthy one still does.
@@ -1458,10 +1546,16 @@ describe("InMemoryOutbox", () => {
 			await outbox.markDispatched([e.eventId]);
 
 			await expect(
-				outbox.markFailed({ dispatchId: e.eventId }, new Error("late failure")),
+				outbox.markFailed(
+					{ dispatchId: e.eventId },
+					failedWithoutDelay("late failure"),
+				),
 			).resolves.toBeUndefined();
 			await expect(
-				outbox.markFailed({ dispatchId: "never-existed" }, new Error("noise")),
+				outbox.markFailed(
+					{ dispatchId: "never-existed" },
+					failedWithoutDelay("noise"),
+				),
 			).resolves.toBeUndefined();
 
 			expect(await outbox.deadLetters()).toHaveLength(0);
@@ -1487,7 +1581,7 @@ describe("InMemoryOutbox", () => {
 			await outbox.add([candidate(staleCopy, 3)]);
 			await outbox.markFailed(
 				{ dispatchId: "evt-1" },
-				new Error("broker down"),
+				failedWithoutDelay("broker down"),
 			);
 
 			await outbox.add([candidate(committedCopy, 4)]);
@@ -1508,7 +1602,10 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				failedWithoutDelay("poison"),
+			);
 
 			await outbox.requeueDeadLetters([e.eventId]);
 
@@ -1530,8 +1627,14 @@ describe("InMemoryOutbox", () => {
 				),
 			);
 			await outbox.add(events.map((event) => candidate(event)));
-			await outbox.markFailed({ dispatchId: "evt-o-1" }, new Error("poison"));
-			await outbox.markFailed({ dispatchId: "evt-o-2" }, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: "evt-o-1" },
+				failedWithoutDelay("poison"),
+			);
+			await outbox.markFailed(
+				{ dispatchId: "evt-o-2" },
+				failedWithoutDelay("poison"),
+			);
 
 			await outbox.requeueDeadLetters(["evt-o-2", "evt-o-1"]);
 
@@ -1552,7 +1655,7 @@ describe("InMemoryOutbox", () => {
 
 			const transition = await outbox.markFailed(
 				{ dispatchId: e.eventId },
-				new Error("poison"),
+				failedWithoutDelay("poison"),
 			);
 
 			const [deadLetter] = await outbox.deadLetters();
@@ -1578,7 +1681,7 @@ describe("InMemoryOutbox", () => {
 			await outbox.add([candidate(pendingEvent), candidate(dispatchedEvent)]);
 			await outbox.markFailed(
 				{ dispatchId: pendingEvent.eventId },
-				new Error("boom"),
+				failedWithoutDelay("boom"),
 			);
 			await outbox.markDispatched([dispatchedEvent.eventId]);
 
@@ -1600,7 +1703,10 @@ describe("InMemoryOutbox", () => {
 			const scope = new InMemoryTransactionScope([outbox]);
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await scope.transactional(() => outbox.add([candidate(e)]));
-			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				failedWithoutDelay("poison"),
+			);
 
 			await expect(
 				scope.transactional(async () => {
@@ -1621,7 +1727,10 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				failedWithoutDelay("poison"),
+			);
 
 			await outbox.add([candidate(e)]);
 
@@ -1647,7 +1756,7 @@ describe("InMemoryOutbox", () => {
 			await outbox.add([candidate(event, 1)]);
 			await outbox.markFailed(
 				{ dispatchId: event.eventId },
-				new Error("poison"),
+				failedWithoutDelay("poison"),
 			);
 
 			await expect(outbox.add([candidate(event, 2)])).rejects.toMatchObject({
@@ -1663,7 +1772,10 @@ describe("InMemoryOutbox", () => {
 			});
 			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
 			await outbox.add([candidate(e)]);
-			await outbox.markFailed({ dispatchId: e.eventId }, new Error("poison"));
+			await outbox.markFailed(
+				{ dispatchId: e.eventId },
+				failedWithoutDelay("poison"),
+			);
 			expect(await outbox.deadLetters()).toHaveLength(1);
 
 			await outbox.markDispatched([e.eventId]);

@@ -8,10 +8,10 @@ import {
 import { replaceNulBytes } from "./nul-byte";
 import type { PgQueryExecutor } from "./pg-query-executor";
 
-const DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
+const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 
 export interface PgDeadlineStoreOptions {
-	/** The failed deliveries that move a deadline to the dead letters. Default `5`. */
+	/** The failed deliveries that move a deadline to the dead letters. Default `10`. */
 	readonly maxDeliveryAttempts?: number | undefined;
 }
 

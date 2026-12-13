@@ -1,10 +1,10 @@
-import { computeBackoffDelay } from "../../internal/async/backoff";
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
+import { createRedeliveryDelay } from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
 	type DeliveryFailureAssessment,
@@ -129,12 +129,11 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * Classifies handler failures as transient, permanent, or unknown. Transient
 	 * failures do not consume the poison ceiling; permanent and unknown
 	 * failures count. A deadline that keeps failing as transient stays pending
-	 * and never reaches the dead letters. The default walks the cause chain, and
-	 * the nearest marker decides: native `TimeoutError` and `retryable: true` are
-	 * transient, `retryable: false` is permanent, and unmapped errors are
-	 * unknown. A throwing or invalid custom classifier becomes unknown and is
-	 * exposed through the observer assessment without replacing the original
-	 * handler error.
+	 * and never reaches the dead letters. The default is
+	 * `classifyDeliveryFailure`: the nearest marker in the cause chain decides,
+	 * and unmapped errors are unknown. A throwing or invalid custom classifier
+	 * becomes unknown and is exposed through the observer assessment without
+	 * replacing the original handler error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 
@@ -154,8 +153,6 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 */
 	clock?: () => Date;
 }
-
-const DEFAULT_MAX_REDELIVERY_DELAY_MS = 3_600_000;
 
 /**
  * The hardened delivery loop for {@link DeadlineStore}: poll due
@@ -217,9 +214,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private readonly observers: DeadlineProcessorObservers<TPayload>;
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
-	private readonly redeliveryDelayMs: number;
-	private readonly maxRedeliveryDelayMs: number;
-	private readonly random: () => number;
+	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
 	private readonly classifyFailure?: DeliveryFailureClassifier;
 
 	constructor(options: DeadlineProcessorOptions<TPayload>) {
@@ -247,26 +242,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			"storageTimeoutMs",
 			this.storageTimeoutMs,
 		);
-		this.redeliveryDelayMs = options.redeliveryDelayMs ?? 1000;
-		assertTimerDelay(
+		this.redeliveryDelayAfter = createRedeliveryDelay(
 			"DeadlineProcessor",
-			"redeliveryDelayMs",
-			this.redeliveryDelayMs,
+			options,
 		);
-		this.maxRedeliveryDelayMs =
-			options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
-		assertTimerDelay(
-			"DeadlineProcessor",
-			"maxRedeliveryDelayMs",
-			this.maxRedeliveryDelayMs,
-		);
-		if (this.redeliveryDelayMs > this.maxRedeliveryDelayMs) {
-			throw new RangeError(
-				`DeadlineProcessor: redeliveryDelayMs (${this.redeliveryDelayMs}) must not be above ` +
-					`maxRedeliveryDelayMs (${this.maxRedeliveryDelayMs})`,
-			);
-		}
-		this.random = options.random ?? Math.random;
 	}
 
 	/**
@@ -456,11 +435,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					`with postponements ${String(postponements)}; expected an integer >= 0`,
 			);
 		}
-		return computeBackoffDelay(postponements + 1, {
-			baseDelayMs: this.redeliveryDelayMs,
-			maxDelayMs: this.maxRedeliveryDelayMs,
-			random: this.random,
-		});
+		return this.redeliveryDelayAfter(postponements);
 	}
 
 	/**

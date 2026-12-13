@@ -61,12 +61,16 @@ describe("drainOnJob", () => {
 					tx,
 				),
 			);
-		const dispatcherTo = (sink: OutboxSink<ThingHappened>) =>
+		const dispatcherTo = (
+			sink: OutboxSink<ThingHappened>,
+			pace: { redeliveryDelayMs?: number } = {},
+		) =>
 			new OutboxDispatcher<ThingHappened>({
 				outbox,
 				sink,
 				observers: silent,
 				batchSize: 1,
+				...pace,
 			});
 		return { outbox, addEvents, dispatcherTo };
 	}
@@ -238,17 +242,27 @@ describe("drainOnJob", () => {
 		expect(await outbox.getPending()).toEqual([]);
 	});
 
-	it("fails the job when the pass stopped, so that the retry of pg-boss delivers the event", async () => {
+	it("fails the job when the pass stopped, so that a retry of pg-boss after the redelivery delay delivers the event", async () => {
 		const { addEvents, dispatcherTo } = await openOutbox();
 		await addEvents("event-1");
 		const publications: string[] = [];
-		const dispatcher = dispatcherTo({
-			publish: async () => {
-				publications.push(publications.length === 0 ? "rejected" : "delivered");
-				if (publications.length === 1) throw new Error("the broker is down");
+		const dispatcher = dispatcherTo(
+			{
+				publish: async () => {
+					publications.push(
+						publications.length === 0 ? "rejected" : "delivered",
+					);
+					if (publications.length === 1) throw new Error("the broker is down");
+				},
 			},
+			{ redeliveryDelayMs: 200 },
+		);
+		// The retry delay of the queue is 1 second, so the retry runs after the
+		// redelivery delay of the record.
+		await running.boss.createQueue("drain-outbox", {
+			retryLimit: 1,
+			retryDelay: 1,
 		});
-		await running.boss.createQueue("drain-outbox", { retryLimit: 1 });
 		await running.boss.work(
 			"drain-outbox",
 			fastPolling,
@@ -265,14 +279,48 @@ describe("drainOnJob", () => {
 		expect(publications).toEqual(["rejected", "delivered"]);
 	});
 
+	it("completes a retry of pg-boss that runs before the end of the redelivery delay, and delivers nothing", async () => {
+		const { outbox, addEvents, dispatcherTo } = await openOutbox();
+		await addEvents("event-1");
+		let publications = 0;
+		const dispatcher = dispatcherTo(
+			{
+				publish: async () => {
+					publications += 1;
+					throw new Error("the broker is down");
+				},
+			},
+			{ redeliveryDelayMs: 60_000 },
+		);
+		await running.boss.createQueue("drain-outbox", { retryLimit: 1 });
+		await running.boss.work(
+			"drain-outbox",
+			fastPolling,
+			drainOnJob(dispatcher),
+		);
+
+		await running.boss.send("drain-outbox");
+
+		await expect
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
+			.toEqual(["completed"]);
+		const [job] = await running.boss.findJobs("drain-outbox");
+		expect(job?.retryCount).toBe(1);
+		expect(publications).toBe(1);
+		expect(await outbox.deadLetters()).toEqual([]);
+	});
+
 	it("leaves the job failed when the pass stopped and the queue allows no retry", async () => {
 		const { outbox, addEvents, dispatcherTo } = await openOutbox();
 		await addEvents("event-1");
-		const dispatcher = dispatcherTo({
-			publish: async () => {
-				throw new Error("the broker is down");
+		const dispatcher = dispatcherTo(
+			{
+				publish: async () => {
+					throw new Error("the broker is down");
+				},
 			},
-		});
+			{ redeliveryDelayMs: 200 },
+		);
 		await running.boss.createQueue("drain-outbox", { retryLimit: 0 });
 		await running.boss.work(
 			"drain-outbox",
@@ -285,8 +333,11 @@ describe("drainOnJob", () => {
 		await expect
 			.poll(() => statesOfTheJobs("drain-outbox"))
 			.toEqual(["failed"]);
-		const pending = await outbox.getPending();
-		expect(pending.map((record) => record.event.eventId)).toEqual(["event-1"]);
+		await expect
+			.poll(async () =>
+				(await outbox.getPending()).map((record) => record.event.eventId),
+			)
+			.toEqual(["event-1"]);
 	});
 
 	it("ends the pass without an acknowledgement when pg-boss expires the job", async () => {

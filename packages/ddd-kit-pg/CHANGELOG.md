@@ -50,10 +50,21 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deletes the delivered records of the removed aggregate, and each later record
   at its delivery, so that it keeps no copy of the aggregate. With `claim`, several
   dispatchers can run at once, and they keep the order per aggregate. A record
-  of a crashed dispatcher and a failed record return when their lease ends. The
+  of a crashed dispatcher returns when its lease ends. `markFailed` holds back
+  a failed record for the redelivery delay of its failure report, and the
+  later events of the aggregate too. The column `deliverable_at` keeps the end
+  of the delay, by the clock of the database. A record that a poll holds back
+  does not count against the limit of the poll. With `claim`, the report ends
+  the claim of the record, so the delay and not the lease decides when the
+  record returns. A report without a valid `redeliveryDelayMs` throws a
+  `RangeError` and counts no attempt. A requeue ends the delay. The tenth
+  failure report moves a record to the dead letters, unless
+  `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
-  an attempt. A partial index supports the order check of the claim. A
+  an attempt. A partial index supports the order check of the claim. A second
+  partial index supports the check for a redelivery delay, so a poll without
+  `claim` does not read the backlog of a source. A
   dispatcher deadline cancels a poll in the database, and a claim that its
   caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
   decode a record claims nothing, so a dispatcher with a newer codec can claim
@@ -86,4 +97,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   earlier report. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a
-  deadline, and the count stops at the largest value of the column.
+  deadline, and the count stops at the largest value of the column. The tenth
+  failure report moves a deadline to the dead letters, unless
+  `maxDeliveryAttempts` sets another ceiling.

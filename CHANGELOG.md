@@ -286,7 +286,7 @@ immutable. Run one kit version per process during a cutover.
   returns the dead-letter record on the call that crosses the attempt
   ceiling. The poll methods accept an optional `ExecutionContext`.
 - `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
-  returned, in place of its `dispatchId`: `markFailed(record, error?, context?)`.
+  returned, in place of its `dispatchId`: `markFailed(record, failure, context?)`.
   It reads the `dispatchId` and the new optional field `claimToken` of
   `OutboxRecord`. An adapter whose `getPending` claims sets a new token for
   each claim of a record. Its `markFailed` ignores a report whose token is
@@ -318,6 +318,55 @@ immutable. Run one kit version per process during a cutover.
   claiming adapter passed the suite and gave two events of one aggregate to
   two dispatchers at the same time. The second dispatcher then delivered the
   later event before its predecessor.
+- `DispatchTrackingOutbox.markFailed` takes a failure report in place of the
+  error: `markFailed(record, { error, redeliveryDelayMs }, context?)`. The new
+  type `FailedOutboxDelivery` describes the report. While the record stays
+  pending, the outbox holds it back for `redeliveryDelayMs`, by its own
+  clock. The poll holds back the later records of that source too, and it
+  returns the records of the other sources. A record that the poll holds
+  back does not count against the limit of the poll. A requeue ends the
+  delay. An
+  adapter must reject a report whose `redeliveryDelayMs` is not a finite
+  number of at least `0`. It must count no attempt for that report. The
+  port states these rules, and the outbox contract suite has a test for each
+  rule. Before, the port had no delay for one record: a dispatcher was able
+  to pace a failed record only with a pause of its whole poll loop.
+  `InMemoryOutbox` has the new option `clock` for the time of the delay.
+- `OutboxDispatcher` passes a redelivery delay with each failure report. The
+  new option `redeliveryDelayMs` (default 1 second) is the delay after the
+  first counted failure of a record. The delay doubles for each earlier
+  attempt of the record, with jitter, up to the new option
+  `maxRedeliveryDelayMs` (default 1 hour). The outbox holds back the record
+  for that delay, and the dispatcher delivers the records of the other
+  sources at its next poll. The constructor throws a `RangeError` when
+  `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. The failure backoff of
+  the poll loop (`baseDelayMs`, `maxDelayMs`) now grows one step for each
+  failed cycle. It no longer reads the attempts of the failed record. Before,
+  the failure backoff was the only pace of a failed record: a record with
+  many attempts stopped every source for up to `maxDelayMs` after each
+  failure. When a tracking outbox returns a record without a valid `attempts`
+  count, the dispatcher reports a `TypeError` through `onDispatchError` and
+  counts no attempt.
+- `DispatchTrackingOutbox.getPending` returns the new type
+  `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
+  permitted a tracking adapter without the count, and the fault showed only
+  at the first counted failure of a record. Now such an adapter does not
+  compile.
+- `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
+  `InMemoryDeadlineStore`. Before, the default was 5. With the default
+  redelivery delays of `OutboxDispatcher` and `DeadlineProcessor`, work that
+  always fails becomes a dead letter 511 seconds after its first attempt (409
+  to 613 seconds with jitter). So an outage of a dependency that ends in that
+  time moves no work to the dead letters.
+- `classifyDeliveryFailure` reads seven connection codes of the platform as
+  transient: `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
+  `EHOSTUNREACH`, and `ENETUNREACH`. It reads the `code` property of the error
+  and of each cause, for example the cause of a failed `fetch`. Before, such a
+  failure was unknown and counted against the attempt ceiling. Now it counts
+  no attempt. So the work stays pending while the connection fails, and it
+  does not become a dead letter. The nearest marker in the cause chain still
+  decides, and `retryable: false` on an error with a connection code is
+  permanent. Each other code stays unknown, also `ENOTFOUND`.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores

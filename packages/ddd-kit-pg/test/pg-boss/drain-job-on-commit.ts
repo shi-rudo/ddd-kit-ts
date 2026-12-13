@@ -19,8 +19,9 @@ export interface DrainJobOptions {
  * An outbox writer that also sends one job in the transaction of the write.
  *
  * The job commits with the events. A worker that runs `drainOnJob` then
- * delivers them after the commit, so no schedule has to poll the outbox. The
- * events stay in the outbox, which keeps their order for each aggregate.
+ * delivers them after the commit, so the delivery does not wait for a
+ * schedule. The events stay in the outbox, which keeps their order for each
+ * aggregate.
  */
 export function withDrainJobOnCommit<Evt extends AnyDomainEvent>(
 	outbox: OutboxWriter<Evt, PgQueryExecutor>,

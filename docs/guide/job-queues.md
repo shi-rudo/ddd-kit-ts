@@ -107,6 +107,12 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   `retryBackoff` of the queue set the pace of that retry. The work stays
   pending in the store of the kit, so a job that used up its retries loses
   nothing. The next job delivers the work.
+- **The work that failed waits for its redelivery delay.** The store of the
+  kit holds back the work after a counted failure, and the delay grows with
+  each attempt. A retry that runs before the end of the delay finds no work,
+  and the job completes. So the retry of the queue is not sufficient for this
+  work. Keep a schedule that sends a drain job. The first job after the end of
+  the delay delivers the work.
 - **The signal of the job ends the pass.** pg-boss aborts the signal when the
   job expires (`expireInSeconds`). It also aborts the signal when a shutdown
   uses up its grace time, and when the worker lost its claim on the job. A
@@ -226,6 +232,9 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-job-on-commit.test.ts`.
   a send conflicts with a job that waits, and that job can run before this
   commit. The writer rejects a refused job with the code `JOB_REFUSED`, and the
   transaction rolls back.
+- **A failed event needs a later job.** After a counted failure, the outbox
+  holds back the event for its redelivery delay. If no commit follows, no job
+  arrives after that delay. Keep a schedule that sends a drain job as a net.
 - **One commit is one job.** Each job costs at least one read of the outbox.
   pg-boss deletes the completed jobs after `deleteAfterSeconds`.
 - **Keep the default `localConcurrency` of 1** for the worker of a dispatcher,

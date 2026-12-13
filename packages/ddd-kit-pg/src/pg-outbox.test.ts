@@ -2,6 +2,7 @@ import {
 	createDomainEvent,
 	type DomainEvent,
 	type EventCommitCandidate,
+	type FailedOutboxDelivery,
 	OutboxDispatcher,
 	type OutboxDispatcherObservers,
 	type OutboxWriter,
@@ -64,6 +65,10 @@ async function openOutbox({
 			scope.transactional((tx) => outbox.add(candidates, tx)),
 		teardown: database.teardown,
 	};
+}
+
+function failedWithoutDelay(message: string): FailedOutboxDelivery {
+	return { error: new Error(message), redeliveryDelayMs: 0 };
 }
 
 async function claimOne(outbox: PgOutbox<ThingHappened>) {
@@ -232,7 +237,7 @@ describe("PgOutbox", () => {
 
 		await outbox.markFailed(
 			{ dispatchId: "event-1" },
-			new Error("the broker said \u0000"),
+			failedWithoutDelay("the broker said \u0000"),
 		);
 
 		expect(await outbox.getPending(10)).toMatchObject([
@@ -245,6 +250,42 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("replaces the redelivery delay of a record with the delay of a later failure report", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		await outbox.markFailed(
+			{ dispatchId: "event-1" },
+			{ error: new Error("the broker is down"), redeliveryDelayMs: 3_600_000 },
+		);
+
+		await outbox.markFailed(
+			{ dispatchId: "event-1" },
+			failedWithoutDelay("the broker is down"),
+		);
+
+		expect(await outbox.getPending(10)).toMatchObject([
+			{ dispatchId: "event-1", attempts: 2 },
+		]);
+		await teardown();
+	});
+
+	it("rejects a failure report without a redelivery delay", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const withoutDelay = {
+			error: new Error("the broker is down"),
+		} as FailedOutboxDelivery;
+
+		const report = outbox.markFailed({ dispatchId: "event-1" }, withoutDelay);
+
+		await expect(report).rejects.toThrow(
+			new RangeError(
+				'PgOutbox: the failure report for record "event-1" has no valid redeliveryDelayMs: got undefined. Pass a finite number of at least 0.',
+			),
+		);
+		await teardown();
+	});
+
 	it("rejects a failure report without a string dispatchId", async () => {
 		const { add, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);
@@ -254,7 +295,7 @@ describe("PgOutbox", () => {
 
 		const report = outbox.markFailed(
 			idInPlaceOfTheRecord,
-			new Error("the broker is down"),
+			failedWithoutDelay("the broker is down"),
 		);
 
 		await expect(report).rejects.toThrow(
@@ -269,6 +310,45 @@ describe("PgOutbox", () => {
 		const { outbox, teardown } = await openOutbox();
 
 		await expect(outbox.getPending(2.5)).rejects.toThrow(RangeError);
+		await teardown();
+	});
+
+	it("reads only the start of a large backlog of one source for a poll", {
+		timeout: 60_000,
+	}, async () => {
+		const { database, teardown } = await openOutbox();
+		await database.pool.query(
+			`INSERT INTO ddd_kit_outbox
+				(event_id, aggregate_type, aggregate_id, aggregate_version,
+				 commit_sequence, commit_size, event_type, schema_version,
+				 occurred_at, payload)
+			SELECT 'event-' || n, 'Thing', 'a-1', n, 0, 1, 'ThingHappened', 1,
+				now(), '{}'::jsonb
+			FROM generate_series(1, 200000) AS n`,
+		);
+		await database.pool.query("VACUUM ANALYZE ddd_kit_outbox");
+		const statements: string[] = [];
+		const outbox = new PgOutbox<ThingHappened>({
+			pool: {
+				connect: database.pool.connect.bind(database.pool),
+				query: ((text: string, values?: unknown[]) => {
+					statements.push(text);
+					return database.pool.query(text, values);
+				}) as Pool["query"],
+			},
+		});
+
+		const records = await outbox.getPending(32);
+		const { rows } = await database.pool.query(
+			`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statements[0]}`,
+			[32],
+		);
+
+		const { Plan: plan } = rows[0]["QUERY PLAN"][0];
+		expect(records).toHaveLength(32);
+		expect(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]).toBeLessThan(
+			100,
+		);
 		await teardown();
 	});
 
@@ -378,6 +458,27 @@ describe("PgOutbox", () => {
 		).toThrow(new RegExp(`${field} must be a positive integer`));
 	});
 
+	it("moves a record to the dead letters at the tenth failure report by default", async () => {
+		const { add, database, teardown } = await openOutbox();
+		const outbox = new PgOutbox<ThingHappened>({ pool: database.pool });
+		await add([candidate(eventNamed("event-1"), 1)]);
+		const deadLetterOfReport: Array<string | undefined> = [];
+
+		for (let report = 1; report <= 10; report++) {
+			const deadLetter = await outbox.markFailed(
+				{ dispatchId: "event-1" },
+				failedWithoutDelay("the broker is down"),
+			);
+			deadLetterOfReport.push(deadLetter?.dispatchId);
+		}
+
+		expect(deadLetterOfReport).toEqual([
+			...Array.from({ length: 9 }, () => undefined),
+			"event-1",
+		]);
+		await teardown();
+	});
+
 	describe("the records of a removed aggregate", () => {
 		const removed = { aggregateType: "Thing", aggregateId: "a-1" };
 		const recordsOf = async (database: IsolatedSchema, aggregateId: string) => {
@@ -418,7 +519,10 @@ describe("PgOutbox", () => {
 			const { add, database, outbox, scope, teardown } = await openOutbox();
 			await add([candidate(eventNamed("event-1"), 1)]);
 			for (let attempt = 0; attempt < ATTEMPT_CEILING; attempt++) {
-				await outbox.markFailed({ dispatchId: "event-1" }, new Error("poison"));
+				await outbox.markFailed(
+					{ dispatchId: "event-1" },
+					failedWithoutDelay("poison"),
+				);
 			}
 			await scope.transactional((tx) => outbox.endEventSources([removed], tx));
 
@@ -695,19 +799,40 @@ describe("PgOutbox", () => {
 			},
 		);
 
-		it("retries a failed record when its lease ends, and counts the attempt", async () => {
+		it("holds back a failed record for its redelivery delay and not for its lease", async () => {
 			const { add, outbox, teardown } = await openOutbox({
-				claim: { leaseMs: 500 },
+				claim: { leaseMs: 60_000 },
 			});
 			await add([candidate(eventNamed("event-1"))]);
 			const claimed = await claimOne(outbox);
 
-			await outbox.markFailed(claimed, new Error("the broker is down"));
+			await outbox.markFailed(claimed, {
+				error: new Error("the broker is down"),
+				redeliveryDelayMs: 500,
+			});
 
 			expect(await outbox.getPending(10)).toEqual([]);
 			await expect
 				.poll(() => outbox.getPending(10), { timeout: 3_000 })
 				.toMatchObject([{ dispatchId: "event-1", attempts: 1 }]);
+			await teardown();
+		});
+
+		it("returns a failed record without a redelivery delay before its lease ends", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			const claimed = await claimOne(outbox);
+
+			await outbox.markFailed(
+				claimed,
+				failedWithoutDelay("the broker is down"),
+			);
+
+			expect(await outbox.getPending(10)).toMatchObject([
+				{ dispatchId: "event-1", attempts: 1 },
+			]);
 			await teardown();
 		});
 
@@ -798,7 +923,7 @@ describe("PgOutbox", () => {
 			await new Promise((resolve) => setTimeout(resolve, 20));
 			await otherDispatcher.getPending(10);
 
-			await outbox.markFailed(replaced, new Error("the late failure"));
+			await outbox.markFailed(replaced, failedWithoutDelay("the late failure"));
 
 			expect(await otherDispatcher.getPending(10)).toEqual([]);
 			await teardown();
@@ -824,7 +949,7 @@ describe("PgOutbox", () => {
 
 			const deadLetter = await lateDispatcher.markFailed(
 				replaced,
-				new Error("the late failure"),
+				failedWithoutDelay("the late failure"),
 			);
 
 			expect(held.map((r) => r.dispatchId)).toEqual(["event-1"]);
@@ -842,7 +967,10 @@ describe("PgOutbox", () => {
 			const claimed = await claimOne(outbox);
 			await new Promise((resolve) => setTimeout(resolve, 20));
 
-			await outbox.markFailed(claimed, new Error("the broker is down"));
+			await outbox.markFailed(
+				claimed,
+				failedWithoutDelay("the broker is down"),
+			);
 
 			expect(await outbox.getPending(10)).toMatchObject([
 				{ dispatchId: "event-1", attempts: 1 },
@@ -859,7 +987,7 @@ describe("PgOutbox", () => {
 
 			const report = outbox.markFailed(
 				{ dispatchId: "event-1" },
-				new Error("the broker is down"),
+				failedWithoutDelay("the broker is down"),
 			);
 
 			await expect(report).rejects.toThrow(
@@ -1180,7 +1308,7 @@ describe("PgOutbox.addForDeliveryByCaller", () => {
 
 		const deadLetter = await outbox.markFailed(
 			{ dispatchId: "event-1" },
-			new Error("late"),
+			failedWithoutDelay("late"),
 		);
 
 		expect(deadLetter).toBeUndefined();

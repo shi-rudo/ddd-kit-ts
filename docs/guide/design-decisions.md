@@ -655,6 +655,50 @@ that says so moves with it: a concurrency conflict whose reason is
 `version_unchanged` reports `retryable: false`, so a caller that reads
 `retryable` needs no knowledge of the reason at all.
 
+## A failed delivery waits in the store for a growing delay
+
+A delivery fails for one of two reasons. The record is a poison record, or a
+dependency of the sink is down. A poison record must go to the dead letters,
+because the later records of its source wait behind it. A record in an outage
+must wait, because the first attempt after the outage delivers it. The error
+frequently does not show which reason applies. Three decisions follow.
+
+**The store keeps a redelivery delay for each counted failure.** The
+dispatcher passes the delay with the failure report, and the delay doubles
+with each attempt of the record. The poll holds back the record and the later
+records of its source until the delay ends. The alternative is a pause of
+the poll loop. That pause stops every source for one record, a restart loses
+it, and a second dispatcher does not know it. The deadline processor
+postpones a deadline after each failed delivery, also after a transient
+failure. The outbox dispatcher stores no delay for a transient failure.
+
+**The defaults give an outage 511 seconds.** The attempt ceiling is 10, and
+the nine delays go from 1 second to 256 seconds. A restart or a failover of a
+broker usually ends in that time. A poison record still reaches the dead
+letters in less than 11 minutes. The cost is a later alert for the poison
+record. A lower ceiling gives an earlier alert and a shorter time for an
+outage: a ceiling of 5 gives 15 seconds.
+
+**The default classifier reads the connection codes of the platform.** An
+error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
+`EHOSTUNREACH`, or `ENETUNREACH` is transient and counts no attempt. The
+runtime sets these codes, and each one states that the connection failed. An
+unmapped error stays unknown and counts, so a failure that the kit cannot
+read has a limit. The cost: a record that makes the peer close the connection
+each time never reaches the dead letters, and it has no redelivery delay. An
+outbox that does not claim its records returns that record first at each
+poll, so every later record of every source waits. The age of the oldest
+pending record shows that case.
+
+The classifier reads no marker of a client library, for example `$retryable`
+of the AWS SDK or `retriable` of KafkaJS. Such a marker states the retry
+policy of the client. Its shape and its default are different for each
+library, and the kit cannot test a library that it does not depend on. The
+application knows its client. So the application names these errors in
+`classifyFailure`.
+[Dispatch Tracking And Dead Letters](./outbox.md#dispatch-tracking-and-dead-letters)
+shows how.
+
 ## The kit is small on purpose
 
 The kit is not trying to be a full application framework.

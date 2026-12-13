@@ -184,16 +184,27 @@ dispatchers can run at once. A poll holds back a later event of an aggregate whi
 an earlier one is claimed or locked by another statement, so the order per
 aggregate stays. Choose a lease longer
 than one delivery: a record returns to the other dispatchers when its lease ends,
-and it is then delivered twice. A record whose delivery failed also waits for the
-end of its lease.
+and it is then delivered twice.
+
+`markFailed` counts a failed delivery and holds back the record for the
+redelivery delay of the failure report. The column `deliverable_at` keeps the
+end of the delay, by the clock of the database. Until that time, a poll holds
+back the record and the later events of its aggregate. It returns the events of
+the other aggregates, and a record that it holds back does not count against
+its limit. With `claim`, the report also ends the claim of the record, so the
+delay decides when the record returns, and not the lease. A failed record
+without a report, for example after a transient failure, waits for the end of
+its lease.
 
 Each claim gives its record a new `claimToken`. `markFailed` counts a failure
 only for the newest claim of a record. So a dispatcher whose delivery outlasted
 its lease cannot dead-letter a record that another dispatcher holds. A requeue
 ends the claim of a record, so a late failure report does not count against the
-fresh attempts. Pass `markFailed` the record that `getPending` returned. A
-report without a string `dispatchId` throws a `TypeError`. With `claim`, a
-report without a `claimToken` throws a `TypeError` too.
+fresh attempts. A requeue also ends the redelivery delay. Pass `markFailed` the
+record that `getPending` returned. A report without a string `dispatchId`
+throws a `TypeError`. With `claim`, a report without a `claimToken` throws a
+`TypeError` too. A report whose `redeliveryDelayMs` is not a finite number of at least `0`
+throws a `RangeError`. A rejected report counts no attempt.
 
 The claims of all dispatchers run one after another, each in a short
 transaction at READ COMMITTED. A dispatcher deadline cancels a poll in the

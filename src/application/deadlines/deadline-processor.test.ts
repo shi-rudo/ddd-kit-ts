@@ -1659,4 +1659,144 @@ describe("DeadlineProcessor", () => {
 			fastProcessor({ store, handler, redeliveryDelayMs: 3_600_001 }),
 		).toThrow(RangeError);
 	});
+
+	it("dead-letters a deadline that always fails 511 seconds after its first attempt, with all defaults", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const store = new InMemoryDeadlineStore<Payload>();
+		await store.schedule({
+			processName: "s",
+			key: "sick",
+			dueAt: new Date(),
+			payload: { kind: "sick" },
+		});
+		const startedAt = Date.now();
+		const deadLetteredAfterMs: number[] = [];
+		const processor = new DeadlineProcessor<Payload>({
+			store,
+			handler: () => {
+				throw new Error("dependency unavailable");
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => deadLetteredAfterMs.push(Date.now() - startedAt),
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(600_000);
+
+			// The nine redelivery delays from 1 to 256 seconds add up to 511
+			// seconds. Each attempt waits for the next poll, at most 250 ms.
+			expect(deadLetteredAfterMs).toHaveLength(1);
+			expect(deadLetteredAfterMs[0]).toBeGreaterThanOrEqual(511_000);
+			expect(deadLetteredAfterMs[0]).toBeLessThan(511_000 + 9 * 250);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it("dead-letters nothing in an outage of 60 seconds and delivers the deadline after it, with all defaults and the shortest jitter", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0);
+		const store = new InMemoryDeadlineStore<Payload>();
+		await store.schedule({
+			processName: "s",
+			key: "waits",
+			dueAt: new Date(),
+			payload: { kind: "waits" },
+		});
+		const outageEndsAt = Date.now() + 60_000;
+		const handled: string[] = [];
+		const processor = new DeadlineProcessor<Payload>({
+			store,
+			handler: (deadline) => {
+				if (Date.now() < outageEndsAt) {
+					throw new Error("dependency unavailable");
+				}
+				handled.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+			const deadLettersAtTheEndOfTheOutage = await store.deadLetters();
+			await vi.advanceTimersByTimeAsync(60_000);
+
+			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
+			expect(handled).toEqual(["waits"]);
+			expect(await store.deadLetters()).toEqual([]);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it("dead-letters nothing while the handler fails with a refused connection for 20 minutes, and delivers the deadline after it, with all defaults", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const store = new InMemoryDeadlineStore<Payload>();
+		await store.schedule({
+			processName: "s",
+			key: "waits",
+			dueAt: new Date(),
+			payload: { kind: "waits" },
+		});
+		const outageEndsAt = Date.now() + 1_200_000;
+		const handled: string[] = [];
+		const processor = new DeadlineProcessor<Payload>({
+			store,
+			handler: (deadline) => {
+				if (Date.now() < outageEndsAt) {
+					throw new TypeError("fetch failed", {
+						cause: Object.assign(
+							new Error("connect ECONNREFUSED 127.0.0.1:5672"),
+							{ code: "ECONNREFUSED" },
+						),
+					});
+				}
+				handled.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(1_200_000);
+			const deadLettersAtTheEndOfTheOutage = await store.deadLetters();
+			const handledAtTheEndOfTheOutage = [...handled];
+			// The postponement that the outage left ends 2047 seconds after
+			// the first delivery.
+			await vi.advanceTimersByTimeAsync(900_000);
+
+			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
+			expect(handledAtTheEndOfTheOutage).toEqual([]);
+			expect(handled).toEqual(["waits"]);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
 });

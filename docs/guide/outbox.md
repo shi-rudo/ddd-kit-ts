@@ -415,7 +415,7 @@ import { InMemoryOutbox } from "@shirudo/ddd-kit/testing";
 type OrderCreated = DomainEvent<"OrderCreated", { orderId: string }>;
 
 const outbox = new InMemoryOutbox<OrderCreated>({
-  maxDeliveryAttempts: 5,
+  maxDeliveryAttempts: 10,
   maxRecords: 10_000,
   maxSources: 50_000,
   maxRetainedDispatchedEventIds: 10_000,
@@ -499,6 +499,15 @@ The dispatcher has a narrow contract:
 - It dispatches sequentially in the order of `getPending`: the commit order
   within each event source.
 - It stops the batch on the first delivery failure.
+- With a tracking outbox, it gives each counted failure a redelivery delay.
+  The outbox holds back the record and the later records of its source until
+  the delay ends. The records of the other sources flow at the next poll.
+  [Dispatch Tracking And Dead Letters](#dispatch-tracking-and-dead-letters)
+  has the delays and the time to a dead letter.
+- After a failed cycle, `run()` pauses for the failure backoff. It starts at
+  `baseDelayMs` (50 ms by default) and doubles for each failed cycle in a
+  row, up to `maxDelayMs` (5 seconds by default). A failure that counts no
+  attempt has no redelivery delay, so the failure backoff is its only pace.
 - It aborts each sink through its `ExecutionContext` after `deliveryTimeoutMs`
   (30 seconds by default). A sink that ignores the signal cannot keep the
   dispatcher pending, but its foreign I/O can continue as zombie work. With a
@@ -550,6 +559,12 @@ The next pass runs with the signal of the first call that waits for it. The
 signal of each other call ends only the wait of that call, and that call
 then resolves with `"stopped"`.
 
+A `drainOnce()` call with a counted failure returns `"stopped"`. A later
+call before the end of the redelivery delay does not get the record, and it
+can return `"drained"`. So `"drained"` states that no record is deliverable
+now. It does not state that the outbox is empty. Call `drainOnce()` on a
+schedule, because the record that waits needs a later call.
+
 ## Dispatch Tracking And Dead Letters
 
 A plain `Outbox` can retry forever. That may be acceptable in tests, but it
@@ -559,11 +574,20 @@ record behind it.
 Use `DispatchTrackingOutbox` when you run a poller:
 
 ```ts
+interface TrackedOutboxRecord<Evt extends AnyDomainEvent>
+  extends OutboxRecord<Evt> {
+  attempts: number;
+}
+
 interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
   extends Outbox<Evt, TCtx> {
+  getPending(
+    limit?: number,
+    context?: ExecutionContext,
+  ): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>>;
   markFailed(
     record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
-    error?: unknown,
+    failure: FailedOutboxDelivery,
     context?: ExecutionContext,
   ): Promise<DeadLetterRecord<Evt> | undefined>;
   deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>>;
@@ -581,6 +605,35 @@ record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
 required `onDeadLetter` observer emit a low-latency alarm without scanning the
 whole set.
+
+The failure report is a `FailedOutboxDelivery`: the `error` and a
+`redeliveryDelayMs`. While the record stays pending, the store holds it back
+until the delay ends, by the clock of the store. The poll holds back the
+later records of that source too. The records of the other sources flow.
+
+The dispatcher computes the delay. After the first counted failure of a
+record, the delay is `redeliveryDelayMs` (1 second by default). It doubles
+for each earlier attempt of the record, up to `maxRedeliveryDelayMs` (1 hour
+by default). Each delay has a jitter of 20 percent in each direction. The
+dispatcher reads the earlier attempts from `attempts`, so each pending
+record of a tracking outbox has that count.
+
+The ceiling and the delays give the time from the first attempt to the dead
+letter. A record that fails each time gets that time. An outage that the
+classifier does not read as transient gets the same time. With the default
+delays:
+
+| `maxDeliveryAttempts` | Time to the dead letter |
+| --- | --- |
+| 5 | 15 seconds |
+| 8 | 127 seconds |
+| 10 (default) | 511 seconds, about 8.5 minutes |
+| 13 | 4095 seconds, about 68 minutes |
+
+The jitter changes each time by at most 20 percent. Above 13 attempts, each
+attempt adds 1 hour. Set the ceiling for the longest outage that must not
+move a record to the dead letters. The cost is a later alert for a poison
+record, and the later records of its source wait for that time.
 
 Dead-lettering is a trade-off. Once the poison record leaves the pending set,
 later records can flow again, but strict ordering for that aggregate has been
@@ -625,8 +678,11 @@ const dispatcher = new OutboxDispatcher({
 classifier replaces the default rule. So give each error that it does not
 name to `classifyDeliveryFailure`, which is the default rule. It
 walks the error cause chain, and the nearest marker decides: native
-`TimeoutError` and `retryable: true` are transient, while `retryable: false`
-is permanent. Unmapped errors remain unknown. A sink that runs a unit of work
+`TimeoutError`, `retryable: true`, and a connection code of the platform are
+transient, while `retryable: false` is permanent. The connection codes are
+`ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
+`EHOSTUNREACH`, and `ENETUNREACH`, in the `code` property of an error.
+Unmapped errors remain unknown. A sink that runs a unit of work
 can reject with a `CommitError` or a `RollbackError`. Each takes its marker
 from its cause, so a commit that failed with a retryable conflict is
 transient. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
@@ -635,6 +691,23 @@ budget expires follows the classifier. If a custom classifier throws or returns 
 original delivery error remains the primary error, the failure counts as
 unknown, and `onDispatchError` receives a third assessment argument containing
 `classifierError`.
+
+The default rule reads no marker of a client library. Such a marker states
+the retry policy of that client, and each library gives it another shape and
+another default. For example, the AWS SDK sets the object `$retryable`.
+KafkaJS sets the boolean `retriable`, which defaults to `true`. So an outage
+that the client reports with its own error is unknown, and it counts. Name
+these errors in `classifyFailure`, as the example shows. As an alternative,
+let the sink wrap them in an error with `retryable`.
+
+Return `"transient"` only for a failure that does not come from the record.
+A record that fails as transient each time never reaches the dead letters,
+and the store keeps no redelivery delay for it. Each of its failures ends the
+pass. An outbox that does not claim its records returns that record first at
+each poll, so every later record of every source waits. An outbox that claims
+its records keeps that record and the rest of its batch until the claim ends.
+In that time, the dispatcher delivers the records of the other sources. The
+age of the oldest pending record shows this case.
 
 The former boolean `countsTowardCeiling` option is removed in v3. Migrate its
 `false` branch to `"transient"`, its `true` branch to `"permanent"`, and return
@@ -956,12 +1029,18 @@ Use this checklist before calling an outbox production-ready:
   records, contradictory receipts reject, and repeated `markDispatched` calls
   are safe.
 - Dispatch tracking: poison records have bounded retries and dead-lettering.
+- Attempt ceiling: with `maxDeliveryAttempts` and the redelivery delays, the
+  time to a dead letter is longer than a usual outage of the sink.
+- Failure classification: `classifyFailure` names the outage errors of the
+  client library as transient and the rejected messages as permanent.
 - Alerting: the required observers expose poll, dispatch, ack, and immediate
   dead-letter transitions; durable monitoring also reconciles
   `deadLetters()` and tracks oldest pending age.
 - Consumer dedup: every subscriber tolerates at-least-once delivery.
 - Shutdown: `run(signal)` receives the runtime stop signal, or `drainOnce` is
   bounded by a deadline.
+- Schedule: a runtime without `run` calls `drainOnce` on a schedule, so a
+  record that waits for its redelivery delay gets a later pass.
 
 ## Which Piece Do I Need?
 

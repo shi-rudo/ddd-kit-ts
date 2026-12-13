@@ -1,0 +1,112 @@
+import { describe, expect, it } from "vitest";
+import { MAX_TIMER_DELAY_MS } from "../validate";
+import { createRedeliveryDelay } from "./redelivery-delay";
+
+describe("createRedeliveryDelay", () => {
+	it("starts at 1 second and doubles for each earlier failure by default", () => {
+		const redeliveryDelay = createRedeliveryDelay("Loop", {
+			random: () => 0.5,
+		});
+
+		const delays = [0, 1, 2, 8].map(redeliveryDelay);
+
+		expect(delays).toEqual([1_000, 2_000, 4_000, 256_000]);
+	});
+
+	it("stops the growth at 1 hour by default", () => {
+		const redeliveryDelay = createRedeliveryDelay("Loop", {
+			random: () => 0.5,
+		});
+
+		const delays = [11, 12, 40].map(redeliveryDelay);
+
+		expect(delays).toEqual([2_048_000, 3_600_000, 3_600_000]);
+	});
+
+	it("grows from redeliveryDelayMs up to maxRedeliveryDelayMs", () => {
+		const redeliveryDelay = createRedeliveryDelay("Loop", {
+			redeliveryDelayMs: 300,
+			maxRedeliveryDelayMs: 1_000,
+			random: () => 0.5,
+		});
+
+		const delays = [0, 1, 2].map(redeliveryDelay);
+
+		expect(delays).toEqual([300, 600, 1_000]);
+	});
+
+	it("gives a delay that does not grow when the two options are equal", () => {
+		const redeliveryDelay = createRedeliveryDelay("Loop", {
+			redeliveryDelayMs: 500,
+			maxRedeliveryDelayMs: 500,
+			random: () => 0.5,
+		});
+
+		const delays = [0, 5].map(redeliveryDelay);
+
+		expect(delays).toEqual([500, 500]);
+	});
+
+	it("applies a jitter of 20 percent in each direction", () => {
+		const shortest = createRedeliveryDelay("Loop", { random: () => 0 });
+		const longest = createRedeliveryDelay("Loop", { random: () => 0.999 });
+
+		const delays = [shortest(0), longest(0)];
+
+		expect(delays).toEqual([800, 1_200]);
+	});
+
+	it("rejects a redeliveryDelayMs above maxRedeliveryDelayMs", () => {
+		const create = () =>
+			createRedeliveryDelay("Loop", {
+				redeliveryDelayMs: 2_000,
+				maxRedeliveryDelayMs: 1_000,
+			});
+
+		expect(create).toThrow(
+			new RangeError(
+				"Loop: redeliveryDelayMs (2000) must not be above maxRedeliveryDelayMs (1000)",
+			),
+		);
+	});
+
+	it("names the default redeliveryDelayMs as the default in the error", () => {
+		const create = () =>
+			createRedeliveryDelay("Loop", { maxRedeliveryDelayMs: 500 });
+
+		expect(create).toThrow(
+			new RangeError(
+				"Loop: redeliveryDelayMs (1000, the default) must not be above maxRedeliveryDelayMs (500)",
+			),
+		);
+	});
+
+	it("names the default maxRedeliveryDelayMs as the default in the error", () => {
+		const create = () =>
+			createRedeliveryDelay("Loop", { redeliveryDelayMs: 7_200_000 });
+
+		expect(create).toThrow(
+			new RangeError(
+				"Loop: redeliveryDelayMs (7200000) must not be above maxRedeliveryDelayMs (3600000, the default)",
+			),
+		);
+	});
+
+	it.each([
+		["redeliveryDelayMs", { redeliveryDelayMs: -1 }, -1],
+		["redeliveryDelayMs", { redeliveryDelayMs: Number.NaN }, Number.NaN],
+		[
+			"maxRedeliveryDelayMs",
+			{ maxRedeliveryDelayMs: Number.POSITIVE_INFINITY },
+			Number.POSITIVE_INFINITY,
+		],
+	])("rejects a %s that no timer can wait for", (field, options, value) => {
+		const create = () => createRedeliveryDelay("Loop", options);
+
+		expect(create).toThrow(
+			new RangeError(
+				`Loop: ${field} must be a finite number of milliseconds from 0 to ${MAX_TIMER_DELAY_MS}, got ${value}`,
+			),
+		);
+	});
+});

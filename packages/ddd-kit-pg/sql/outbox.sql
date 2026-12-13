@@ -22,6 +22,8 @@ CREATE TABLE ddd_kit_outbox (
 	claimed_until timestamptz,
 	-- The claim token of a record. Each claim adds 1.
 	claim_count bigint NOT NULL DEFAULT 0,
+	-- The end of the redelivery delay. A poll holds back the record before it.
+	deliverable_at timestamptz,
 	dispatched_at timestamptz,
 	UNIQUE (aggregate_type, aggregate_id, aggregate_version, commit_sequence)
 );
@@ -30,10 +32,16 @@ CREATE INDEX ddd_kit_outbox_pending
 	ON ddd_kit_outbox (position)
 	WHERE status = 'pending';
 
--- The claim checks the earlier pending events of a source.
+-- A poll checks the earlier pending events of a source.
 CREATE INDEX ddd_kit_outbox_pending_source
 	ON ddd_kit_outbox (aggregate_type, aggregate_id, position)
 	WHERE status = 'pending';
+
+-- A poll looks for a record of the source with a redelivery delay. Few
+-- records have one, so the poll reads this index and not the backlog.
+CREATE INDEX ddd_kit_outbox_delayed
+	ON ddd_kit_outbox (aggregate_type, aggregate_id, position)
+	WHERE status = 'pending' AND deliverable_at IS NOT NULL;
 
 CREATE INDEX ddd_kit_outbox_dead
 	ON ddd_kit_outbox (position)

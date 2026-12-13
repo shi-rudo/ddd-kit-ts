@@ -5,6 +5,7 @@ import type { EventCommitCandidate } from "../messaging/committed-event";
 import type {
 	DeadLetterRecord,
 	DispatchTrackingOutbox,
+	FailedOutboxDelivery,
 	Outbox,
 	OutboxRecord,
 } from "../messaging/outbox/ports";
@@ -22,6 +23,9 @@ import {
 	gatedContractTest,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
+
+/** A record with this redelivery delay waits for longer than a run of the suite. */
+const REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS = 60 * 60 * 1000;
 
 /** One contract test; bind with `(test.skipped ? it.skip : it)(test.name, test.run)`. */
 export type OutboxContractTest = ContractTest;
@@ -94,6 +98,11 @@ export interface OutboxContractEnvironment<Evt extends AnyDomainEvent> {
  * prove the rules of the port for polls that run at the same time: a
  * generic suite cannot prove concurrency portably. If you run more than
  * one dispatcher, test concurrent polls in the suite of your adapter.
+ *
+ * Note on time: one test of a `DispatchTrackingOutbox` reports a failure
+ * with a redelivery delay of 1 ms and then polls for up to 2 s of real
+ * time. The outbox of the harness must measure the delay with a clock that
+ * runs.
  */
 export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	createEnvironment(): Promise<OutboxContractEnvironment<Evt>>;
@@ -112,9 +121,10 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * the suite then leaves out the dispatch-tracking tests, because they do
 	 * not apply. The suite fails when the value is present for a plain
 	 * `Outbox` or absent for a `DispatchTrackingOutbox`. With a
-	 * ceiling of 1 the tests that observe the attempts of a pending record
-	 * (attempts surfacing, a requeue of a pending record) are marked skipped
-	 * too: they need a record that survives one failure.
+	 * ceiling of 1 the tests that observe a failed record that stays pending
+	 * (attempts surfacing, the four tests of a redelivery delay, a requeue of
+	 * a pending record) are marked skipped too: they need a record that
+	 * survives one failure.
 	 */
 	failuresToDeadLetter?: number;
 
@@ -138,9 +148,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * records for competing dispatchers (lease, visibility timeout, row
 	 * lock), as the port sanctions. Every test that re-polls records a
 	 * previous poll returned without resolving them
-	 * (head stability, re-ack non-disturbance, attempts surfacing, a failure
-	 * report for a replaced claim, a requeue of a pending record) ends the
-	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
+	 * (head stability, re-ack non-disturbance, attempts surfacing, the four
+	 * tests of a redelivery delay, a failure report for a replaced claim, a
+	 * requeue of a pending record) ends the claims with {@link OutboxContractEnvironment.expireClaims} before the
 	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
 	 * skipped. Four tests apply only with this declaration: the failure
 	 * report for a replaced claim, the failure report after the end of a
@@ -835,6 +845,15 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 	// declaration check ties it to the declared ceiling. `attemptCeiling` is
 	// only read inside the tracking tests, which exist only with a ceiling.
 	const attemptCeiling = harness.failuresToDeadLetter ?? 0;
+	// With a ceiling of 1, the first failure report dead-letters the record.
+	const survivesOneFailureGate = {
+		capability: "failuresToDeadLetter >= 2",
+		satisfiedBy: attemptCeiling >= 2,
+	};
+	const failedWithoutDelay = (message: string): FailedOutboxDelivery => ({
+		error: new Error(message),
+		redeliveryDelayMs: 0,
+	});
 	const whenTracking = (test: ContractTest): ContractTest[] =>
 		applicableContractTests(trackingEnabled, test);
 	tests.push(
@@ -846,30 +865,24 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 			// the re-poll, exactly as the port requires).
 			gatedContractTest(
 				claimExpiryGate,
-				gatedContractTest(
-					{
-						capability: "failuresToDeadLetter >= 2",
-						satisfiedBy: attemptCeiling >= 2,
-					},
-					{
-						name: "markFailed increments attempts surfaced on pending records",
-						run: inEnv(async (env) => {
-							const outbox = env.outbox;
-							assertTrackingOutbox(outbox);
-							await env.addCommitted(commit([harness.createEvent(1)]));
-							const [record] = await outbox.getPending(1);
-							assert(record !== undefined, "expected a pending record");
-							await outbox.markFailed(record, new Error("boom"));
-							await expireClaims(env);
-							const [after] = await outbox.getPending(1);
-							assertEqual(
-								after?.attempts,
-								1,
-								"attempts must be surfaced on the record after markFailed",
-							);
-						}),
-					},
-				),
+				gatedContractTest(survivesOneFailureGate, {
+					name: "markFailed increments attempts surfaced on pending records",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						await env.addCommitted(commit([harness.createEvent(1)]));
+						const [record] = await outbox.getPending(1);
+						assert(record !== undefined, "expected a pending record");
+						await outbox.markFailed(record, failedWithoutDelay("boom"));
+						await expireClaims(env);
+						const [after] = await outbox.getPending(1);
+						assertEqual(
+							after?.attempts,
+							1,
+							"attempts must be surfaced on the record after markFailed",
+						);
+					}),
+				}),
 			),
 		),
 		...whenTracking({
@@ -884,7 +897,10 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				assert(poison !== undefined, "expected a pending record");
 				let transition: DeadLetterRecord<Evt> | undefined;
 				for (let i = 0; i < attemptCeiling; i++) {
-					const current = await outbox.markFailed(poison, new Error("poison"));
+					const current = await outbox.markFailed(
+						poison,
+						failedWithoutDelay("poison"),
+					);
 					if (i < attemptCeiling - 1) {
 						assertEqual(
 							current,
@@ -905,7 +921,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					"the returned transition must carry the final attempt count",
 				);
 				assertEqual(
-					await outbox.markFailed(poison, new Error("late")),
+					await outbox.markFailed(poison, failedWithoutDelay("late")),
 					undefined,
 					"a late failure report must not repeat the dead-letter transition",
 				);
@@ -937,12 +953,12 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				await outbox.markDispatched([record.dispatchId]);
-				await outbox.markFailed(record, new Error("late report"));
+				await outbox.markFailed(record, failedWithoutDelay("late report"));
 				// The port lets an adapter that claims reject a report without a
 				// token, so the unknown id comes with the token of a claim.
 				await outbox.markFailed(
 					{ ...record, dispatchId: "no-such-id" },
-					new Error("unknown"),
+					failedWithoutDelay("unknown"),
 				);
 				assertEqual(
 					(await outbox.getPending(10)).length,
@@ -953,6 +969,190 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					(await outbox.deadLetters()).length,
 					0,
 					"late or unknown failure reports must not dead-letter anything",
+				);
+			}),
+		}),
+		...whenTracking(
+			gatedContractTest(
+				claimExpiryGate,
+				gatedContractTest(survivesOneFailureGate, {
+					name: "getPending holds back a failed record while its redelivery delay runs",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						await env.addCommitted(commit([harness.createEvent(1)]));
+						const [record] = await outbox.getPending(1);
+						assert(record !== undefined, "expected a pending record");
+
+						await outbox.markFailed(record, {
+							error: new Error("boom"),
+							redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+						});
+						await expireClaims(env);
+
+						assertEqual(
+							(await outbox.getPending(10)).length,
+							0,
+							"a poll must not return a failed record before its redelivery delay ends",
+						);
+					}),
+				}),
+			),
+		),
+		...whenTracking(
+			gatedContractTest(
+				claimExpiryGate,
+				gatedContractTest(survivesOneFailureGate, {
+					name: "getPending returns a failed record after its redelivery delay ends",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						await env.addCommitted(commit([harness.createEvent(1)]));
+						const [record] = await outbox.getPending(1);
+						assert(record !== undefined, "expected a pending record");
+
+						await outbox.markFailed(record, {
+							error: new Error("boom"),
+							redeliveryDelayMs: 1,
+						});
+
+						let returned: OutboxRecord<Evt> | undefined;
+						for (let poll = 0; poll < 200 && returned === undefined; poll++) {
+							await new Promise((resolve) => setTimeout(resolve, 10));
+							await expireClaims(env);
+							[returned] = await outbox.getPending(1);
+						}
+						assertEqual(
+							returned?.dispatchId,
+							record.dispatchId,
+							"a poll must return a failed record after its redelivery delay ends",
+						);
+					}),
+				}),
+			),
+		),
+		...whenTracking(
+			gatedContractTest(
+				claimExpiryGate,
+				gatedContractTest(survivesOneFailureGate, {
+					name: "getPending holds back a later record of a source while an earlier record waits for its redelivery delay",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						// The layout of the held-source test of a claim: a hold that reads
+						// only the direct predecessor, or only the aggregate version,
+						// returns one of the later records.
+						const earliest = harness.createEvent(1);
+						const sameCommit = harness.createEvent(2);
+						const laterCommit = harness.createEvent(3);
+						await env.addCommitted(commit([earliest, sameCommit], 1));
+						await env.addCommitted(commit([laterCommit], 2));
+						const laterEventIds = [sameCommit.eventId, laterCommit.eventId];
+						const [failed] = await outbox.getPending(1);
+						assertEqual(
+							failed?.event.eventId,
+							earliest.eventId,
+							"the first poll must return the earliest record of the source",
+						);
+						assert(failed !== undefined, "expected a pending record");
+
+						await outbox.markFailed(failed, {
+							error: new Error("boom"),
+							redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+						});
+						await expireClaims(env);
+
+						const whileDelayed = await outbox.getPending(10);
+						assert(
+							!whileDelayed.some((record) =>
+								laterEventIds.includes(record.event.eventId),
+							),
+							"a poll must not return a later record of a source while an earlier record waits for its redelivery delay",
+						);
+					}),
+				}),
+			),
+		),
+		...whenTracking(
+			gatedContractTest(
+				claimExpiryGate,
+				gatedContractTest(survivesOneFailureGate, {
+					name: "a redelivery delay does not hold back the record of another source",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						const otherSource: AggregateIdentity = {
+							aggregateType: "ContractAggregate",
+							aggregateId: "other-contract-aggregate",
+						};
+						const ofOtherSource = harness.createEvent(3);
+						await env.addCommitted(commit([harness.createEvent(1)], 1));
+						await env.addCommitted(commit([harness.createEvent(2)], 2));
+						const [failed] = await outbox.getPending(1);
+						assert(failed !== undefined, "expected a pending record");
+
+						await outbox.markFailed(failed, {
+							error: new Error("boom"),
+							redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+						});
+						await env.addCommitted(commit([ofOtherSource], 1, otherSource));
+						await expireClaims(env);
+
+						// A limit of 1: a poll that counts the two records of the first
+						// source against its limit returns nothing.
+						const [whileDelayed] = await outbox.getPending(1);
+						assertEqual(
+							whileDelayed?.event.eventId,
+							ofOtherSource.eventId,
+							"a redelivery delay must not hold back the record of another source",
+						);
+					}),
+				}),
+			),
+		),
+		...whenTracking({
+			name: "markFailed rejects a failure report without a valid redelivery delay and counts no attempt",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+
+				for (const redeliveryDelayMs of [
+					undefined,
+					Number.NaN,
+					-1,
+					Number.POSITIVE_INFINITY,
+				]) {
+					const rejection = await captureRejection(
+						outbox.markFailed(record, {
+							error: new Error("boom"),
+							redeliveryDelayMs: redeliveryDelayMs as number,
+						}),
+					);
+					assert(
+						rejection !== undefined,
+						`markFailed must reject the redelivery delay ${String(redeliveryDelayMs)}`,
+					);
+				}
+
+				let transition: DeadLetterRecord<Evt> | undefined;
+				for (let i = 0; i < attemptCeiling; i++) {
+					assertEqual(
+						transition,
+						undefined,
+						"a rejected failure report must count no attempt",
+					);
+					transition = await outbox.markFailed(
+						record,
+						failedWithoutDelay("poison"),
+					);
+				}
+				assertEqual(
+					transition?.attempts,
+					attemptCeiling,
+					"a rejected failure report must count no attempt",
 				);
 			}),
 		}),
@@ -975,7 +1175,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 
 					for (let i = 0; i < attemptCeiling; i++) {
 						assertEqual(
-							await outbox.markFailed(replaced, new Error("late")),
+							await outbox.markFailed(replaced, failedWithoutDelay("late")),
 							undefined,
 							"a failure report for a replaced claim must not dead-letter the record",
 						);
@@ -983,7 +1183,10 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 
 					let transition: DeadLetterRecord<Evt> | undefined;
 					for (let i = 0; i < attemptCeiling; i++) {
-						transition = await outbox.markFailed(newest, new Error("poison"));
+						transition = await outbox.markFailed(
+							newest,
+							failedWithoutDelay("poison"),
+						);
 					}
 					assertEqual(
 						transition?.attempts,
@@ -1007,7 +1210,10 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 
 					let transition: DeadLetterRecord<Evt> | undefined;
 					for (let i = 0; i < attemptCeiling; i++) {
-						transition = await outbox.markFailed(record, new Error("poison"));
+						transition = await outbox.markFailed(
+							record,
+							failedWithoutDelay("poison"),
+						);
 					}
 
 					assertEqual(
@@ -1027,7 +1233,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record, new Error("poison"));
+					await outbox.markFailed(record, failedWithoutDelay("poison"));
 				}
 				await outbox.markDispatched([record.dispatchId]);
 				assertEqual(
@@ -1046,7 +1252,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record, new Error("poison"));
+					await outbox.markFailed(record, failedWithoutDelay("poison"));
 				}
 
 				await outbox.requeueDeadLetters([record.dispatchId]);
@@ -1088,13 +1294,38 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					);
 					transition = await outbox.markFailed(
 						requeued,
-						new Error("still poison"),
+						failedWithoutDelay("still poison"),
 					);
 				}
 				assertEqual(
 					transition?.attempts,
 					attemptCeiling,
 					"a requeued record must dead-letter again at the attempt ceiling",
+				);
+			}),
+		}),
+		...whenTracking({
+			name: "requeueDeadLetters ends the redelivery delay of the record",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+				for (let i = 0; i < attemptCeiling; i++) {
+					await outbox.markFailed(record, {
+						error: new Error("poison"),
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+				}
+
+				await outbox.requeueDeadLetters([record.dispatchId]);
+
+				const [requeued] = await outbox.getPending(1);
+				assertEqual(
+					requeued?.dispatchId,
+					record.dispatchId,
+					"a requeued record must return to pending without the redelivery delay of its last failure",
 				);
 			}),
 		}),
@@ -1109,13 +1340,19 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					const [beforeRequeue] = await outbox.getPending(1);
 					assert(beforeRequeue !== undefined, "expected a pending record");
 					for (let i = 0; i < attemptCeiling; i++) {
-						await outbox.markFailed(beforeRequeue, new Error("poison"));
+						await outbox.markFailed(
+							beforeRequeue,
+							failedWithoutDelay("poison"),
+						);
 					}
 					await outbox.requeueDeadLetters([beforeRequeue.dispatchId]);
 
 					for (let i = 0; i < attemptCeiling; i++) {
 						assertEqual(
-							await outbox.markFailed(beforeRequeue, new Error("late")),
+							await outbox.markFailed(
+								beforeRequeue,
+								failedWithoutDelay("late"),
+							),
 							undefined,
 							"a failure report for a claim that a requeue ended must not dead-letter the record",
 						);
@@ -1130,7 +1367,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					for (let i = 0; i < attemptCeiling; i++) {
 						transition = await outbox.markFailed(
 							requeued,
-							new Error("still poison"),
+							failedWithoutDelay("still poison"),
 						);
 					}
 					assertEqual(
@@ -1152,7 +1389,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record, new Error("poison"));
+					await outbox.markFailed(record, failedWithoutDelay("poison"));
 				}
 
 				await outbox.requeueDeadLetters([record.dispatchId]);
@@ -1179,7 +1416,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					const [record] = await outbox.getPending(1);
 					assert(record !== undefined, "expected a pending record");
 					for (let i = 0; i < attemptCeiling; i++) {
-						await outbox.markFailed(record, new Error("poison"));
+						await outbox.markFailed(record, failedWithoutDelay("poison"));
 					}
 					deadLetterIds.push(record.dispatchId);
 				}
@@ -1223,33 +1460,27 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 		...whenTracking(
 			gatedContractTest(
 				claimExpiryGate,
-				gatedContractTest(
-					{
-						capability: "failuresToDeadLetter >= 2",
-						satisfiedBy: attemptCeiling >= 2,
-					},
-					{
-						name: "requeueDeadLetters leaves the attempts of a pending record untouched",
-						run: inEnv(async (env) => {
-							const outbox = env.outbox;
-							assertTrackingOutbox(outbox);
-							await env.addCommitted(commit([harness.createEvent(1)]));
-							const [record] = await outbox.getPending(1);
-							assert(record !== undefined, "expected a pending record");
-							await outbox.markFailed(record, new Error("boom"));
+				gatedContractTest(survivesOneFailureGate, {
+					name: "requeueDeadLetters leaves the attempts of a pending record untouched",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						await env.addCommitted(commit([harness.createEvent(1)]));
+						const [record] = await outbox.getPending(1);
+						assert(record !== undefined, "expected a pending record");
+						await outbox.markFailed(record, failedWithoutDelay("boom"));
 
-							await outbox.requeueDeadLetters([record.dispatchId]);
-							await expireClaims(env);
+						await outbox.requeueDeadLetters([record.dispatchId]);
+						await expireClaims(env);
 
-							const [after] = await outbox.getPending(1);
-							assertEqual(
-								after?.attempts,
-								1,
-								"a repeated requeue must not reset the budget of a pending record",
-							);
-						}),
-					},
-				),
+						const [after] = await outbox.getPending(1);
+						assertEqual(
+							after?.attempts,
+							1,
+							"a repeated requeue must not reset the budget of a pending record",
+						);
+					}),
+				}),
 			),
 		),
 		...whenTracking({
@@ -1262,7 +1493,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				const [record] = await outbox.getPending(1);
 				assert(record !== undefined, "expected a pending record");
 				for (let i = 0; i < attemptCeiling; i++) {
-					await outbox.markFailed(record, new Error("poison"));
+					await outbox.markFailed(record, failedWithoutDelay("poison"));
 				}
 
 				const retry = env.addCommitted(original);

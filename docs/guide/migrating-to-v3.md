@@ -1951,7 +1951,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   cause of these two errors.
 - `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
   returned, in place of its `dispatchId`. The compiler reports each old call
-  and each old adapter. Pass the record: `markFailed(record, error)`. In a
+  and each old adapter. Pass the record: `markFailed(record, failure)`. In a
   call that the compiler does not check, the id in place of the record throws
   a `TypeError` in `InMemoryOutbox`. Add the same check to a custom adapter.
   Without the check, the adapter finds no record for that report and counts
@@ -1990,6 +1990,76 @@ The root entry no longer exports `capturePersistenceBaseline`,
   other poll, for example when a statement reads its snapshot before the
   other poll commits. Serialize the claims of an outbox, for example with one
   lock for each poll. Then test concurrent polls in the suite of your adapter.
+- `DispatchTrackingOutbox.markFailed` takes a failure report in place of the
+  error: `markFailed(record, { error, redeliveryDelayMs }, context?)`. The
+  type of the report is `FailedOutboxDelivery`. The compiler reports each old
+  call. It does not report an old adapter, because a parameter of the type
+  `unknown` accepts the report. Change each custom adapter:
+  - Read the error from `failure.error`.
+  - If `failure.redeliveryDelayMs` is not a finite number of at least `0`,
+    reject the call and count no attempt.
+  - While the record stays pending, hold it back for
+    `failure.redeliveryDelayMs`. Measure the delay with the clock of the
+    store, from the moment of the count. A poll must not return the record
+    before the delay ends. It must hold back the later records of that
+    source too, and it must return the records of the other sources. A
+    record that the poll holds back must not count against the limit of the
+    poll.
+  - At a requeue, end the delay.
+
+  A SQL adapter needs a column for the time at which the delay ends. The
+  outbox contract suite has a test for each rule. One test waits in real time
+  for a delay of 1 ms, so the outbox of the harness must use a clock that
+  runs. If your code calls `markFailed` and needs no delay, pass
+  `redeliveryDelayMs: 0`.
+- `OutboxDispatcher` passes a redelivery delay with each failure report. The
+  new option `redeliveryDelayMs` (default 1 second) is the delay after the
+  first counted failure of a record. The delay doubles for each earlier
+  attempt of the record, up to the new option `maxRedeliveryDelayMs`
+  (default 1 hour). The constructor throws a `RangeError` when
+  `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. Check these points:
+  - A record whose delivery failed returns later than before. A test that
+    waits for a retry or for a dead letter can set `redeliveryDelayMs: 0`.
+  - After a counted failure, `drainOnce` returns `"stopped"` one time. A
+    later call before the end of the delay does not get the record, and it
+    can return `"drained"`.
+  - The failure backoff of `run` (`baseDelayMs`, `maxDelayMs`) no longer
+    reads the attempts of the failed record. It grows one step for each
+    failed cycle. A transient failure and a plain `Outbox` get no redelivery
+    delay, so the failure backoff is their only pace.
+  - A tracking outbox must return `attempts` on each pending record, as the
+    outbox contract suite requires. Without a valid count, the dispatcher
+    reports a `TypeError` through `onDispatchError` and counts no attempt.
+- `DispatchTrackingOutbox.getPending` returns the new type
+  `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
+  a custom tracking adapter whose `getPending` declares `OutboxRecord` as
+  the type of its records. Declare `TrackedOutboxRecord` there, and set
+  `attempts` to the count of the failure reports of the record, `0` for a
+  record without a failure. A plain `Outbox` does not change.
+- `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
+  `InMemoryDeadlineStore`. Before, the default was 5. A store that sets the
+  option keeps its value. With the default redelivery delays, work that always
+  fails becomes a dead letter 511 seconds after its first attempt (409 to 613
+  seconds with jitter). Check these points:
+  - A test that counts the failures to a dead letter with the default must
+    count 10, or set the option.
+  - An alert on dead letters fires later than before. If you need the dead
+    letter earlier, set `maxDeliveryAttempts` or the redelivery delay options.
+- `classifyDeliveryFailure`, the default of `classifyFailure`, reads seven
+  connection codes of the platform as transient: `ECONNREFUSED`,
+  `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`, `EHOSTUNREACH`, and
+  `ENETUNREACH`. It reads the `code` property of the error and of each cause.
+  Before, such a failure was unknown and counted an attempt. Check these
+  points:
+  - Work whose delivery fails with one of these codes does not become a dead
+    letter. It stays pending until the connection works. The observers
+    `onDispatchError` and `onDeliveryError` get each failure with an
+    assessment of the kind `"transient"`. Alert on these reports.
+  - If a failure with one of these codes must count, wrap it in an error
+    with `retryable: false`. The nearest marker in the cause chain decides.
+    A custom `classifyFailure` can also return `"unknown"` for it.
+  - A failure without a listed code stays unknown, also `ENOTFOUND`. A sink
+    adapter maps the errors of its client library to `retryable`.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

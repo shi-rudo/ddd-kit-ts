@@ -156,6 +156,32 @@ describe("PgDeadlineStore", () => {
 		await database.teardown();
 	});
 
+	it("moves a deadline to the dead letters at the tenth failure report by default", async () => {
+		const { database, store } = await openStore();
+		await store.schedule({
+			processName: "saga",
+			key: "order-1",
+			dueAt: at,
+			payload: null,
+		});
+		const [due] = await store.due(at, 1);
+		const deadLetterOfReport: Array<string | undefined> = [];
+
+		for (let report = 1; report <= 10; report++) {
+			const deadLetter = await store.markFailed(
+				due?.deliveryId ?? "",
+				new Error("the broker is down"),
+			);
+			deadLetterOfReport.push(deadLetter?.key);
+		}
+
+		expect(deadLetterOfReport).toEqual([
+			...Array.from({ length: 9 }, () => undefined),
+			"order-1",
+		]);
+		await database.teardown();
+	});
+
 	it("rejects a payload that JSON does not keep and schedules nothing", async () => {
 		const { database, store } = await openStore();
 

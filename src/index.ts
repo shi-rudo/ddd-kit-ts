@@ -355,9 +355,11 @@ export {
 export type {
 	DeadLetterRecord,
 	DispatchTrackingOutbox,
+	FailedOutboxDelivery,
 	Outbox,
 	OutboxRecord,
 	OutboxWriter,
+	TrackedOutboxRecord,
 } from "./messaging/outbox/ports";
 // Persistence: repository, event store, snapshot store
 export type {

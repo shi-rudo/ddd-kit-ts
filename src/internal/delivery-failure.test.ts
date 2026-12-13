@@ -4,7 +4,11 @@ import { classifyDeliveryFailure } from "./delivery-failure";
 
 function failure(
 	message: string,
-	markers: { readonly retryable?: boolean; readonly cause?: unknown } = {},
+	markers: {
+		readonly retryable?: boolean;
+		readonly code?: unknown;
+		readonly cause?: unknown;
+	} = {},
 ): Error {
 	const { cause, ...rest } = markers;
 	return Object.assign(new Error(message, { cause }), rest);
@@ -51,6 +55,68 @@ describe("classifyDeliveryFailure", () => {
 
 		expect(classifyDeliveryFailure(error)).toBe("transient");
 		expect(nearestRetryableMarker(error)).toBe(false);
+	});
+
+	it.each([
+		"ECONNREFUSED",
+		"ECONNRESET",
+		"ETIMEDOUT",
+		"EAI_AGAIN",
+		"EPIPE",
+		"EHOSTUNREACH",
+		"ENETUNREACH",
+	])("treats an error with the connection code %s as transient", (code) => {
+		const error = failure("connect failed", { code });
+
+		expect(classifyDeliveryFailure(error)).toBe("transient");
+	});
+
+	it("takes the connection code of a cause when the outer error carries none", () => {
+		const error = new TypeError("fetch failed", {
+			cause: failure("connect ECONNREFUSED 127.0.0.1:5672", {
+				code: "ECONNREFUSED",
+			}),
+		});
+
+		expect(classifyDeliveryFailure(error)).toBe("transient");
+	});
+
+	it("lets an outer retryable false win over a deeper connection code", () => {
+		const error = failure("the broker rejected the message", {
+			retryable: false,
+			cause: failure("write EPIPE", { code: "EPIPE" }),
+		});
+
+		expect(classifyDeliveryFailure(error)).toBe("permanent");
+	});
+
+	it("lets retryable false win over a connection code on the same error", () => {
+		const error = failure("read ECONNRESET", {
+			retryable: false,
+			code: "ECONNRESET",
+		});
+
+		expect(classifyDeliveryFailure(error)).toBe("permanent");
+	});
+
+	it("lets an outer connection code win over a deeper retryable false", () => {
+		const error = failure("read ECONNRESET", {
+			code: "ECONNRESET",
+			cause: failure("rejected for good", { retryable: false }),
+		});
+
+		expect(classifyDeliveryFailure(error)).toBe("transient");
+	});
+
+	it.each([
+		["a host name that DNS does not know", "ENOTFOUND"],
+		["a missing file", "ENOENT"],
+		["a connection code in lower case", "econnrefused"],
+		["a number", 111],
+	])("treats an error whose code is %s as unknown", (_case, code) => {
+		const error = failure("delivery failed", { code });
+
+		expect(classifyDeliveryFailure(error)).toBe("unknown");
 	});
 
 	it("treats an error without a marker as unknown", () => {

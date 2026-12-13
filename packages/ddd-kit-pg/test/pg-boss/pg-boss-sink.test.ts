@@ -209,6 +209,7 @@ describe("pgBossSink", () => {
 			outbox,
 			sink: sink(),
 			observers: silent,
+			redeliveryDelayMs: 0,
 		});
 
 		// The queue does not exist yet, so pg-boss rejects the send.
