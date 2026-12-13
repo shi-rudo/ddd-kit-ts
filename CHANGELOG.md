@@ -442,6 +442,13 @@ immutable. Run one kit version per process during a cutover.
   does not become a dead letter. The nearest marker in the cause chain still
   decides, and `retryable: false` on an error with a connection code counts
   an attempt. Each other code stays unknown, also `ENOTFOUND`.
+- `classifyDeliveryFailure` does not let `retryable: false` of a
+  `RollbackError`, or of a `CommitError` with the outcome `"not-committed"`,
+  decide. It reads the cause of such an error, because the error takes its
+  marker from its cause. Before, a lost connection in such an error was
+  unknown and counted an attempt. Now it is transient, as the same
+  connection error is without the wrapper. A `CommitError` with the outcome
+  `"unknown"` still counts an attempt.
 - `classifyDeliveryFailure` returns `"unknown"` for an error whose nearest
   marker in the cause chain is `retryable: false`. Before, it returned
   `"permanent"`. Its return type no longer has `"permanent"`. The failure
