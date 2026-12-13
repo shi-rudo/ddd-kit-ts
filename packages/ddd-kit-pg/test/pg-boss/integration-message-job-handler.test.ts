@@ -247,6 +247,23 @@ describe("integrationMessageJobHandler", () => {
 		expect(attempts).toBe(1);
 	});
 
+	it("answers deadletter for a job after a failure for which the classifier gives a classification of the kind permanent", async () => {
+		const message = noteWritten("first");
+		const failure = new DigestClosedError();
+		const handle = integrationMessageJobHandler(
+			async () => {
+				throw failure;
+			},
+			() => ({ kind: "permanent", redeliveryDelayMs: 90_000 }),
+		);
+
+		const results = await handle([jobOf(message)]);
+
+		expect(results).toEqual([
+			{ id: message.messageId, status: "deadletter", output: failure },
+		]);
+	});
+
 	it("answers failed for a job whose classifier throws, and keeps the result of each other job of the batch", async () => {
 		const first = noteWritten("first");
 		const second = noteWritten("second");

@@ -4,7 +4,10 @@ import {
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
-import { createRedeliveryDelay } from "../../internal/async/redelivery-delay";
+import {
+	createRedeliveryDelay,
+	createRedeliveryDelayCeiling,
+} from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
 	type DeliveryFailureAssessment,
@@ -141,6 +144,14 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * answers permanent. A throwing or invalid custom classifier becomes
 	 * unknown and is exposed through the observer assessment without
 	 * replacing the original handler error.
+	 *
+	 * A classifier can answer a `DeliveryFailureClassification` in place of
+	 * the kind. Its `redeliveryDelayMs` replaces the delay that the
+	 * processor computes, for example with the time of a `Retry-After`
+	 * header. The processor adds no jitter to it. A value above
+	 * `maxRedeliveryDelayMs` becomes that ceiling. If the value is not a
+	 * finite number of at least `0`, the kind stays, and the computed delay
+	 * applies. The observer assessment then holds a `classifierError`.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 
@@ -225,6 +236,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
 	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
+	private readonly capRedeliveryDelay: (delayMs: number) => number;
 	private readonly classifyFailure?: DeliveryFailureClassifier;
 
 	constructor(options: DeadlineProcessorOptions<TPayload>) {
@@ -254,6 +266,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			this.storageTimeoutMs,
 		);
 		this.redeliveryDelayAfter = createRedeliveryDelay(
+			"DeadlineProcessor",
+			options,
+		);
+		this.capRedeliveryDelay = createRedeliveryDelayCeiling(
 			"DeadlineProcessor",
 			options,
 		);
@@ -335,7 +351,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 							await this.settleFailedDelivery(
 								deadline,
 								error,
-								{ counts: assessment.kind === "unknown" || ownBudgetExpired },
+								{
+									counts: assessment.kind === "unknown" || ownBudgetExpired,
+									redeliveryDelayMs: assessment.redeliveryDelayMs,
+								},
 								signal,
 							);
 						}
@@ -429,7 +448,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private async settleFailedDelivery(
 		deadline: DueDeadline<TPayload>,
 		error: unknown,
-		failure: { readonly counts: boolean },
+		failure: {
+			readonly counts: boolean;
+			readonly redeliveryDelayMs: number | undefined;
+		},
 		signal: AbortSignal | undefined,
 	): Promise<void> {
 		if (failure.counts) {
@@ -443,7 +465,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				return;
 			}
 		}
-		const delayMs = this.redeliveryDelay(deadline);
+		const delayMs =
+			failure.redeliveryDelayMs === undefined
+				? this.redeliveryDelay(deadline)
+				: this.capRedeliveryDelay(failure.redeliveryDelayMs);
 		await runBoundedExecution(
 			"DeadlineProcessor.postpone",
 			{ signal, timeoutMs: this.storageTimeoutMs },

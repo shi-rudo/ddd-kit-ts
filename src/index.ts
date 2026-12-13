@@ -296,6 +296,7 @@ export type { ExecutionContext } from "./internal/async/execution";
 export {
 	classifyDeliveryFailure,
 	type DeliveryFailureAssessment,
+	type DeliveryFailureClassification,
 	type DeliveryFailureClassifier,
 	type DeliveryFailureKind,
 } from "./internal/delivery-failure";

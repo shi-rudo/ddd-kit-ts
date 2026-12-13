@@ -452,6 +452,11 @@ immutable. Run one kit version per process during a cutover.
   As a permanent failure, such an error moves work to the dead letters at its
   first failed delivery. A custom `classifyFailure` names the failures that
   no retry can repair.
+- A `DeliveryFailureClassifier` returns a `DeliveryFailureKind` or the new
+  `DeliveryFailureClassification`, an object with the kind. Code that calls
+  a classifier must read `kind` from an object result. A comparison of an
+  object result with a kind compiles, and it is always false. A classifier
+  that returns a kind does not change.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -833,6 +838,17 @@ immutable. Run one kit version per process during a cutover.
   policy. A custom classifier calls it for each error that it does not name,
   and a worker of an external job queue uses it to decide between a retry and
   a dead letter.
+- `classifyFailure` of `OutboxDispatcher` and `DeadlineProcessor` can give
+  the redelivery delay. It returns a `DeliveryFailureClassification`: an
+  object with the kind and `redeliveryDelayMs`, for example the time of a
+  `Retry-After` header. The worker uses that delay in place of the delay
+  that it computes, and it adds no jitter. A value above
+  `maxRedeliveryDelayMs` becomes that ceiling, after a transient failure
+  too. If the value is not a finite number of at least `0`, the kind stays,
+  the computed delay applies, and the observer gets a `classifierError`.
+  `DeliveryFailureAssessment` has the delay of the classifier in
+  `redeliveryDelayMs`. See
+  [Dispatch Tracking And Dead Letters](docs/guide/outbox.md#dispatch-tracking-and-dead-letters).
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
   The events of one commit of a state-stored aggregate share the version of

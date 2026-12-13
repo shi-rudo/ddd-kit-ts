@@ -41,6 +41,22 @@ export function createRedeliveryDelay(
 }
 
 /**
+ * The ceiling for a redelivery delay that the rule of the loop did not
+ * compute. The returned function gives the delay, up to
+ * `maxRedeliveryDelayMs`, with no jitter. Throws a `RangeError` when the
+ * option is not a valid delay.
+ */
+export function createRedeliveryDelayCeiling(
+	owner: string,
+	options: Pick<RedeliveryDelayOptions, "maxRedeliveryDelayMs">,
+): (delayMs: number) => number {
+	const maxDelayMs =
+		options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
+	assertTimerDelay(owner, "maxRedeliveryDelayMs", maxDelayMs);
+	return (delayMs) => Math.min(delayMs, maxDelayMs);
+}
+
+/**
  * The rule for the redelivery delay after a transient failure. It is the
  * rule of {@link createRedeliveryDelay} with a ceiling of its own,
  * `maxTransientRedeliveryDelayMs`. The returned function takes the earlier

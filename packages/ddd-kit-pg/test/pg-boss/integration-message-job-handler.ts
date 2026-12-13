@@ -22,6 +22,8 @@ import type { IntegrationMessageJob } from "./pg-boss-sink";
  *
  * The default of `classifyFailure` never answers permanent. So pass a
  * classifier that names the failures of `react` that no retry can repair.
+ * The handler reads only the kind of a classification, because the retry
+ * options of the queue own the delay.
  * If `classifyFailure` throws, the job answers `failed`, and its output holds
  * the failure and the error of the classifier.
  *
@@ -56,7 +58,8 @@ export function integrationMessageJobHandler(
 	): JobResult => {
 		let kind: DeliveryFailureKind;
 		try {
-			kind = classifyFailure(failure);
+			const answer = classifyFailure(failure);
+			kind = typeof answer === "object" ? answer.kind : answer;
 		} catch (classifierError) {
 			// A handler that rejects fails each job of the batch.
 			return {

@@ -1779,6 +1779,134 @@ describe("OutboxDispatcher", () => {
 		});
 	});
 
+	it("postpones a record for the redelivery delay that the classifier gives after a transient failure", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			random: () => 1,
+			classifyFailure: () => ({ kind: "transient", redeliveryDelayMs: 90_000 }),
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(postpone.mock.calls.map(([, postponement]) => postponement)).toEqual(
+			[{ redeliveryDelayMs: 90_000 }],
+		);
+	});
+
+	it("reports a counted failure with the redelivery delay that the classifier gives", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const deliveryError = new Error("throttled");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async () => {
+					throw deliveryError;
+				},
+			},
+			random: () => 1,
+			classifyFailure: () => ({ kind: "unknown", redeliveryDelayMs: 90_000 }),
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(markFailed.mock.calls.map(([, failure]) => failure)).toEqual([
+			{ error: deliveryError, redeliveryDelayMs: 90_000 },
+		]);
+	});
+
+	it.each(["transient", "unknown"] as const)(
+		"stops the redelivery delay that the classifier gives for a failure of the kind %s at maxRedeliveryDelayMs",
+		async (kind) => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1)]);
+			const postpone = vi.spyOn(outbox, "postpone");
+			const markFailed = vi.spyOn(outbox, "markFailed");
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: alwaysFailingSink,
+				maxRedeliveryDelayMs: 60_000,
+				classifyFailure: () => ({ kind, redeliveryDelayMs: 90_000 }),
+			});
+
+			await dispatcher.drainOnce();
+
+			const delays = [...postpone.mock.calls, ...markFailed.mock.calls].map(
+				([, delayed]) => delayed.redeliveryDelayMs,
+			);
+			expect(delays).toEqual([60_000]);
+		},
+	);
+
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, "90"])(
+		"uses the computed redelivery delay and reports a classifier error when the classifier gives the redelivery delay %s",
+		async (redeliveryDelayMs) => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1), makeCommitted(2)]);
+			const postpone = vi.spyOn(outbox, "postpone");
+			const delivered: number[] = [];
+			const assessments: unknown[] = [];
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: async (record) => {
+						if (record.event.payload.n === 1) throw new Error("throttled");
+						delivered.push(record.event.payload.n);
+					},
+				},
+				redeliveryDelayMs: 100,
+				classifyFailure: () => ({
+					kind: "transient",
+					redeliveryDelayMs: redeliveryDelayMs as number,
+				}),
+				observers: {
+					onDispatchError: (_error, _record, assessment) =>
+						assessments.push(assessment),
+				},
+			});
+
+			await dispatcher.drainOnce();
+
+			expect(
+				postpone.mock.calls.map(([, postponement]) => postponement),
+			).toEqual([{ redeliveryDelayMs: 100 }]);
+			expect(assessments).toEqual([
+				{
+					kind: "transient",
+					classifierError: new TypeError(
+						`Delivery failure classifier returned invalid redeliveryDelayMs: ${redeliveryDelayMs}`,
+					),
+				},
+			]);
+			expect(delivered).toEqual([2]);
+		},
+	);
+
+	it("moves a record to the dead letters after a permanent failure for which the classifier gives a redelivery delay", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			classifyFailure: () => ({ kind: "permanent", redeliveryDelayMs: 90_000 }),
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(await outbox.deadLetters()).toMatchObject([
+			{ dispatchId: "evt-1", attempts: 1 },
+		]);
+		expect(markFailed).not.toHaveBeenCalled();
+		expect(postpone).not.toHaveBeenCalled();
+	});
+
 	it("reports a failed ack once per record of the delivered prefix", async () => {
 		const inner = new InMemoryOutbox<TestEvent>();
 		await inner.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);

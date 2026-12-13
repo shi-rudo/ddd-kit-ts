@@ -12,6 +12,7 @@ import {
 import { PollLoop } from "../../internal/async/poll-loop";
 import {
 	createRedeliveryDelay,
+	createRedeliveryDelayCeiling,
 	createTransientRedeliveryDelay,
 } from "../../internal/async/redelivery-delay";
 import {
@@ -223,7 +224,9 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Ceiling for the redelivery delay after a counted failure. It must not
 	 * be below `redeliveryDelayMs`. The same value gives a delay that does
-	 * not grow. Default `3600000`ms (1 hour).
+	 * not grow. It is also the ceiling for a redelivery delay that
+	 * {@link classifyFailure} gives, after each kind of failure. Default
+	 * `3600000`ms (1 hour).
 	 */
 	maxRedeliveryDelayMs?: number;
 
@@ -232,7 +235,9 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * be below `redeliveryDelayMs`. The same value gives a delay that does
 	 * not grow. A transient failure counts no attempt, so no attempt ceiling
 	 * ends an outage. When the outage ends, a postponed record waits at most
-	 * this long, and then for the next poll. Default `30000`ms.
+	 * this long, and then for the next poll. A redelivery delay that
+	 * {@link classifyFailure} gives has the ceiling `maxRedeliveryDelayMs`.
+	 * Default `30000`ms.
 	 */
 	maxTransientRedeliveryDelayMs?: number;
 
@@ -271,6 +276,14 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * throwing or invalid custom classifier becomes unknown and is exposed
 	 * through the observer assessment without replacing the original
 	 * delivery error.
+	 *
+	 * A classifier can answer a `DeliveryFailureClassification` in place of
+	 * the kind. Its `redeliveryDelayMs` replaces the delay that the
+	 * dispatcher computes, for example with the time of a `Retry-After`
+	 * header. The dispatcher adds no jitter to it. A value above
+	 * `maxRedeliveryDelayMs` becomes that ceiling. If the value is not a
+	 * finite number of at least `0`, the kind stays, and the computed delay
+	 * applies. The observer assessment then holds a `classifierError`.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -376,6 +389,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
 	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
+	private readonly capRedeliveryDelay: (delayMs: number) => number;
 	private readonly transientRedeliveryDelayAfter: (
 		earlierPostponements: number,
 	) => number;
@@ -423,6 +437,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			this.storageTimeoutMs,
 		);
 		this.redeliveryDelayAfter = createRedeliveryDelay(
+			"OutboxDispatcher",
+			options,
+		);
+		this.capRedeliveryDelay = createRedeliveryDelayCeiling(
 			"OutboxDispatcher",
 			options,
 		);
@@ -674,13 +692,17 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return this.deadLetterState(deadLetter);
 			}
+			const delayOfClassifier =
+				assessment.redeliveryDelayMs === undefined
+					? undefined
+					: this.capRedeliveryDelay(assessment.redeliveryDelayMs);
 			// The expiry of the dispatcher's own delivery budget is evidence
 			// against this record, not a transient fault: without an attempt,
 			// a sink that hangs on it would block its source forever.
 			if (assessment.kind === "transient" && !ownBudgetExpired) {
-				const redeliveryDelayMs = this.transientRedeliveryDelayAfter(
-					countOf(record, "postponements"),
-				);
+				const redeliveryDelayMs =
+					delayOfClassifier ??
+					this.transientRedeliveryDelayAfter(countOf(record, "postponements"));
 				await runBoundedExecution(
 					"OutboxDispatcher.postpone",
 					{ signal, timeoutMs: this.storageTimeoutMs },
@@ -689,9 +711,9 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return "pending";
 			}
-			const redeliveryDelayMs = this.redeliveryDelayAfter(
-				countOf(record, "attempts"),
-			);
+			const redeliveryDelayMs =
+				delayOfClassifier ??
+				this.redeliveryDelayAfter(countOf(record, "attempts"));
 			const deadLetter = await runBoundedExecution(
 				"OutboxDispatcher.markFailed",
 				{ signal, timeoutMs: this.storageTimeoutMs },

@@ -1696,6 +1696,148 @@ describe("DeadlineProcessor", () => {
 		});
 	});
 
+	it("postpones a deadline for the redelivery delay that the classifier gives after a transient failure", async () => {
+		const store = await seeded([{ key: "throttled" }]);
+		const delays: number[] = [];
+		const postpone = store.postpone.bind(store);
+		store.postpone = async (deliveryId, until) => {
+			delays.push(until.getTime() - at(T1).getTime());
+			return postpone(deliveryId, until);
+		};
+		const processor = fastProcessor({
+			store,
+			random: () => 1,
+			classifyFailure: () => ({ kind: "transient", redeliveryDelayMs: 90_000 }),
+			handler: () => {
+				throw new Error("throttled");
+			},
+		});
+
+		await processor.drainOnce();
+
+		expect(delays).toEqual([90_000]);
+	});
+
+	it("postpones a deadline whose failure counts for the redelivery delay that the classifier gives", async () => {
+		const store = await seeded([{ key: "throttled" }], {
+			maxDeliveryAttempts: 3,
+		});
+		const delays: number[] = [];
+		const postpone = store.postpone.bind(store);
+		store.postpone = async (deliveryId, until) => {
+			delays.push(until.getTime() - at(T1).getTime());
+			return postpone(deliveryId, until);
+		};
+		const processor = fastProcessor({
+			store,
+			random: () => 1,
+			classifyFailure: () => ({ kind: "unknown", redeliveryDelayMs: 90_000 }),
+			handler: () => {
+				throw new Error("throttled");
+			},
+		});
+
+		await processor.drainOnce();
+
+		expect(delays).toEqual([90_000]);
+		expect(
+			await store.due(new Date(at(T1).getTime() + 90_000), 10),
+		).toMatchObject([{ key: "throttled", attempts: 1 }]);
+	});
+
+	it.each(["transient", "unknown"] as const)(
+		"stops the redelivery delay that the classifier gives for a failure of the kind %s at maxRedeliveryDelayMs",
+		async (kind) => {
+			const store = await seeded([{ key: "throttled" }], {
+				maxDeliveryAttempts: 3,
+			});
+			const delays: number[] = [];
+			const postpone = store.postpone.bind(store);
+			store.postpone = async (deliveryId, until) => {
+				delays.push(until.getTime() - at(T1).getTime());
+				return postpone(deliveryId, until);
+			};
+			const processor = fastProcessor({
+				store,
+				maxRedeliveryDelayMs: 60_000,
+				classifyFailure: () => ({ kind, redeliveryDelayMs: 90_000 }),
+				handler: () => {
+					throw new Error("throttled");
+				},
+			});
+
+			await processor.drainOnce();
+
+			expect(delays).toEqual([60_000]);
+		},
+	);
+
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, "90"])(
+		"uses the computed redelivery delay and reports a classifier error when the classifier gives the redelivery delay %s",
+		async (redeliveryDelayMs) => {
+			const store = await seeded([{ key: "throttled" }, { key: "healthy" }]);
+			const delays: number[] = [];
+			const postpone = store.postpone.bind(store);
+			store.postpone = async (deliveryId, until) => {
+				delays.push(until.getTime() - at(T1).getTime());
+				return postpone(deliveryId, until);
+			};
+			const handled: string[] = [];
+			const assessments: unknown[] = [];
+			const processor = fastProcessor({
+				store,
+				redeliveryDelayMs: 1_000,
+				classifyFailure: () => ({
+					kind: "transient",
+					redeliveryDelayMs: redeliveryDelayMs as number,
+				}),
+				handler: (deadline) => {
+					if (deadline.key === "throttled") throw new Error("throttled");
+					handled.push(deadline.key);
+				},
+				observers: {
+					onDeliveryError: (_error, _deadline, assessment) =>
+						assessments.push(assessment),
+				},
+			});
+
+			await processor.drainOnce();
+
+			expect(delays).toEqual([1_000]);
+			expect(assessments).toEqual([
+				{
+					kind: "transient",
+					classifierError: new TypeError(
+						`Delivery failure classifier returned invalid redeliveryDelayMs: ${redeliveryDelayMs}`,
+					),
+				},
+			]);
+			expect(handled).toEqual(["healthy"]);
+		},
+	);
+
+	it("moves a deadline to the dead letters after a permanent failure for which the classifier gives a redelivery delay", async () => {
+		const store = await seeded([{ key: "rejected" }]);
+		const postponed: string[] = [];
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => ({ kind: "permanent", redeliveryDelayMs: 90_000 }),
+			handler: () => {
+				throw new Error("rejected");
+			},
+		});
+
+		await processor.drainOnce();
+
+		expect(await store.deadLetters()).toMatchObject([
+			{ key: "rejected", attempts: 1 },
+		]);
+		expect(postponed).toEqual([]);
+	});
+
 	it("throwing observers are neutralized", async () => {
 		const store = await seeded([{ key: "poison" }, { key: "healthy" }], {
 			maxDeliveryAttempts: 1,

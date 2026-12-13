@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
 import { nearestRetryableMarker } from "../errors/retryable-marker";
-import { classifyDeliveryFailure } from "./delivery-failure";
+import {
+	assessDeliveryFailure,
+	classifyDeliveryFailure,
+	type DeliveryFailureClassifier,
+} from "./delivery-failure";
+
+const defaultRule: DeliveryFailureClassifier = classifyDeliveryFailure;
+const ruleWithDelay: DeliveryFailureClassifier = () => ({
+	kind: "transient",
+	redeliveryDelayMs: 90_000,
+});
+const ruleWithTextDelay: DeliveryFailureClassifier = () => ({
+	kind: "transient",
+	// @ts-expect-error a redelivery delay is a number of milliseconds
+	redeliveryDelayMs: "90",
+});
+void defaultRule;
+void ruleWithDelay;
+void ruleWithTextDelay;
 
 function failure(
 	message: string,
@@ -135,5 +153,130 @@ describe("classifyDeliveryFailure", () => {
 		Object.assign(first, { cause: second });
 
 		expect(classifyDeliveryFailure(second)).toBe("unknown");
+	});
+});
+
+describe("assessDeliveryFailure", () => {
+	const delivery = new Error("throttled");
+
+	it("applies the default rule when it gets no classifier", () => {
+		const assessment = assessDeliveryFailure(
+			failure("reset", { code: "ECONNRESET" }),
+		);
+
+		expect(assessment).toEqual({ kind: "transient" });
+	});
+
+	it("gives the kind of a classifier that returns only a kind", () => {
+		const assessment = assessDeliveryFailure(delivery, () => "permanent");
+
+		expect(assessment).toEqual({ kind: "permanent" });
+	});
+
+	it("gives the kind and the redelivery delay of a classifier that returns the two", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: 90_000,
+		}));
+
+		expect(assessment).toEqual({
+			kind: "transient",
+			redeliveryDelayMs: 90_000,
+		});
+	});
+
+	it("gives only the kind of a classification that has no redelivery delay", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "unknown",
+		}));
+
+		expect(assessment).toEqual({ kind: "unknown" });
+	});
+
+	it("reads a redelivery delay of undefined as no redelivery delay", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: undefined,
+		}));
+
+		expect(assessment).toStrictEqual({ kind: "transient" });
+	});
+
+	it("accepts a redelivery delay of 0", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: 0,
+		}));
+
+		expect(assessment).toEqual({ kind: "transient", redeliveryDelayMs: 0 });
+	});
+
+	it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, "90", null])(
+		"keeps the kind and reports a classifier error for the redelivery delay %s",
+		(redeliveryDelayMs) => {
+			const assessment = assessDeliveryFailure(delivery, () => ({
+				kind: "transient",
+				redeliveryDelayMs: redeliveryDelayMs as number,
+			}));
+
+			expect(assessment).toEqual({
+				kind: "transient",
+				classifierError: new TypeError(
+					`Delivery failure classifier returned invalid redeliveryDelayMs: ${redeliveryDelayMs}`,
+				),
+			});
+		},
+	);
+
+	it("treats a classification with an invalid kind as unknown, without its redelivery delay", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "retry" as "transient",
+			redeliveryDelayMs: 90_000,
+		}));
+
+		expect(assessment).toEqual({
+			kind: "unknown",
+			classifierError: new TypeError(
+				"Delivery failure classifier returned invalid kind: retry",
+			),
+		});
+	});
+
+	it.each([
+		[null, "null"],
+		[undefined, "undefined"],
+		[{}, "undefined"],
+		[true, "true"],
+	])("treats the classifier result %s as unknown", (result, kind) => {
+		const assessment = assessDeliveryFailure(
+			delivery,
+			() => result as unknown as "unknown",
+		);
+
+		expect(assessment).toEqual({
+			kind: "unknown",
+			classifierError: new TypeError(
+				`Delivery failure classifier returned invalid kind: ${kind}`,
+			),
+		});
+	});
+
+	it("treats the failure as unknown and gives the error of a classifier that throws", () => {
+		const classifierError = new Error("classifier bug");
+
+		const assessment = assessDeliveryFailure(delivery, () => {
+			throw classifierError;
+		});
+
+		expect(assessment).toEqual({ kind: "unknown", classifierError });
+	});
+
+	it("gives an assessment that no caller can change", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: 90_000,
+		}));
+
+		expect(Object.isFrozen(assessment)).toBe(true);
 	});
 });
