@@ -57,6 +57,7 @@ function fastDispatcher<Evt extends TestEvent>(
 		pollIntervalMs: 1,
 		baseDelayMs: 1,
 		maxDelayMs: 2,
+		redeliveryDelayMs: 0,
 		random: () => 0.5,
 		...dispatcherOptions,
 		observers: {
@@ -67,6 +68,12 @@ function fastDispatcher<Evt extends TestEvent>(
 		},
 	});
 }
+
+const alwaysFailingSink: OutboxSink<TestEvent> = {
+	publish: async () => {
+		throw new Error("poison");
+	},
+};
 
 /** Runs the dispatcher until `until` resolves, then stops it. */
 async function runUntil<Evt extends TestEvent>(
@@ -772,6 +779,166 @@ describe("OutboxDispatcher", () => {
 		expect(await outbox.deadLetters()).toHaveLength(0);
 	});
 
+	it("passes a redelivery delay that doubles for each earlier attempt of the record, up to the ceiling", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			maxDeliveryAttempts: 6,
+			clock: () => new Date(now),
+		});
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			redeliveryDelayMs: 100,
+			maxRedeliveryDelayMs: 1_000,
+		});
+
+		for (let attempt = 1; attempt <= 6; attempt++) {
+			await dispatcher.drainOnce();
+			now += 1_000;
+		}
+
+		expect(
+			markFailed.mock.calls.map(([, failure]) => failure.redeliveryDelayMs),
+		).toEqual([100, 200, 400, 800, 1_000, 1_000]);
+	});
+
+	it("starts the redelivery delay at one second and stops its growth at one hour by default", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			maxDeliveryAttempts: 13,
+			clock: () => new Date(now),
+		});
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = new OutboxDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			random: () => 0.5,
+			observers: {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+
+		for (let attempt = 1; attempt <= 13; attempt++) {
+			await dispatcher.drainOnce();
+			now += 3_600_000;
+		}
+
+		expect(
+			markFailed.mock.calls.map(([, failure]) => failure.redeliveryDelayMs),
+		).toEqual([
+			1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 64_000, 128_000, 256_000,
+			512_000, 1_024_000, 2_048_000, 3_600_000,
+		]);
+	});
+
+	it("varies the redelivery delay with the jitter source", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			redeliveryDelayMs: 100,
+			random: () => 0,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(markFailed.mock.calls[0]?.[1].redeliveryDelayMs).toBe(80);
+	});
+
+	it("delivers the records of the other sources while a failed record waits for its redelivery delay", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const attempted: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			redeliveryDelayMs: 60_000,
+		});
+
+		await runUntil(dispatcher, async () => {
+			await eventually(() => attempted.includes(2));
+			await outbox.add([makeCommitted(3)]);
+			await eventually(() => attempted.includes(3));
+		});
+
+		expect(attempted).toEqual([1, 2, 3]);
+	});
+
+	it("paces the next poll by its failed cycles and not by the attempts of the failed record", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 100 });
+		await outbox.add([makeCommitted(1)]);
+		for (let attempt = 1; attempt <= 12; attempt++) {
+			await outbox.markFailed(
+				{ dispatchId: "evt-1" },
+				{ redeliveryDelayMs: 0 },
+			);
+		}
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (failures > 0) {
+					failures--;
+					throw new Error("blip");
+				}
+				delivered.push(record.event.payload.n);
+			},
+		};
+		// A backoff that reads the 13 attempts of the record takes 4096 ms.
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			baseDelayMs: 1,
+			maxDelayMs: 60_000,
+		});
+
+		await runUntil(dispatcher, () => eventually(() => delivered.length === 1));
+
+		expect(delivered).toEqual([1]);
+	});
+
+	it("reports a record of a tracking outbox without a valid attempt count, and counts no attempt", async () => {
+		const failureReports: unknown[] = [];
+		const outbox = {
+			...recordingOutbox<TestEvent>({
+				getPending: async () => [{ ...makeCommitted(1), dispatchId: "evt-1" }],
+			}),
+			markFailed: async (...report: unknown[]) => {
+				failureReports.push(report);
+				return undefined;
+			},
+			deadLetters: async () => [],
+		};
+		const errors: unknown[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			observers: { onDispatchError: (error) => errors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(errors[1]).toEqual(
+			new TypeError(
+				'OutboxDispatcher: the outbox returned record "evt-1" with attempts undefined. A tracking outbox must return an integer of at least 0.',
+			),
+		);
+		expect(failureReports).toEqual([]);
+	});
+
 	it("a throwing failure classifier becomes observable unknown failure and cannot break the loop", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
 		await outbox.add([makeCommitted(1), makeCommitted(2)]);
@@ -994,6 +1161,77 @@ describe("OutboxDispatcher", () => {
 		expect(() =>
 			fastDispatcher({ outbox, sink, storageTimeoutMs: 2 ** 31 }),
 		).toThrow("storageTimeoutMs");
+	});
+
+	it("rejects a redelivery delay option that is not a timer delay at construction", () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		expect(() =>
+			fastDispatcher({ outbox, sink, redeliveryDelayMs: -1 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: redeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got -1",
+			),
+		);
+		expect(() =>
+			fastDispatcher({ outbox, sink, redeliveryDelayMs: Number.NaN }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: redeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got NaN",
+			),
+		);
+		expect(() =>
+			fastDispatcher({ outbox, sink, maxRedeliveryDelayMs: -1 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: maxRedeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got -1",
+			),
+		);
+		expect(() =>
+			fastDispatcher({ outbox, sink, maxRedeliveryDelayMs: 2 ** 31 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: maxRedeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got 2147483648",
+			),
+		);
+	});
+
+	it("rejects a first redelivery delay above the ceiling at construction", () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		expect(() =>
+			fastDispatcher({
+				outbox,
+				sink,
+				redeliveryDelayMs: 2_000,
+				maxRedeliveryDelayMs: 1_000,
+			}),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: redeliveryDelayMs (2000) must not be above maxRedeliveryDelayMs (1000)",
+			),
+		);
+	});
+
+	it("accepts a first redelivery delay equal to the ceiling", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 3 });
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			redeliveryDelayMs: 0,
+			maxRedeliveryDelayMs: 0,
+		});
+
+		await dispatcher.drainOnce();
+		await dispatcher.drainOnce();
+
+		expect(
+			markFailed.mock.calls.map(([, failure]) => failure.redeliveryDelayMs),
+		).toEqual([0, 0]);
 	});
 
 	describe("drainOnce", () => {

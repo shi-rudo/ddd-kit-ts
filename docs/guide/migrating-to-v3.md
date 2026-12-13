@@ -2012,6 +2012,24 @@ The root entry no longer exports `capturePersistenceBaseline`,
   for a delay of 1 ms, so the outbox of the harness must use a clock that
   runs. If your code calls `markFailed` and needs no delay, pass
   `redeliveryDelayMs: 0`.
+- `OutboxDispatcher` passes a redelivery delay with each failure report. The
+  new option `redeliveryDelayMs` (default 1 second) is the delay after the
+  first counted failure of a record. The delay doubles for each earlier
+  attempt of the record, up to the new option `maxRedeliveryDelayMs`
+  (default 1 hour). The constructor throws a `RangeError` when
+  `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. Check these points:
+  - A record whose delivery failed returns later than before. A test that
+    waits for a retry or for a dead letter can set `redeliveryDelayMs: 0`.
+  - After a counted failure, `drainOnce` returns `"stopped"` one time. A
+    later call before the end of the delay does not get the record, and it
+    can return `"drained"`.
+  - The failure backoff of `run` (`baseDelayMs`, `maxDelayMs`) no longer
+    reads the attempts of the failed record. It grows one step for each
+    failed cycle. A transient failure and a plain `Outbox` get no redelivery
+    delay, so the failure backoff is their only pace.
+  - A tracking outbox must return `attempts` on each pending record, as the
+    outbox contract suite requires. Without a valid count, the dispatcher
+    reports a `TypeError` through `onDispatchError` and counts no attempt.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

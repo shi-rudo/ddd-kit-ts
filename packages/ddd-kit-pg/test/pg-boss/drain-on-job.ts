@@ -11,8 +11,9 @@ export interface PollLoopPass {
  *
  * The pass gets the signal of the job, so it ends when pg-boss expires the job
  * or shuts down. A pass that stopped rejects the job. pg-boss then runs the job
- * again by the retry options of the queue, which paces the retry as `run` does
- * with its backoff.
+ * again by the retry options of the queue. The work that failed waits for its
+ * redelivery delay. A retry that runs before the end of that delay finds no
+ * work and completes, and a later job delivers the work.
  */
 export function drainOnJob(loop: PollLoopPass) {
 	return async (jobs: ReadonlyArray<Pick<Job, "signal">>): Promise<void> => {

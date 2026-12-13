@@ -332,6 +332,21 @@ immutable. Run one kit version per process during a cutover.
   rule. Before, the port had no delay for one record: a dispatcher was able
   to pace a failed record only with a pause of its whole poll loop.
   `InMemoryOutbox` has the new option `clock` for the time of the delay.
+- `OutboxDispatcher` passes a redelivery delay with each failure report. The
+  new option `redeliveryDelayMs` (default 1 second) is the delay after the
+  first counted failure of a record. The delay doubles for each earlier
+  attempt of the record, with jitter, up to the new option
+  `maxRedeliveryDelayMs` (default 1 hour). The outbox holds back the record
+  for that delay, and the dispatcher delivers the records of the other
+  sources at its next poll. The constructor throws a `RangeError` when
+  `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. The failure backoff of
+  the poll loop (`baseDelayMs`, `maxDelayMs`) now grows one step for each
+  failed cycle. It no longer reads the attempts of the failed record. Before,
+  the failure backoff was the only pace of a failed record: a record with
+  many attempts stopped every source for up to `maxDelayMs` after each
+  failure. When a tracking outbox returns a record without a valid `attempts`
+  count, the dispatcher reports a `TypeError` through `onDispatchError` and
+  counts no attempt.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
