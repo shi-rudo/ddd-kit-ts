@@ -5,6 +5,7 @@ import {
 	type FailedOutboxDelivery,
 	OutboxDispatcher,
 	type OutboxDispatcherObservers,
+	type OutboxPostponement,
 	type OutboxWriter,
 } from "@shirudo/ddd-kit";
 import { createOutboxContractTests } from "@shirudo/ddd-kit/testing";
@@ -283,6 +284,61 @@ describe("PgOutbox", () => {
 				'PgOutbox: the failure report for record "event-1" has no valid redeliveryDelayMs: got undefined. Pass a finite number of at least 0.',
 			),
 		);
+		await teardown();
+	});
+
+	it("rejects a postponement without a redelivery delay", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const withoutDelay = {} as OutboxPostponement;
+
+		const postponement = outbox.postpone(
+			{ dispatchId: "event-1" },
+			withoutDelay,
+		);
+
+		await expect(postponement).rejects.toThrow(
+			new RangeError(
+				'PgOutbox: the postponement for record "event-1" has no valid redeliveryDelayMs: got undefined. Pass a finite number of at least 0.',
+			),
+		);
+		await teardown();
+	});
+
+	it("rejects a postponement without a string dispatchId", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const idInPlaceOfTheRecord = "event-1" as unknown as {
+			dispatchId: string;
+		};
+
+		const postponement = outbox.postpone(idInPlaceOfTheRecord, {
+			redeliveryDelayMs: 0,
+		});
+
+		await expect(postponement).rejects.toThrow(
+			new TypeError(
+				"PgOutbox: the postponement has no string dispatchId. Pass the record that getPending returned.",
+			),
+		);
+		await teardown();
+	});
+
+	it("keeps a record pending after more postponements than the attempt ceiling", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+
+		for (let i = 0; i < 11; i++) {
+			await outbox.postpone(
+				{ dispatchId: "event-1" },
+				{ redeliveryDelayMs: 0 },
+			);
+		}
+
+		expect(await outbox.deadLetters()).toEqual([]);
+		expect(await outbox.getPending(10)).toMatchObject([
+			{ dispatchId: "event-1", attempts: 0, postponements: 11 },
+		]);
 		await teardown();
 	});
 
@@ -975,6 +1031,26 @@ describe("PgOutbox", () => {
 			expect(await outbox.getPending(10)).toMatchObject([
 				{ dispatchId: "event-1", attempts: 1 },
 			]);
+			await teardown();
+		});
+
+		it("rejects a postponement without a claim token", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await outbox.getPending(10);
+
+			const postponement = outbox.postpone(
+				{ dispatchId: "event-1" },
+				{ redeliveryDelayMs: 0 },
+			);
+
+			await expect(postponement).rejects.toThrow(
+				new TypeError(
+					'PgOutbox: the postponement for record "event-1" has no claimToken. With the option `claim`, pass the record that getPending returned.',
+				),
+			);
 			await teardown();
 		});
 

@@ -9,6 +9,7 @@ import {
 	type ExecutionContext,
 	type FailedOutboxDelivery,
 	KitWiringError,
+	type OutboxPostponement,
 	type OutboxRecord,
 	type TrackedOutboxRecord,
 } from "@shirudo/ddd-kit";
@@ -50,14 +51,14 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Lets several dispatchers run at once: `getPending` claims its records for
 	 * `leaseMs`. A record returns to the polls when its lease ends, for example
-	 * the record of a crashed dispatcher. `markFailed` ends the claim of its
-	 * record, and the redelivery delay of the report then holds back the record.
-	 * Choose a lease longer than a delivery. Without this option, run one
-	 * dispatcher per outbox.
+	 * the record of a crashed dispatcher. `markFailed` and `postpone` end the
+	 * claim of their record, and the redelivery delay of the call then holds
+	 * back the record. Choose a lease longer than a delivery. Without this
+	 * option, run one dispatcher per outbox.
 	 *
-	 * Each claim gives its record a new `claimToken`. `markFailed` then accepts
-	 * only a record that `getPending` returned, and ignores the report of a claim
-	 * that a later claim replaced.
+	 * Each claim gives its record a new `claimToken`. `markFailed` and `postpone`
+	 * then accept only a record that `getPending` returned, and ignore the call
+	 * for a claim that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
@@ -72,6 +73,7 @@ interface OutboxRow extends StoredEventRow {
 	readonly commit_size: number;
 	readonly previous_eventful_aggregate_version: string | null;
 	readonly attempts: number;
+	readonly postponements: number;
 	readonly last_error: string | null;
 	readonly claim_count: string;
 }
@@ -86,6 +88,7 @@ const OUTBOX_COLUMNS = `
 	outbox.previous_eventful_aggregate_version::text
 		AS previous_eventful_aggregate_version,
 	outbox.attempts,
+	outbox.postponements,
 	outbox.last_error,
 	outbox.claim_count::text AS claim_count`;
 
@@ -104,7 +107,8 @@ const OUTBOX_COLUMNS = `
  *
  * A poll holds back a failed record until the redelivery delay of its failure
  * report ends, and the later events of its source too. The clock of the
- * database measures the delay.
+ * database measures the delay. A postponement holds back a record in the same
+ * way and counts no attempt.
  *
  * The table keeps a delivered record, so that a retry of its commit stays a
  * retry. Delete old records with your own job. A removed aggregate is the
@@ -475,6 +479,58 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		return row?.status === "dead" ? this.toDeadLetter(row) : undefined;
 	}
 
+	async postpone(
+		{
+			dispatchId,
+			claimToken,
+		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		postponement: OutboxPostponement,
+		context?: ExecutionContext,
+	): Promise<void> {
+		// An unknown id is a legal no-op, so a postponement without an id must
+		// not pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"PgOutbox: the postponement has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
+		// Without the token, the postponement of a replaced claim would end the
+		// newest claim.
+		if (this.leaseMs !== undefined && claimToken === undefined) {
+			throw new TypeError(
+				`PgOutbox: the postponement for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
+			);
+		}
+		// A caller without types can pass no postponement at all.
+		const { redeliveryDelayMs } = (postponement ??
+			{}) as Partial<OutboxPostponement>;
+		if (
+			typeof redeliveryDelayMs !== "number" ||
+			!Number.isFinite(redeliveryDelayMs) ||
+			redeliveryDelayMs < 0
+		) {
+			throw new RangeError(
+				`PgOutbox: the postponement for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
+			);
+		}
+		await this.poll.query(
+			`UPDATE ddd_kit_outbox
+			SET
+				postponements = postponements + 1,
+				claimed_until = NULL,
+				deliverable_at = CASE
+					WHEN $3::double precision > 0
+					THEN clock_timestamp()
+						+ $3::double precision * interval '1 millisecond'
+				END
+			WHERE event_id = $1
+				AND status = 'pending'
+				AND ($2::text IS NULL OR claim_count::text = $2)`,
+			[dispatchId, claimToken ?? null, redeliveryDelayMs],
+			context,
+		);
+	}
+
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>> {
 		const { rows } = await this.poll.query<OutboxRow>(
 			`SELECT ${OUTBOX_COLUMNS}
@@ -496,6 +552,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			SET
 				status = 'pending',
 				attempts = 0,
+				postponements = 0,
 				last_error = NULL,
 				claimed_until = NULL,
 				deliverable_at = NULL,
@@ -511,6 +568,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			dispatchId: row.event_id,
 			...this.toCommittedEvent(row),
 			attempts: row.attempts,
+			postponements: row.postponements,
 		};
 	}
 

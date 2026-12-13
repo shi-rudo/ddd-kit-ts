@@ -18,6 +18,7 @@ CREATE TABLE ddd_kit_outbox (
 	status text NOT NULL DEFAULT 'pending'
 		CHECK (status IN ('pending', 'dispatched', 'dead')),
 	attempts integer NOT NULL DEFAULT 0,
+	postponements integer NOT NULL DEFAULT 0,
 	last_error text,
 	claimed_until timestamptz,
 	-- The claim token of a record. Each claim adds 1.
