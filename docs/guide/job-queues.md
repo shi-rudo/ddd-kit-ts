@@ -108,8 +108,8 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   pending in the store of the kit, so a job that used up its retries loses
   nothing. The next job delivers the work.
 - **The work that failed waits for its redelivery delay.** The store of the
-  kit holds back the work after a counted failure, and the delay grows with
-  each attempt. A retry that runs before the end of the delay finds no work,
+  kit holds back the work after a failed delivery, and the delay grows with
+  each failure of that work. A retry that runs before the end of the delay finds no work,
   and the job completes. So the retry of the queue is not sufficient for this
   work. Keep a schedule that sends a drain job. The first job after the end of
   the delay delivers the work.

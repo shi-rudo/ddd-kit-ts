@@ -661,16 +661,35 @@ A delivery fails for one of two reasons. The record is a poison record, or a
 dependency of the sink is down. A poison record must go to the dead letters,
 because the later records of its source wait behind it. A record in an outage
 must wait, because the first attempt after the outage delivers it. The error
-frequently does not show which reason applies. Three decisions follow.
+frequently does not show which reason applies. Four decisions follow.
 
-**The store keeps a redelivery delay for each counted failure.** The
-dispatcher passes the delay with the failure report, and the delay doubles
-with each attempt of the record. The poll holds back the record and the later
-records of its source until the delay ends. The alternative is a pause of
-the poll loop. That pause stops every source for one record, a restart loses
-it, and a second dispatcher does not know it. The deadline processor
-postpones a deadline after each failed delivery, also after a transient
-failure. The outbox dispatcher stores no delay for a transient failure.
+**The store keeps a redelivery delay for each failed delivery.** After a
+counted failure, the dispatcher passes the delay with the failure report,
+and the delay doubles with each attempt of the record. After a transient
+failure, the dispatcher postpones the record, and the delay doubles with
+each postponement. The poll holds back the record and the later records of
+its source until the delay ends. The alternative is a pause of the poll
+loop. That pause stops every source for one record, a restart loses it, and
+a second dispatcher does not know it. The deadline processor postpones a
+deadline after each failed delivery, also after a transient failure.
+
+The delay of a postponement stops its growth at 30 seconds. A postponement
+counts no attempt, so no attempt ceiling ends an outage with transient
+failures. The ceiling of the delay is then the longest wait after the end
+of the outage. The cost is one delivery attempt for each postponed record
+each 30 seconds while the outage continues.
+
+**A failed delivery holds back only its source.** The pass skips the later
+records of that source, because a delivery past a failed record breaks the
+order of its source. It delivers the records of the other sources. One
+failed delivery is evidence against one record. A second failed delivery
+with no delivery between the two is evidence against the sink, so the pass
+ends there. An outage then costs two failed deliveries for each pass. A stop
+at the first failed delivery makes one record stop every source. A pass
+that never stops is expensive in an outage that the classifier does not
+read as transient. Each pass then spends one attempt of each pending
+source. The cost of the rule: two poison records at the head of a batch end
+the pass, and the records behind them wait for the next pass.
 
 **The defaults give an outage 511 seconds.** The attempt ceiling is 10, and
 the nine delays go from 1 second to 256 seconds. A restart or a failover of a
@@ -685,10 +704,10 @@ error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
 runtime sets these codes, and each one states that the connection failed. An
 unmapped error stays unknown and counts, so a failure that the kit cannot
 read has a limit. The cost: a record that makes the peer close the connection
-each time never reaches the dead letters, and it has no redelivery delay. An
-outbox that does not claim its records returns that record first at each
-poll, so every later record of every source waits. The age of the oldest
-pending record shows that case.
+each time never reaches the dead letters. The dispatcher postpones it again
+and again, and the later records of its source wait behind it. The
+postponement count of the record and the age of the oldest pending record
+show that case.
 
 The classifier reads no marker of a client library, for example `$retryable`
 of the AWS SDK or `retriable` of KafkaJS. Such a marker states the retry
