@@ -749,9 +749,12 @@ and it does not state that each later attempt fails. A sink that runs a unit
 of work can reject with a `CommitError` or a `RollbackError`. Each takes its
 marker
 from its cause, so a commit that failed with a retryable conflict is
-transient. Each other `CommitError` or `RollbackError` has
-`retryable: false`, also when its cause has a connection code. The default
-rule reads such an error as unknown, so the failure counts an attempt. The
+transient. A `RollbackError`, and a `CommitError` with the outcome
+`"not-committed"`, state that the transaction did not commit. If such an
+error has `retryable: false`, the default rule reads its cause. So a lost
+connection in the cause is transient there too. A `CommitError` with the
+outcome `"unknown"` has `retryable: false`, and its writes can be durable.
+The default rule reads it as unknown, so the failure counts an attempt. The
 expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid kind, the

@@ -1,4 +1,8 @@
 import { findInCauseChain } from "@shirudo/base-error";
+import {
+	isInfrastructureErrorLike,
+	type KitErrorCode,
+} from "../errors/kit-errors";
 
 /** Operational classification applied to one failed background delivery. */
 export type DeliveryFailureKind = "transient" | "permanent" | "unknown";
@@ -51,6 +55,7 @@ interface FailureMarkers {
 	readonly name?: unknown;
 	readonly retryable?: unknown;
 	readonly code?: unknown;
+	readonly commitOutcome?: unknown;
 }
 
 /**
@@ -79,6 +84,13 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<unknown> = new Set([
  * retryable cause, and the failure counts an attempt. Unmapped errors are
  * unknown too.
  *
+ * A unit of work that did not commit rejects with a `ROLLBACK_FAILED` error,
+ * or with a `COMMIT_FAILED` error whose `commitOutcome` is `"not-committed"`.
+ * Such an error takes its `retryable` marker from its cause. So its
+ * `retryable: false` does not decide, and the rule reads the cause. A
+ * `COMMIT_FAILED` error with the outcome `"unknown"` decides as each other
+ * error does, because its writes can be durable.
+ *
  * The rule never answers permanent. `retryable: false` states that the error
  * knows no safe retry. It does not state that each later attempt fails. Only
  * a custom classifier knows the failures that no retry can repair.
@@ -96,10 +108,21 @@ export function classifyDeliveryFailure(
 function isDecisiveFailure(node: unknown): boolean {
 	if (node === null || typeof node !== "object") return false;
 	const { name, retryable, code } = node as FailureMarkers;
+	if (retryable !== true && isUnitOfWorkErrorWithoutCommit(node)) return false;
 	return (
 		typeof retryable === "boolean" ||
 		name === "TimeoutError" ||
 		CONNECTION_FAILURE_CODES.has(code)
+	);
+}
+
+function isUnitOfWorkErrorWithoutCommit(node: object): boolean {
+	if (!isInfrastructureErrorLike(node)) return false;
+	const { code, commitOutcome } = node as FailureMarkers;
+	return (
+		code === ("ROLLBACK_FAILED" satisfies KitErrorCode) ||
+		(code === ("COMMIT_FAILED" satisfies KitErrorCode) &&
+			commitOutcome === "not-committed")
 	);
 }
 

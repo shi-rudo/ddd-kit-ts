@@ -468,9 +468,14 @@ try {
 A `CommitError` is retryable only when its `commitOutcome` is
 `"not-committed"` and its cause is retryable. With `"unknown"`, it is never
 retryable. A `RollbackError` is retryable when the failure inside the
-transaction is retryable. So a retry loop or a delivery worker that reads
-`retryable` gets the correct answer for both errors. See
+transaction is retryable. So a retry loop that reads `retryable` gets the
+correct answer for both errors. See
 [Retry classification](./result-vs-throw.md#retry-classification).
+
+The default rule of the two delivery workers reads more than this marker. If
+a `RollbackError`, or a `CommitError` with the outcome `"not-committed"`,
+states `retryable: false`, the default rule reads its cause. See
+[Dispatch Tracking And Dead Letters](./outbox.md#dispatch-tracking-and-dead-letters).
 
 `run()` takes the outcome from the rejection of the scope. A step that fails
 inside the transaction after the work, such as the outbox write, gives

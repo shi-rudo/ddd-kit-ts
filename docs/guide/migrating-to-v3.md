@@ -2170,6 +2170,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
     call of a classifier.
   - `DeliveryFailureAssessment` has the optional `redeliveryDelayMs`. An
     observer can read the delay that the classifier gave.
+- `classifyDeliveryFailure` does not let `retryable: false` of a
+  `RollbackError`, or of a `CommitError` with the outcome `"not-committed"`,
+  decide. It reads the cause of such an error. Before, such an error with
+  `retryable: false` was unknown in each case. Now a connection code or a
+  `TimeoutError` in its cause makes the failure transient, and it counts no
+  attempt. If such a failure must count, return `"unknown"` for it in
+  `classifyFailure`.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

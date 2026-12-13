@@ -402,7 +402,10 @@ attempt ceiling. Only a custom classifier answers permanent. See
 [Dispatch Tracking And Dead Letters](./outbox.md#dispatch-tracking-and-dead-letters).
 
 `CommitError` and `RollbackError` take their marker from their cause; see
-[The commit outcome](./unit-of-work.md#the-commit-outcome).
+[The commit outcome](./unit-of-work.md#the-commit-outcome). If a
+`RollbackError`, or a `CommitError` with the outcome `"not-committed"`,
+states `retryable: false`, the default rule of the two delivery workers
+reads its cause.
 
 For logging, use `toJSON()` or `toLogObject()` on structured errors. Do not
 return technical messages or stack traces to clients.
