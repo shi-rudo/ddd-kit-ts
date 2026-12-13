@@ -290,6 +290,32 @@ describe("integrationMessageJobHandler", () => {
 		]);
 	});
 
+	it("answers failed for a job whose classifier returns an invalid kind, and gives the error of the classifier in the output", async () => {
+		const message = noteWritten("first");
+		const failure = new DigestClosedError();
+		const handle = integrationMessageJobHandler(
+			async () => {
+				throw failure;
+			},
+			(() => "fatal") as unknown as DeliveryFailureClassifier,
+		);
+
+		const results = await handle([jobOf(message)]);
+
+		expect(results).toEqual([
+			{
+				id: message.messageId,
+				status: "failed",
+				output: {
+					failure,
+					classifierError: new TypeError(
+						"Delivery failure classifier returned invalid kind: fatal",
+					),
+				},
+			},
+		]);
+	});
+
 	it("moves a job that holds no valid integration message to the dead letter queue, and does not run the use case", async () => {
 		let attempts = 0;
 		await startWorker(async () => {

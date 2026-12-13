@@ -100,7 +100,14 @@ function isDecisiveFailure(node: unknown): boolean {
 	);
 }
 
-/** Applies a custom/default classifier without letting it break the worker. */
+/**
+ * Applies a classifier to the error of a failed delivery, and never throws.
+ * If the classifier throws or returns an invalid kind, the kind is
+ * `"unknown"`, and `classifierError` holds the fault. An invalid redelivery
+ * delay keeps the kind, and `classifierError` holds a `TypeError`. Without
+ * a classifier, {@link classifyDeliveryFailure} applies. The assessment is
+ * frozen.
+ */
 export function assessDeliveryFailure(
 	error: unknown,
 	classifier: DeliveryFailureClassifier = classifyDeliveryFailure,

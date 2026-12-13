@@ -455,8 +455,9 @@ immutable. Run one kit version per process during a cutover.
 - A `DeliveryFailureClassifier` returns a `DeliveryFailureKind` or the new
   `DeliveryFailureClassification`, an object with the kind. Code that calls
   a classifier must read `kind` from an object result. A comparison of an
-  object result with a kind compiles, and it is always false. A classifier
-  that returns a kind does not change.
+  object result with a kind compiles, and it is always false. So call the
+  classifier through `assessDeliveryFailure`. A classifier that returns a
+  kind does not change.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -849,6 +850,11 @@ immutable. Run one kit version per process during a cutover.
   `DeliveryFailureAssessment` has the delay of the classifier in
   `redeliveryDelayMs`. See
   [Dispatch Tracking And Dead Letters](docs/guide/outbox.md#dispatch-tracking-and-dead-letters).
+- `assessDeliveryFailure(error, classifier?)` applies a classifier and never
+  throws. It returns a `DeliveryFailureAssessment` with the kind, the valid
+  redelivery delay of the classifier, and a `classifierError` for a
+  classifier that throws or returns an invalid value. The worker of an
+  external job queue uses it to call a `DeliveryFailureClassifier`.
 - `withCommit` composes every event into an `EventCommitCandidate`, and the
   outbox persists a `CommittedDomainEvent` with a gap-proof `CommitPosition`.
   The events of one commit of a state-stored aggregate share the version of

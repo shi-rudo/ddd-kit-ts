@@ -294,6 +294,7 @@ export {
 export { nearestRetryableMarker } from "./errors/retryable-marker";
 export type { ExecutionContext } from "./internal/async/execution";
 export {
+	assessDeliveryFailure,
 	classifyDeliveryFailure,
 	type DeliveryFailureAssessment,
 	type DeliveryFailureClassification,

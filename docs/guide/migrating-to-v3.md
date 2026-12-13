@@ -2160,11 +2160,14 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `DeliveryFailureClassification`, which is an object with the kind and an
   optional `redeliveryDelayMs`. Before, it returned only the kind. A
   classifier that returns a kind does not change. Check these points:
-  - Code that calls a classifier must read `kind` from an object result:
-    `typeof answer === "object" ? answer.kind : answer`. The compiler
-    reports an assignment of the result to a `DeliveryFailureKind`. It does
-    not report a comparison of the result with a kind, which is always
-    false for an object result. So find each call of a classifier.
+  - Code that calls a classifier must read `kind` from an object result.
+    Call the classifier through the new `assessDeliveryFailure`, and read
+    `kind` from its result. The function also catches a classifier that
+    throws.
+  - The compiler reports an assignment of the result of a classifier to a
+    `DeliveryFailureKind`. It does not report a comparison of the result
+    with a kind, which is always false for an object result. So find each
+    call of a classifier.
   - `DeliveryFailureAssessment` has the optional `redeliveryDelayMs`. An
     observer can read the delay that the classifier gave.
 - `DeadlineStore` has the required operation
