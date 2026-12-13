@@ -1978,15 +1978,18 @@ The root entry no longer exports `capturePersistenceBaseline`,
   only. Do not compare the end of the claim with the clock.
 - The outbox contract suite has a new test for a harness that declares
   `claimsOnGetPending`: "getPending holds back a later record of a source
-  while a claim holds an earlier record". The port now states this rule. If
-  the test fails, your adapter gives a later event of an aggregate to a second
-  dispatcher while the first dispatcher holds the earlier event. Change the
-  claim statement: it must skip each record whose source has an earlier
-  record that is pending and claimed. The test runs its polls one after the
-  other. Two polls at the same time can each miss the claim of the other
-  poll, for example when a statement reads its snapshot before the other
-  poll commits. Serialize the claims of an outbox, for example with one lock
-  for each poll. Then test concurrent polls in the suite of your adapter.
+  while a claim holds an earlier record". The port now states the rule: a
+  poll must return a record only together with each earlier pending record of
+  the same event source. If the test fails, your adapter gives a later event
+  of an aggregate to a second dispatcher while the first dispatcher holds the
+  earlier event. Change the claim statement: it must skip each record whose
+  source has an earlier record that is pending and claimed. If the statement
+  skips locked rows, it must skip the later records of each skipped row too.
+  The suite has no test for that case, and it runs the polls of its test one
+  after the other. Two polls at the same time can each miss the claim of the
+  other poll, for example when a statement reads its snapshot before the
+  other poll commits. Serialize the claims of an outbox, for example with one
+  lock for each poll. Then test concurrent polls in the suite of your adapter.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts
