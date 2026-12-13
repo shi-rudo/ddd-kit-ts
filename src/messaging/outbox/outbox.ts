@@ -609,10 +609,11 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		// record must not corrupt the attempt bookkeeping. Map iteration
 		// preserves insertion order, satisfying the port's ordering
 		// contract. Stop at the limit instead of materializing the whole
-		// backlog: a dispatcher polling a large backlog with a small batch
-		// pays O(limit), not O(total pending). The clamp keeps a negative
-		// limit (batchSize - inFlight going negative) at "nothing", not
-		// "everything but the last records".
+		// backlog. A held-back record does not count against the limit, so
+		// the cost of a poll is the limit plus the held-back records that
+		// it reads past. The clamp keeps a negative limit (batchSize -
+		// inFlight going negative) at "nothing", not "everything but the
+		// last records".
 		// NaN (e.g. batchSize - inFlight with an undefined operand) clamps
 		// to zero like the old slice(0, NaN) did, never to "everything".
 		const max =
