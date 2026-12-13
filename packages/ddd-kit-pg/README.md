@@ -203,6 +203,18 @@ If the codec of a dispatcher cannot decode a record, its poll fails with
 `PgEventDecodeError` and claims nothing. A dispatcher whose codec decodes the
 record can claim the records of that poll at once.
 
+If no deployed codec decodes a record, each poll that reads the record fails.
+The dispatchers then deliver nothing, for every aggregate. The attempt ceiling
+does not apply, because the poll fails before a delivery. The
+`PgEventDecodeError` of each poll names the `eventId`. To continue, do one of
+these two actions:
+
+- Deploy a codec that decodes the event. The dispatchers then deliver the
+  event in its order.
+- Skip the event with `outbox.markDispatched([eventId])`. This call does not
+  decode the record. No subscriber receives the event, and the later events of
+  its aggregate go out without it.
+
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of
 `ddd_kit_outbox_source_head` whose `ended` is true: the removed aggregate could

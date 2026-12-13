@@ -189,6 +189,43 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it.each([
+		["without claiming", undefined],
+		["with claiming", { leaseMs: 60_000 }],
+	])(
+		"delivers the later records %s after markDispatched skips a record that the codec cannot decode",
+		async (_name, claim) => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: {
+					encode: (event) => event,
+					decode: (stored) => {
+						if (stored.eventId === "event-1") {
+							throw new Error("unknown schema version");
+						}
+						return stored as ThingHappened;
+					},
+				},
+			});
+			await add([candidate(eventNamed("event-1"), 1, "a-1")]);
+			await add([candidate(eventNamed("event-2"), 2, "a-1")]);
+			await add([candidate(eventNamed("event-3"), 1, "a-2")]);
+			const blockedPoll = await outbox
+				.getPending(10)
+				.catch((error: unknown) => error);
+
+			await outbox.markDispatched(["event-1"]);
+
+			expect(blockedPoll).toMatchObject({
+				code: "PG_EVENT_DECODE_FAILED",
+				eventId: "event-1",
+			});
+			const pending = await outbox.getPending(10);
+			expect(pending.map((r) => r.dispatchId)).toEqual(["event-2", "event-3"]);
+			await teardown();
+		},
+	);
+
 	it("counts a failure whose message holds a NUL byte", async () => {
 		const { add, database, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);
