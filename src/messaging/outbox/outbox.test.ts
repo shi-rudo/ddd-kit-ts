@@ -10,7 +10,7 @@ import {
 import { InMemoryTransactionScope } from "../../persistence/repository/adapters/in-memory-transaction-scope";
 import type { EventCommitCandidate } from "../committed-event";
 import { InMemoryOutbox, outboxWriterAcceptingEventLoss } from "./outbox";
-import type { FailedOutboxDelivery } from "./ports";
+import type { FailedOutboxDelivery, OutboxPostponement } from "./ports";
 
 type OrderCreated = DomainEvent<"OrderCreated", { orderId: string }>;
 
@@ -1489,6 +1489,105 @@ describe("InMemoryOutbox", () => {
 				new TypeError("InMemoryOutbox: clock must return a valid Date"),
 			);
 			expect(await outbox.getPending()).toMatchObject([{ attempts: 0 }]);
+		});
+
+		it("holds back a postponed record until its clock reaches the end of the redelivery delay", async () => {
+			let now = Date.UTC(2026, 0, 1);
+			const outbox = new InMemoryOutbox<OrderCreated>({
+				clock: () => new Date(now),
+			});
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			await outbox.postpone(
+				{ dispatchId: e.eventId },
+				{ redeliveryDelayMs: 1000 },
+			);
+			now += 999;
+			const beforeTheEnd = await outbox.getPending();
+			now += 1;
+			const atTheEnd = await outbox.getPending();
+
+			expect(beforeTheEnd).toEqual([]);
+			expect(atTheEnd).toMatchObject([
+				{ dispatchId: e.eventId, attempts: 0, postponements: 1 },
+			]);
+		});
+
+		it("postpone never dead-letters a record", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>({
+				maxDeliveryAttempts: 2,
+			});
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			for (let i = 0; i < 5; i++) {
+				await outbox.postpone(
+					{ dispatchId: e.eventId },
+					{ redeliveryDelayMs: 0 },
+				);
+			}
+
+			expect(await outbox.deadLetters()).toEqual([]);
+			expect(await outbox.getPending()).toMatchObject([
+				{ attempts: 0, postponements: 5 },
+			]);
+		});
+
+		it("postpone rejects a postponement without a string dispatchId", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const idInPlaceOfTheRecord = e.eventId as unknown as {
+				dispatchId: string;
+			};
+
+			const postponement = outbox.postpone(idInPlaceOfTheRecord, {
+				redeliveryDelayMs: 0,
+			});
+
+			await expect(postponement).rejects.toThrow(
+				new TypeError(
+					"InMemoryOutbox: the postponement has no string dispatchId. Pass the record that getPending returned.",
+				),
+			);
+		});
+
+		it("postpone rejects a call without a postponement and counts nothing", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const noPostponement = undefined as unknown as OutboxPostponement;
+
+			const postponement = outbox.postpone(
+				{ dispatchId: e.eventId },
+				noPostponement,
+			);
+
+			await expect(postponement).rejects.toThrow(
+				new RangeError(
+					"InMemoryOutbox.postpone: postponement.redeliveryDelayMs must be a non-negative finite number, got undefined",
+				),
+			);
+			expect(await outbox.getPending()).toMatchObject([{ postponements: 0 }]);
+		});
+
+		it("postpone counts nothing when the clock returns an invalid Date", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>({
+				clock: () => new Date(Number.NaN),
+			});
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+
+			const postponement = outbox.postpone(
+				{ dispatchId: e.eventId },
+				{ redeliveryDelayMs: 1000 },
+			);
+
+			await expect(postponement).rejects.toThrow(
+				new TypeError("InMemoryOutbox: clock must return a valid Date"),
+			);
+			expect(await outbox.getPending()).toMatchObject([{ postponements: 0 }]);
 		});
 
 		it("keeps insertion order across failures (a failed record does not move)", async () => {

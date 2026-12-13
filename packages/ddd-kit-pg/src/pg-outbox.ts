@@ -9,6 +9,7 @@ import {
 	type ExecutionContext,
 	type FailedOutboxDelivery,
 	KitWiringError,
+	type OutboxPostponement,
 	type OutboxRecord,
 	type TrackedOutboxRecord,
 } from "@shirudo/ddd-kit";
@@ -50,14 +51,14 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Lets several dispatchers run at once: `getPending` claims its records for
 	 * `leaseMs`. A record returns to the polls when its lease ends, for example
-	 * the record of a crashed dispatcher. `markFailed` ends the claim of its
-	 * record, and the redelivery delay of the report then holds back the record.
-	 * Choose a lease longer than a delivery. Without this option, run one
-	 * dispatcher per outbox.
+	 * the record of a crashed dispatcher. `markFailed` and `postpone` end the
+	 * claim of their record, and the redelivery delay of the call then holds
+	 * back the record. Choose a lease longer than a delivery. Without this
+	 * option, run one dispatcher per outbox.
 	 *
-	 * Each claim gives its record a new `claimToken`. `markFailed` then accepts
-	 * only a record that `getPending` returned, and ignores the report of a claim
-	 * that a later claim replaced.
+	 * Each claim gives its record a new `claimToken`. `markFailed` and `postpone`
+	 * then accept only a record that `getPending` returned, and ignore the call
+	 * for a claim that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
@@ -72,6 +73,7 @@ interface OutboxRow extends StoredEventRow {
 	readonly commit_size: number;
 	readonly previous_eventful_aggregate_version: string | null;
 	readonly attempts: number;
+	readonly postponements: number;
 	readonly last_error: string | null;
 	readonly claim_count: string;
 }
@@ -86,6 +88,7 @@ const OUTBOX_COLUMNS = `
 	outbox.previous_eventful_aggregate_version::text
 		AS previous_eventful_aggregate_version,
 	outbox.attempts,
+	outbox.postponements,
 	outbox.last_error,
 	outbox.claim_count::text AS claim_count`;
 
@@ -104,7 +107,8 @@ const OUTBOX_COLUMNS = `
  *
  * A poll holds back a failed record until the redelivery delay of its failure
  * report ends, and the later events of its source too. The clock of the
- * database measures the delay.
+ * database measures the delay. A postponement holds back a record in the same
+ * way and counts no attempt.
  *
  * The table keeps a delivered record, so that a retry of its commit stays a
  * retry. Delete old records with your own job. A removed aggregate is the
@@ -403,40 +407,20 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		{
-			dispatchId,
-			claimToken,
-		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		failure: FailedOutboxDelivery,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
-		// An unknown id is a legal no-op, so a report without an id must not
-		// pass as one.
-		if (typeof dispatchId !== "string") {
-			throw new TypeError(
-				"PgOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
-			);
-		}
-		// Without the token, the report of a replaced claim would count.
-		if (this.leaseMs !== undefined && claimToken === undefined) {
-			throw new TypeError(
-				`PgOutbox: the failure report for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
-			);
-		}
-		// A caller without types can pass no failure at all.
-		const { error, redeliveryDelayMs } = (failure ??
-			{}) as Partial<FailedOutboxDelivery>;
-		// Without a valid delay, the report would hold back nothing, and the
-		// record would return at each poll.
-		if (
-			typeof redeliveryDelayMs !== "number" ||
-			!Number.isFinite(redeliveryDelayMs) ||
-			redeliveryDelayMs < 0
-		) {
-			throw new RangeError(
-				`PgOutbox: the failure report for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
-			);
-		}
+		const { dispatchId, claimToken } = this.polledRecord(
+			"failure report",
+			record,
+		);
+		const redeliveryDelayMs = redeliveryDelayOf(
+			"failure report",
+			dispatchId,
+			failure,
+		);
+		const { error } = failure;
 		const lastError = replaceNulBytes(
 			error instanceof Error ? error.message : String(error ?? "unknown"),
 		);
@@ -475,6 +459,69 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		return row?.status === "dead" ? this.toDeadLetter(row) : undefined;
 	}
 
+	async postpone(
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		postponement: OutboxPostponement,
+		context?: ExecutionContext,
+	): Promise<void> {
+		const { dispatchId, claimToken } = this.polledRecord(
+			"postponement",
+			record,
+		);
+		const redeliveryDelayMs = redeliveryDelayOf(
+			"postponement",
+			dispatchId,
+			postponement,
+		);
+		// The count stops at the largest integer of the column. A statement
+		// that fails there postpones nothing.
+		await this.poll.query(
+			`UPDATE ddd_kit_outbox
+			SET
+				postponements = LEAST(postponements, 2147483646) + 1,
+				claimed_until = NULL,
+				deliverable_at = CASE
+					WHEN $3::double precision > 0
+					THEN clock_timestamp()
+						+ $3::double precision * interval '1 millisecond'
+				END
+			WHERE event_id = $1
+				AND status = 'pending'
+				AND ($2::text IS NULL OR claim_count::text = $2)`,
+			[dispatchId, claimToken ?? null, redeliveryDelayMs],
+			context,
+		);
+	}
+
+	/**
+	 * Checks the record that a failure report or a postponement names, and
+	 * returns its id and its claim token. `call` names the call in the
+	 * message.
+	 */
+	private polledRecord(
+		call: FailedDeliveryCall,
+		{
+			dispatchId,
+			claimToken,
+		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+	): Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken"> {
+		// An unknown id is a legal no-op, so a call without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				`PgOutbox: the ${call} has no string dispatchId. Pass the record that getPending returned.`,
+			);
+		}
+		// Without the token, the call for a replaced claim would count, and
+		// it would end the newest claim.
+		if (this.leaseMs !== undefined && claimToken === undefined) {
+			throw new TypeError(
+				`PgOutbox: the ${call} for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
+			);
+		}
+		return { dispatchId, claimToken };
+	}
+
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>> {
 		const { rows } = await this.poll.query<OutboxRow>(
 			`SELECT ${OUTBOX_COLUMNS}
@@ -496,6 +543,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			SET
 				status = 'pending',
 				attempts = 0,
+				postponements = 0,
 				last_error = NULL,
 				claimed_until = NULL,
 				deliverable_at = NULL,
@@ -511,6 +559,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			dispatchId: row.event_id,
 			...this.toCommittedEvent(row),
 			attempts: row.attempts,
+			postponements: row.postponements,
 		};
 	}
 
@@ -601,6 +650,33 @@ async function addOne<Evt extends AnyDomainEvent>(
 		previousEventfulAggregateVersion:
 			admission.previousEventfulAggregateVersion,
 	};
+}
+
+/** How a message names the call that holds back a record. */
+type FailedDeliveryCall = "failure report" | "postponement";
+
+/**
+ * Returns the redelivery delay of a failure report or of a postponement.
+ * Throws a `RangeError` when the delay is not valid: the call would hold
+ * back nothing, and the record would return at each poll.
+ */
+function redeliveryDelayOf(
+	call: FailedDeliveryCall,
+	dispatchId: string,
+	// A caller without types can pass no argument at all.
+	delayed: { readonly redeliveryDelayMs: number } | undefined,
+): number {
+	const redeliveryDelayMs: unknown = delayed?.redeliveryDelayMs;
+	if (
+		typeof redeliveryDelayMs !== "number" ||
+		!Number.isFinite(redeliveryDelayMs) ||
+		redeliveryDelayMs < 0
+	) {
+		throw new RangeError(
+			`PgOutbox: the ${call} for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
+		);
+	}
+	return redeliveryDelayMs;
 }
 
 function positiveInteger(name: string, value: number): number {

@@ -63,6 +63,7 @@ describe("a unit of work that fails with a retryable cause inside a delivery", (
 						throw failedUnitOfWork();
 					},
 				},
+				redeliveryDelayMs: 0,
 				observers: {
 					onDispatchError: (_error, _record, assessment) =>
 						assessments.push(assessment),
@@ -73,7 +74,10 @@ describe("a unit of work that fails with a retryable cause inside a delivery", (
 
 			await dispatcher.drainOnce();
 
-			expect(assessments).toEqual([{ kind: "transient" }]);
+			expect(assessments).toEqual([
+				{ kind: "transient" },
+				{ kind: "transient" },
+			]);
 			expect(await outbox.getPending()).toHaveLength(1);
 			expect(await outbox.deadLetters()).toEqual([]);
 		},

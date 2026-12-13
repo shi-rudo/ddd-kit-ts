@@ -57,7 +57,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not count against the limit of the poll. With `claim`, the report ends
   the claim of the record, so the delay and not the lease decides when the
   record returns. A report without a valid `redeliveryDelayMs` throws a
-  `RangeError` and counts no attempt. A requeue ends the delay. The tenth
+  `RangeError` and counts no attempt. `postpone` holds back a record in the
+  same way. It adds 1 to the column `postponements` and counts no attempt. A
+  requeue ends the delay and sets the two counts to `0`. The tenth
   failure report moves a record to the dead letters, unless
   `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever

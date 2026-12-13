@@ -99,10 +99,9 @@ export interface OutboxContractEnvironment<Evt extends AnyDomainEvent> {
  * generic suite cannot prove concurrency portably. If you run more than
  * one dispatcher, test concurrent polls in the suite of your adapter.
  *
- * Note on time: one test of a `DispatchTrackingOutbox` reports a failure
- * with a redelivery delay of 1 ms and then polls for up to 2 s of real
- * time. The outbox of the harness must measure the delay with a clock that
- * runs.
+ * Note on time: two tests of a `DispatchTrackingOutbox` report a
+ * redelivery delay of 1 ms and then poll for up to 2 s of real time. The
+ * outbox of the harness must measure the delay with a clock that runs.
  */
 export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	createEnvironment(): Promise<OutboxContractEnvironment<Evt>>;
@@ -122,9 +121,10 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * not apply. The suite fails when the value is present for a plain
 	 * `Outbox` or absent for a `DispatchTrackingOutbox`. With a
 	 * ceiling of 1 the tests that observe a failed record that stays pending
-	 * (attempts surfacing, the four tests of a redelivery delay, a requeue of
-	 * a pending record) are marked skipped too: they need a record that
-	 * survives one failure.
+	 * (attempts surfacing, the four tests of a redelivery delay, the counts
+	 * after a failure report and a postponement, a requeue of a pending
+	 * record) are marked skipped too: they need a record that survives one
+	 * failure.
 	 */
 	failuresToDeadLetter?: number;
 
@@ -149,13 +149,15 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * lock), as the port sanctions. Every test that re-polls records a
 	 * previous poll returned without resolving them
 	 * (head stability, re-ack non-disturbance, attempts surfacing, the four
-	 * tests of a redelivery delay, a failure report for a replaced claim, a
-	 * requeue of a pending record) ends the claims with {@link OutboxContractEnvironment.expireClaims} before the
-	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
-	 * skipped. Four tests apply only with this declaration: the failure
-	 * report for a replaced claim, the failure report after the end of a
-	 * claim, the failure report for a claim that a requeue ended, and the
-	 * later record of a source that a claim holds.
+	 * tests of a redelivery delay, a failure report for a replaced claim, the
+	 * tests of a postponement, a requeue of a pending record) ends the claims
+	 * with {@link OutboxContractEnvironment.expireClaims} before the re-poll.
+	 * Without {@link providesClaimExpiry}, those tests are marked skipped.
+	 * Seven tests apply only with this declaration: the failure report and
+	 * the postponement for a replaced claim, the failure report after the end
+	 * of a claim, the failure report and the postponement for a claim that a
+	 * requeue ended, the end of a claim by a postponement, and the later
+	 * record of a source that a claim holds.
 	 *
 	 * A claim of the harness must last longer than one test. A claim that
 	 * ends between two polls of a test gives a false contract violation.
@@ -182,8 +184,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 }
 
 /**
- * `isDispatchTrackingOutbox` checks only what the dispatcher needs. A tracking
- * adapter also owes the operator the requeue, so the suite names that gap.
+ * `isDispatchTrackingOutbox` checks only two methods. A tracking adapter also
+ * owes the dispatcher `postpone` and the operator the requeue, so the suite
+ * names each gap.
  */
 function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
@@ -191,6 +194,11 @@ function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 	assert(
 		isDispatchTrackingOutbox(outbox),
 		"harness declared a tracking outbox",
+	);
+	assert(
+		typeof (outbox as DispatchTrackingOutbox<Evt, never>).postpone ===
+			"function",
+		"a DispatchTrackingOutbox must implement postpone",
 	);
 	assert(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).requeueDeadLetters ===
@@ -1224,6 +1232,334 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				}),
 			}),
 		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "getPending holds back a postponed record while its redelivery delay runs",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+
+					await outbox.postpone(record, {
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+					await expireClaims(env);
+
+					assertEqual(
+						(await outbox.getPending(10)).length,
+						0,
+						"a poll must not return a postponed record before its redelivery delay ends",
+					);
+				}),
+			}),
+		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "getPending returns a postponed record after its redelivery delay ends",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+
+					await outbox.postpone(record, { redeliveryDelayMs: 1 });
+
+					let returned: OutboxRecord<Evt> | undefined;
+					for (let poll = 0; poll < 200 && returned === undefined; poll++) {
+						await new Promise((resolve) => setTimeout(resolve, 10));
+						await expireClaims(env);
+						[returned] = await outbox.getPending(1);
+					}
+					assertEqual(
+						returned?.dispatchId,
+						record.dispatchId,
+						"a poll must return a postponed record after its redelivery delay ends",
+					);
+				}),
+			}),
+		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "getPending holds back a later record of a source while an earlier record waits for the end of its postponement",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					const earliest = harness.createEvent(1);
+					const sameCommit = harness.createEvent(2);
+					const laterCommit = harness.createEvent(3);
+					await env.addCommitted(commit([earliest, sameCommit], 1));
+					await env.addCommitted(commit([laterCommit], 2));
+					const laterEventIds = [sameCommit.eventId, laterCommit.eventId];
+					const [postponed] = await outbox.getPending(1);
+					assertEqual(
+						postponed?.event.eventId,
+						earliest.eventId,
+						"the first poll must return the earliest record of the source",
+					);
+					assert(postponed !== undefined, "expected a pending record");
+
+					await outbox.postpone(postponed, {
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+					await expireClaims(env);
+
+					const whilePostponed = await outbox.getPending(10);
+					assert(
+						!whilePostponed.some((record) =>
+							laterEventIds.includes(record.event.eventId),
+						),
+						"a poll must not return a later record of a source while an earlier record waits for the end of its postponement",
+					);
+				}),
+			}),
+		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "a postponement does not hold back the record of another source",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					const otherSource: AggregateIdentity = {
+						aggregateType: "ContractAggregate",
+						aggregateId: "other-contract-aggregate",
+					};
+					const ofOtherSource = harness.createEvent(3);
+					await env.addCommitted(commit([harness.createEvent(1)], 1));
+					await env.addCommitted(commit([harness.createEvent(2)], 2));
+					const [postponed] = await outbox.getPending(1);
+					assert(postponed !== undefined, "expected a pending record");
+
+					await outbox.postpone(postponed, {
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+					await env.addCommitted(commit([ofOtherSource], 1, otherSource));
+					await expireClaims(env);
+
+					// A limit of 1: a poll that counts the two records of the first
+					// source against its limit returns nothing.
+					const [whilePostponed] = await outbox.getPending(1);
+					assertEqual(
+						whilePostponed?.event.eventId,
+						ofOtherSource.eventId,
+						"a postponement must not hold back the record of another source",
+					);
+				}),
+			}),
+		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "postpone counts one postponement and no attempt",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					assertEqual(
+						record.postponements,
+						0,
+						"a record without a postponement must have the postponement count 0",
+					);
+
+					await outbox.postpone(record, { redeliveryDelayMs: 0 });
+					await expireClaims(env);
+
+					const [postponed] = await outbox.getPending(1);
+					assertEqual(
+						postponed?.postponements,
+						1,
+						"postpone must count one postponement",
+					);
+					assertEqual(postponed?.attempts, 0, "postpone must count no attempt");
+				}),
+			}),
+		),
+		...whenTracking(
+			gatedContractTest(
+				claimExpiryGate,
+				gatedContractTest(survivesOneFailureGate, {
+					name: "markFailed keeps the postponement count, and postpone keeps the attempt count",
+					run: inEnv(async (env) => {
+						const outbox = env.outbox;
+						assertTrackingOutbox(outbox);
+						await env.addCommitted(commit([harness.createEvent(1)]));
+						const [record] = await outbox.getPending(1);
+						assert(record !== undefined, "expected a pending record");
+						await outbox.postpone(record, { redeliveryDelayMs: 0 });
+						await expireClaims(env);
+						const [postponed] = await outbox.getPending(1);
+						assert(postponed !== undefined, "expected the postponed record");
+
+						await outbox.markFailed(postponed, failedWithoutDelay("boom"));
+						await expireClaims(env);
+						const [failed] = await outbox.getPending(1);
+						assert(failed !== undefined, "expected the failed record");
+						await outbox.postpone(failed, { redeliveryDelayMs: 0 });
+						await expireClaims(env);
+						const [postponedAgain] = await outbox.getPending(1);
+
+						assertEqual(
+							failed.postponements,
+							1,
+							"a failure report must keep the postponement count",
+						);
+						assertEqual(
+							postponedAgain?.attempts,
+							1,
+							"a postponement must keep the attempt count",
+						);
+					}),
+				}),
+			),
+		),
+		...whenTracking(
+			gatedContractTest(claimExpiryGate, {
+				name: "postpone rejects a postponement without a valid redelivery delay and counts nothing",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+
+					for (const redeliveryDelayMs of [
+						undefined,
+						Number.NaN,
+						-1,
+						Number.POSITIVE_INFINITY,
+					]) {
+						const rejection = await captureRejection(
+							outbox.postpone(record, {
+								redeliveryDelayMs: redeliveryDelayMs as number,
+							}),
+						);
+						assert(
+							rejection !== undefined,
+							`postpone must reject the redelivery delay ${String(redeliveryDelayMs)}`,
+						);
+					}
+					await expireClaims(env);
+
+					const [after] = await outbox.getPending(1);
+					assertEqual(
+						after?.dispatchId,
+						record.dispatchId,
+						"a rejected postponement must hold back nothing",
+					);
+					assertEqual(
+						after?.postponements,
+						0,
+						"a rejected postponement must count nothing",
+					);
+				}),
+			}),
+		),
+		...whenTracking({
+			name: "postpone on unknown, dispatched, or dead-lettered ids changes nothing",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)], 1));
+				const [dispatched] = await outbox.getPending(1);
+				assert(dispatched !== undefined, "expected a pending record");
+				await outbox.markDispatched([dispatched.dispatchId]);
+				await env.addCommitted(commit([harness.createEvent(2)], 2));
+				const [deadLettered] = await outbox.getPending(1);
+				assert(deadLettered !== undefined, "expected a pending record");
+				for (let i = 0; i < attemptCeiling; i++) {
+					await outbox.markFailed(deadLettered, failedWithoutDelay("poison"));
+				}
+
+				// A delay of 0: a record that returns to pending shows in the poll.
+				await outbox.postpone(dispatched, { redeliveryDelayMs: 0 });
+				await outbox.postpone(deadLettered, { redeliveryDelayMs: 0 });
+				// The port lets an adapter that claims reject a postponement
+				// without a token, so the unknown id comes with the token of a
+				// claim.
+				await outbox.postpone(
+					{ ...dispatched, dispatchId: "no-such-id" },
+					{ redeliveryDelayMs: 0 },
+				);
+
+				assertEqual(
+					(await outbox.getPending(10)).length,
+					0,
+					"a postponement must not return a dispatched or dead-lettered record to pending",
+				);
+				const dead = await outbox.deadLetters();
+				assertEqual(
+					dead.map((record) => record.dispatchId).join(),
+					deadLettered.dispatchId,
+					"a postponement must leave a dead letter dead and add no dead letter",
+				);
+			}),
+		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			{
+				name: "postpone ends the claim of the record",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+
+					await outbox.postpone(record, { redeliveryDelayMs: 0 });
+
+					const [returned] = await outbox.getPending(1);
+					assertEqual(
+						returned?.dispatchId,
+						record.dispatchId,
+						"a postponed record must return after its redelivery delay, not after the end of its claim",
+					);
+				}),
+			},
+		),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "postpone ignores a postponement for a claim that a later claim replaced",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [replaced] = await outbox.getPending(1);
+					assert(replaced !== undefined, "expected a pending record");
+					await expireClaims(env);
+					const [newest] = await outbox.getPending(1);
+					assert(
+						newest !== undefined,
+						"expected the record again after the end of its claim",
+					);
+
+					await outbox.postpone(replaced, {
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+
+					assertEqual(
+						(await outbox.getPending(1)).length,
+						0,
+						"a postponement for a replaced claim must not end the newest claim",
+					);
+					await expireClaims(env);
+					const [after] = await outbox.getPending(1);
+					assertEqual(
+						after?.dispatchId,
+						newest.dispatchId,
+						"a postponement for a replaced claim must hold back nothing",
+					);
+					assertEqual(
+						after?.postponements,
+						0,
+						"a postponement for a replaced claim must count nothing",
+					);
+				}),
+			}),
+		),
 		...whenTracking({
 			name: "markDispatched clears a dead-lettered record (manual redelivery then ack)",
 			run: inEnv(async (env) => {
@@ -1374,6 +1710,71 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						transition?.attempts,
 						attemptCeiling,
 						"a failure report for a claim that a requeue ended must count no attempt",
+					);
+				}),
+			},
+		),
+		...whenTracking({
+			name: "requeueDeadLetters sets the postponement count of the record to 0",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+				await outbox.postpone(record, { redeliveryDelayMs: 0 });
+				// The end of a claim does not replace it, so the reports can use
+				// the record of the first poll.
+				for (let i = 0; i < attemptCeiling; i++) {
+					await outbox.markFailed(record, failedWithoutDelay("poison"));
+				}
+
+				await outbox.requeueDeadLetters([record.dispatchId]);
+
+				const [requeued] = await outbox.getPending(1);
+				assert(
+					requeued !== undefined,
+					"a requeued record must return to pending",
+				);
+				assertEqual(
+					requeued.postponements,
+					0,
+					"a requeued record must have the postponement count 0",
+				);
+			}),
+		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			{
+				name: "postpone ignores a postponement for a claim that a requeue ended",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [beforeRequeue] = await outbox.getPending(1);
+					assert(beforeRequeue !== undefined, "expected a pending record");
+					for (let i = 0; i < attemptCeiling; i++) {
+						await outbox.markFailed(
+							beforeRequeue,
+							failedWithoutDelay("poison"),
+						);
+					}
+					await outbox.requeueDeadLetters([beforeRequeue.dispatchId]);
+
+					await outbox.postpone(beforeRequeue, {
+						redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+					});
+
+					const [requeued] = await outbox.getPending(1);
+					assertEqual(
+						requeued?.dispatchId,
+						beforeRequeue.dispatchId,
+						"a postponement for a claim that a requeue ended must hold back nothing",
+					);
+					assertEqual(
+						requeued?.postponements,
+						0,
+						"a postponement for a claim that a requeue ended must count nothing",
 					);
 				}),
 			},

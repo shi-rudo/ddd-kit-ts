@@ -2012,6 +2012,28 @@ The root entry no longer exports `capturePersistenceBaseline`,
   for a delay of 1 ms, so the outbox of the harness must use a clock that
   runs. If your code calls `markFailed` and needs no delay, pass
   `redeliveryDelayMs: 0`.
+- `DispatchTrackingOutbox` has the new required method
+  `postpone(record, { redeliveryDelayMs }, context?)`, and each record of
+  `getPending` has the new required count `postponements`. A custom tracking
+  adapter does not compile until it has both. Make these changes:
+  - Keep a postponement count for each record. A SQL adapter needs a column
+    for it, with the default `0`. Return the count as `postponements` on each
+    record of `getPending`.
+  - In `postpone`, add 1 to the postponement count of a pending record and
+    hold back the record for `postponement.redeliveryDelayMs`, with the rules
+    of the delay of `markFailed`. Do not change the attempt count, and never
+    move the record to the dead letters. For an id that is not pending, do
+    nothing.
+  - If `postponement.redeliveryDelayMs` is not a finite number of at least
+    `0`, throw and count nothing.
+  - Keep the postponement count in `markFailed`. Set it to `0` in
+    `requeueDeadLetters`.
+  - If the adapter claims its records, accept a postponement only with the
+    `claimToken` of the newest claim of the record. End that claim, so that
+    the record returns after the delay and not after the claim.
+
+  The outbox contract suite has a test for each rule, and it names an adapter
+  without `postpone`.
 - `OutboxDispatcher` passes a redelivery delay with each failure report. The
   new option `redeliveryDelayMs` (default 1 second) is the delay after the
   first counted failure of a record. The delay doubles for each earlier
@@ -2025,11 +2047,47 @@ The root entry no longer exports `capturePersistenceBaseline`,
     can return `"drained"`.
   - The failure backoff of `run` (`baseDelayMs`, `maxDelayMs`) no longer
     reads the attempts of the failed record. It grows one step for each
-    failed cycle. A transient failure and a plain `Outbox` get no redelivery
-    delay, so the failure backoff is their only pace.
+    failed cycle. A plain `Outbox` gets no redelivery delay, so the failure
+    backoff is its only pace.
   - A tracking outbox must return `attempts` on each pending record, as the
     outbox contract suite requires. Without a valid count, the dispatcher
     reports a `TypeError` through `onDispatchError` and counts no attempt.
+- With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
+  only its source, and a transient failure postpones the record. The pass
+  skips the later records of the source in the batch and delivers the
+  records of the other sources. After the batch, the outbox holds back the
+  source for the redelivery delay. The pass ends at the second failed
+  delivery in a row. With a
+  plain `Outbox`, the first failed delivery ends the pass as before. Check
+  these points:
+  - After a transient failure, the dispatcher calls `postpone`. The record
+    returns after a delay that starts at `redeliveryDelayMs`. The delay
+    doubles for each earlier postponement of the record, up to the new
+    option `maxTransientRedeliveryDelayMs` (default 30 seconds).
+  - If `redeliveryDelayMs` is above 30 seconds, set
+    `maxTransientRedeliveryDelayMs` to that value or to a higher value.
+    Without it, the constructor throws a `RangeError`.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `postpone`. Without it, the constructor throws a `TypeError`.
+  - One pass can report more than one failed delivery to `onDispatchError`
+    and to the outbox. A test that expects the end of the pass at the first
+    failed delivery must change.
+  - `drainOnce` returns `"stopped"` for each pass in which a delivery failed,
+    also when the pass delivered every other record.
+  - With `redeliveryDelayMs: 0`, the next poll of the pass returns the failed
+    record, and the pass delivers it again. A record that fails each time
+    gets two attempts in a pass that has no other pending record.
+  - Make sure that a custom outbox returns `source` on each pending record,
+    with the aggregate type and the aggregate id. The type `OutboxRecord`
+    requires them. Without a valid source, the pass ends before a delivery,
+    and `onPollError` gets a `TypeError`.
+  - After one failed delivery whose record waits for its redelivery delay,
+    `run` polls again after `pollIntervalMs`. The failure backoff starts
+    after two failed deliveries in a row, and after each failure of the
+    store.
+  - A tracking outbox must return `postponements` on each pending record.
+    Without a valid count, the dispatcher reports a `TypeError` through
+    `onDispatchError` and postpones nothing.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
   a custom tracking adapter whose `getPending` declares `OutboxRecord` as

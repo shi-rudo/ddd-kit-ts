@@ -58,6 +58,24 @@ function makeCommitted(n: number): CommittedDomainEvent<TestEvent> {
 	};
 }
 
+/** The record of event `n` as version 2 of the source of event `first`. */
+function makeLaterCommitted(
+	n: number,
+	first: number,
+): CommittedDomainEvent<TestEvent> {
+	const earlier = makeCommitted(first);
+	return {
+		event: makeEvent(n),
+		source: earlier.source,
+		position: {
+			aggregateVersion: 2,
+			commitSequence: 0,
+			commitSize: 1,
+			previousEventfulAggregateVersion: 1,
+		},
+	};
+}
+
 function fastDispatcher<Evt extends TestEvent>(
 	options: Omit<OutboxDispatcherOptions<Evt>, "observers"> & {
 		observers?: Partial<OutboxDispatcherObservers<Evt>>;
@@ -83,6 +101,16 @@ function fastDispatcher<Evt extends TestEvent>(
 const alwaysFailingSink: OutboxSink<TestEvent> = {
 	publish: async () => {
 		throw new Error("poison");
+	},
+};
+
+function connectionReset(): Error {
+	return Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+}
+
+const connectionResetSink: OutboxSink<TestEvent> = {
+	publish: async () => {
+		throw connectionReset();
 	},
 };
 
@@ -468,6 +496,7 @@ describe("OutboxDispatcher", () => {
 		await outbox.add([makeCommitted(1), makeCommitted(2)]);
 		const delivered: number[] = [];
 		const errors: unknown[] = [];
+		const deadLettered: unknown[] = [];
 		const sink: OutboxSink<TestEvent> = {
 			publish: async (record) => {
 				if (record.event.payload.n === 1) throw new Error("poison");
@@ -482,9 +511,14 @@ describe("OutboxDispatcher", () => {
 				onDispatchError: (error) => {
 					errors.push(error);
 				},
+				onDeadLetter: (record) => {
+					deadLettered.push(record);
+				},
 			},
 		});
-		await runUntil(dispatcher, () => eventually(() => delivered.length === 1));
+		await runUntil(dispatcher, () =>
+			eventually(() => deadLettered.length === 1),
+		);
 
 		expect(delivered).toEqual([2]);
 		const dead = await outbox.deadLetters();
@@ -877,6 +911,7 @@ describe("OutboxDispatcher", () => {
 			outbox,
 			sink,
 			redeliveryDelayMs: 60_000,
+			maxTransientRedeliveryDelayMs: 60_000,
 		});
 
 		await runUntil(dispatcher, async () => {
@@ -921,6 +956,570 @@ describe("OutboxDispatcher", () => {
 		expect(delivered).toEqual([1]);
 	});
 
+	it("postpones a record after a transient failure, and reports no failed delivery", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const postpone = vi.spyOn(outbox, "postpone");
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: connectionResetSink,
+			redeliveryDelayMs: 100,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(
+			postpone.mock.calls.map(([record, postponement]) => [
+				record.dispatchId,
+				postponement,
+			]),
+		).toEqual([["evt-1", { redeliveryDelayMs: 100 }]]);
+		expect(markFailed).not.toHaveBeenCalled();
+	});
+
+	it("passes a delay with a postponement that doubles for each earlier postponement of the record, up to its own ceiling", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			clock: () => new Date(now),
+		});
+		await outbox.add([makeCommitted(1)]);
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: connectionResetSink,
+			redeliveryDelayMs: 100,
+			maxTransientRedeliveryDelayMs: 1_000,
+		});
+
+		for (let postponement = 1; postponement <= 6; postponement++) {
+			await dispatcher.drainOnce();
+			now += 1_000;
+		}
+
+		expect(
+			postpone.mock.calls.map(
+				([, postponement]) => postponement.redeliveryDelayMs,
+			),
+		).toEqual([100, 200, 400, 800, 1_000, 1_000]);
+	});
+
+	it("starts the delay of a postponement at one second and stops its growth at 30 seconds by default", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			clock: () => new Date(now),
+		});
+		await outbox.add([makeCommitted(1)]);
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = new OutboxDispatcher({
+			outbox,
+			sink: connectionResetSink,
+			random: () => 0.5,
+			observers: {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+
+		for (let postponement = 1; postponement <= 7; postponement++) {
+			await dispatcher.drainOnce();
+			now += 30_000;
+		}
+
+		expect(
+			postpone.mock.calls.map(
+				([, postponement]) => postponement.redeliveryDelayMs,
+			),
+		).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000]);
+	});
+
+	it("grows the delay of a postponement with the postponements of the record, not with its attempts", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			await outbox.markFailed(
+				{ dispatchId: "evt-1" },
+				{ redeliveryDelayMs: 0 },
+			);
+		}
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: connectionResetSink,
+			redeliveryDelayMs: 100,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(postpone.mock.calls[0]?.[1].redeliveryDelayMs).toBe(100);
+	});
+
+	it("grows the redelivery delay of a counted failure with the attempts of the record, not with its postponements", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		for (let postponement = 1; postponement <= 3; postponement++) {
+			await outbox.postpone({ dispatchId: "evt-1" }, { redeliveryDelayMs: 0 });
+		}
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			redeliveryDelayMs: 100,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(markFailed.mock.calls[0]?.[1].redeliveryDelayMs).toBe(100);
+	});
+
+	it("keeps the growth of the redelivery delay of a counted failure above the ceiling of a postponement", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			maxDeliveryAttempts: 5,
+			clock: () => new Date(now),
+		});
+		await outbox.add([makeCommitted(1)]);
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: alwaysFailingSink,
+			redeliveryDelayMs: 100,
+			maxTransientRedeliveryDelayMs: 200,
+			maxRedeliveryDelayMs: 1_000,
+		});
+
+		for (let attempt = 1; attempt <= 5; attempt++) {
+			await dispatcher.drainOnce();
+			now += 1_000;
+		}
+
+		expect(
+			markFailed.mock.calls.map(([, failure]) => failure.redeliveryDelayMs),
+		).toEqual([100, 200, 400, 800, 1_000]);
+	});
+
+	it("delivers the record of another source in the pass in which a delivery fails with a transient failure", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1) throw connectionReset();
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink });
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2]);
+		expect(outcome).toBe("stopped");
+	});
+
+	it("delivers the record of another source in the pass in which a delivery fails with a counted failure", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1) throw new Error("poison");
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink });
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2]);
+		expect(outcome).toBe("stopped");
+	});
+
+	it("skips the later records of a source in the batch after its failed delivery", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([
+			makeCommitted(1),
+			makeLaterCommitted(2, 1),
+			makeCommitted(3),
+		]);
+		const attempted: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink, redeliveryDelayMs: 100 });
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1, 3]);
+	});
+
+	it("delivers a failed record in the pass in which its redelivery delay ends", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			clock: () => new Date(now),
+		});
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1 && failures > 0) {
+					failures--;
+					throw connectionReset();
+				}
+				now += 10;
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			batchSize: 1,
+			redeliveryDelayMs: 5,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2, 1, 3]);
+	});
+
+	it("delivers a failed record again in the next batch of the pass when no redelivery delay holds it back", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1 && failures > 0) {
+					failures--;
+					throw connectionReset();
+				}
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink, redeliveryDelayMs: 0 });
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2, 1]);
+	});
+
+	it("delivers the later record of a source in the batch in which the outbox dead-letters its failed record", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1), makeLaterCommitted(2, 1)]);
+		const poll = vi.spyOn(outbox, "getPending");
+		const delivered: { n: number; poll: number }[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1) throw new Error("poison");
+				delivered.push({
+					n: record.event.payload.n,
+					poll: poll.mock.calls.length,
+				});
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink });
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([{ n: 2, poll: 1 }]);
+	});
+
+	it.each([
+		["no source", undefined],
+		["a source without an aggregate type", { aggregateId: "thing-2" }],
+		["a source without an aggregate id", { aggregateType: "Thing" }],
+	])(
+		"reports a record with %s, and delivers nothing of its batch",
+		async (_case, source) => {
+			const published: string[] = [];
+			const pollErrors: unknown[] = [];
+			const dispatcher = fastDispatcher({
+				outbox: interceptOutbox(new InMemoryOutbox<TestEvent>(), {
+					getPending: async () => [
+						{ ...makeCommitted(1), dispatchId: "evt-1" },
+						{
+							...makeCommitted(2),
+							dispatchId: "evt-2",
+							source: source as never,
+						},
+					],
+				}),
+				sink: {
+					publish: async (record) => {
+						published.push(record.dispatchId);
+					},
+				},
+				observers: { onPollError: (error) => pollErrors.push(error) },
+			});
+
+			const outcome = await dispatcher.drainOnce();
+
+			expect(outcome).toBe("stopped");
+			expect(published).toEqual([]);
+			expect(pollErrors).toEqual([
+				new TypeError(
+					'OutboxDispatcher: the outbox returned record "evt-2" without a valid source. ' +
+						"An outbox must return the aggregate type and the aggregate id of each record.",
+				),
+			]);
+		},
+	);
+
+	it("waits for the failure backoff after the outbox returns a record without a valid source", async () => {
+		vi.useFakeTimers();
+		let polls = 0;
+		const dispatcher = fastDispatcher({
+			outbox: interceptOutbox(new InMemoryOutbox<TestEvent>(), {
+				getPending: async () => {
+					polls++;
+					return [
+						{
+							...makeCommitted(1),
+							dispatchId: "evt-1",
+							source: undefined as never,
+						},
+					];
+				},
+			}),
+			sink: { publish: async () => {} },
+			baseDelayMs: 1_000,
+			maxDelayMs: 1_000,
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(500);
+
+			expect(polls).toBe(1);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
+	it("continues the pass after a failed delivery when a delivery succeeds before the next failed delivery", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([1, 2, 3, 4, 5].map(makeCommitted));
+		const attempted: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1 || record.event.payload.n === 3) {
+					throw new Error("poison");
+				}
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink, redeliveryDelayMs: 100 });
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1, 2, 3, 4, 5]);
+	});
+
+	it("ends the pass at the second failed delivery in a row, so an outage postpones two records in one pass", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([1, 2, 3, 4, 5].map(makeCommitted));
+		const postpone = vi.spyOn(outbox, "postpone");
+		const dispatcher = fastDispatcher({ outbox, sink: connectionResetSink });
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(postpone.mock.calls.map(([record]) => record.dispatchId)).toEqual([
+			"evt-1",
+			"evt-2",
+		]);
+		expect(outcome).toBe("stopped");
+	});
+
+	it("ends the pass at the second failed delivery in a row, so an outage with counted failures counts two attempts in one pass", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([1, 2, 3, 4, 5].map(makeCommitted));
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const dispatcher = fastDispatcher({ outbox, sink: alwaysFailingSink });
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(markFailed.mock.calls.map(([record]) => record.dispatchId)).toEqual([
+			"evt-1",
+			"evt-2",
+		]);
+		expect(outcome).toBe("stopped");
+	});
+
+	it("polls at the poll interval, not at the failure backoff, while a failed record waits for its redelivery delay", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (failures > 0) {
+					failures--;
+					throw new Error("blip");
+				}
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			baseDelayMs: 60_000,
+			maxDelayMs: 60_000,
+			redeliveryDelayMs: 5,
+		});
+
+		await runUntil(dispatcher, () => eventually(() => delivered.length === 1));
+
+		expect(delivered).toEqual([1]);
+	});
+
+	it("waits for the failure backoff after a record without a redelivery delay fails two times in a row", async () => {
+		vi.useFakeTimers();
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 100 });
+		await outbox.add([makeCommitted(1)]);
+		let attempts = 0;
+		const sink: OutboxSink<TestEvent> = {
+			publish: async () => {
+				attempts++;
+				throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			redeliveryDelayMs: 0,
+			baseDelayMs: 1_000,
+			maxDelayMs: 1_000,
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(500);
+
+			expect(attempts).toBe(2);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
+	it("ends the pass when the outbox rejects the failure report", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const reportError = new Error("storage blip");
+		outbox.markFailed = async () => {
+			throw reportError;
+		};
+		const attempted: number[] = [];
+		const errors: unknown[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			observers: { onDispatchError: (error) => errors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1]);
+		expect(errors[1]).toBe(reportError);
+	});
+
+	it("ends the pass when the outbox rejects the postponement", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		const postponementError = new Error("storage blip");
+		outbox.postpone = async () => {
+			throw postponementError;
+		};
+		const attempted: number[] = [];
+		const errors: unknown[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 1) throw connectionReset();
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			observers: { onDispatchError: (error) => errors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1]);
+		expect(errors[1]).toBe(postponementError);
+	});
+
+	it("reports the failed delivery and ends the pass when the outbox rejects the acknowledgement of the records before it", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);
+		outbox.markDispatched = async () => {
+			throw new Error("ack failed");
+		};
+		const markFailed = vi.spyOn(outbox, "markFailed");
+		const attempted: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				attempted.push(record.event.payload.n);
+				if (record.event.payload.n === 2) throw new Error("poison");
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink });
+
+		await dispatcher.drainOnce();
+
+		expect(attempted).toEqual([1, 2]);
+		expect(markFailed.mock.calls.map(([record]) => record.dispatchId)).toEqual([
+			"evt-2",
+		]);
+	});
+
+	it("reports a record of a tracking outbox without a valid postponement count, and postpones nothing", async () => {
+		const postponements: unknown[] = [];
+		const outbox = {
+			...recordingOutbox<TestEvent>({
+				getPending: async () => [
+					{ ...makeCommitted(1), dispatchId: "evt-1", attempts: 0 },
+				],
+			}),
+			markFailed: async () => undefined,
+			postpone: async (...postponement: unknown[]) => {
+				postponements.push(postponement);
+			},
+			deadLetters: async () => [],
+		};
+		const errors: unknown[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: connectionResetSink,
+			observers: { onDispatchError: (error) => errors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(errors[1]).toEqual(
+			new TypeError(
+				'OutboxDispatcher: the outbox returned record "evt-1" with postponements undefined. A tracking outbox must return an integer of at least 0.',
+			),
+		);
+		expect(postponements).toEqual([]);
+	});
+
 	it("reports a record of a tracking outbox without a valid attempt count, and counts no attempt", async () => {
 		const failureReports: unknown[] = [];
 		const outbox = {
@@ -931,6 +1530,7 @@ describe("OutboxDispatcher", () => {
 				failureReports.push(report);
 				return undefined;
 			},
+			postpone: async () => {},
 			deadLetters: async () => [],
 		};
 		const errors: unknown[] = [];
@@ -1058,6 +1658,23 @@ describe("OutboxDispatcher", () => {
 
 		expect(delivered).toEqual([1, 2]);
 		expect(helperCalls).toEqual([]);
+	});
+
+	it("rejects at construction a tracking outbox that does not implement postpone", () => {
+		const outbox = {
+			...recordingOutbox<TestEvent>(),
+			markFailed: async () => undefined,
+			deadLetters: async () => [],
+		};
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		const construct = () => fastDispatcher({ outbox, sink });
+
+		expect(construct).toThrow(
+			new TypeError(
+				"OutboxDispatcher: the outbox has markFailed and deadLetters, but no postpone. A tracking outbox must implement postpone, and a wrapper must forward it.",
+			),
+		);
 	});
 
 	it("exposes active dispatch tracking via usesDispatchTracking", () => {
@@ -1226,6 +1843,51 @@ describe("OutboxDispatcher", () => {
 		);
 	});
 
+	it("rejects a ceiling of the delay of a postponement that is not a timer delay at construction", () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		expect(() =>
+			fastDispatcher({ outbox, sink, maxTransientRedeliveryDelayMs: -1 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: maxTransientRedeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got -1",
+			),
+		);
+		expect(() =>
+			fastDispatcher({ outbox, sink, maxTransientRedeliveryDelayMs: 2 ** 31 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: maxTransientRedeliveryDelayMs must be a finite number of milliseconds from 0 to 2147483647, got 2147483648",
+			),
+		);
+	});
+
+	it("rejects a first redelivery delay above the ceiling of the delay of a postponement at construction", () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		expect(() =>
+			fastDispatcher({
+				outbox,
+				sink,
+				redeliveryDelayMs: 2_000,
+				maxTransientRedeliveryDelayMs: 1_000,
+			}),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: redeliveryDelayMs (2000) must not be above maxTransientRedeliveryDelayMs (1000)",
+			),
+		);
+		expect(() =>
+			fastDispatcher({ outbox, sink, redeliveryDelayMs: 60_000 }),
+		).toThrow(
+			new RangeError(
+				"OutboxDispatcher: redeliveryDelayMs (60000) must not be above maxTransientRedeliveryDelayMs (30000, the default)",
+			),
+		);
+	});
+
 	it("accepts a first redelivery delay equal to the ceiling", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 3 });
 		await outbox.add([makeCommitted(1)]);
@@ -1237,7 +1899,6 @@ describe("OutboxDispatcher", () => {
 			maxRedeliveryDelayMs: 0,
 		});
 
-		await dispatcher.drainOnce();
 		await dispatcher.drainOnce();
 
 		expect(

@@ -337,8 +337,7 @@ immutable. Run one kit version per process during a cutover.
   first counted failure of a record. The delay doubles for each earlier
   attempt of the record, with jitter, up to the new option
   `maxRedeliveryDelayMs` (default 1 hour). The outbox holds back the record
-  for that delay, and the dispatcher delivers the records of the other
-  sources at its next poll. The constructor throws a `RangeError` when
+  for that delay. The constructor throws a `RangeError` when
   `redeliveryDelayMs` is above `maxRedeliveryDelayMs`. The failure backoff of
   the poll loop (`baseDelayMs`, `maxDelayMs`) now grows one step for each
   failed cycle. It no longer reads the attempts of the failed record. Before,
@@ -347,6 +346,54 @@ immutable. Run one kit version per process during a cutover.
   failure. When a tracking outbox returns a record without a valid `attempts`
   count, the dispatcher reports a `TypeError` through `onDispatchError` and
   counts no attempt.
+- `DispatchTrackingOutbox` has the new required method
+  `postpone(record, { redeliveryDelayMs }, context?)`, and
+  `TrackedOutboxRecord` has the new required count `postponements`. A
+  postponement holds back a pending record for `redeliveryDelayMs`, as a
+  failure report does. It counts one postponement and no attempt, so it never
+  moves a record to the dead letters. `markFailed` keeps the postponement
+  count, and a requeue sets it to `0`. An adapter that claims accepts a
+  postponement only with the `claimToken` of the newest claim, and an
+  accepted postponement ends that claim. The new type `OutboxPostponement`
+  describes the call. The port states these rules, and the outbox contract
+  suite has a test for each rule. Before, the port had no call for a failure
+  that must not count against the attempt ceiling: a dispatcher was able to
+  pace such a record only with a stop of the records of every source.
+  `InMemoryOutbox` implements the method.
+- With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
+  only its source. The pass skips the later records of that source in the
+  batch and delivers the records of the other sources. After the batch, the
+  outbox holds back the source for the redelivery delay, and the pass
+  delivers each record that a later poll returns. A record that the outbox
+  dead-letters does not hold back its source. The pass ends at the second
+  failed delivery in a row, so an outage of the sink costs two failed
+  deliveries for each pass. After a transient failure, the dispatcher calls
+  `postpone`. The delay of a postponement starts at `redeliveryDelayMs`. It
+  doubles for each earlier postponement of the record, with jitter, up to the
+  new option `maxTransientRedeliveryDelayMs` (default 30 seconds). Before,
+  the first failed delivery ended the pass. A record whose delivery failed
+  with a transient failure got no delay, so it stayed at the head of the
+  queue and each pass ended at it. The records of the other sources were not
+  delivered until that delivery succeeded. After a counted failure, they
+  waited for the next pass. More changes of the dispatcher:
+  - `drainOnce` returns `"stopped"` for each pass in which a delivery failed,
+    also when the pass delivered every other record.
+  - One failed delivery whose record waits for its redelivery delay no longer
+    starts the failure backoff of the poll loop. The loop polls again after
+    `pollIntervalMs`. Two failed deliveries in a row, and each failure of the
+    store, start the failure backoff as before.
+  - The constructor throws a `RangeError` when `redeliveryDelayMs` is above
+    `maxTransientRedeliveryDelayMs`. It throws a `TypeError` when the outbox
+    has `markFailed` and `deadLetters`, and no `postpone`.
+  - When a tracking outbox returns a record without a valid `postponements`
+    count, the dispatcher reports a `TypeError` through `onDispatchError`
+    and postpones nothing.
+  - When an outbox returns a record without a valid `source`, the pass ends
+    before a delivery of that batch. The dispatcher reports a `TypeError`
+    through `onPollError`. Before, the dispatcher did not read the source of
+    a record.
+
+  With a plain `Outbox`, the first failed delivery ends the pass as before.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only

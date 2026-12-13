@@ -192,15 +192,20 @@ end of the delay, by the clock of the database. Until that time, a poll holds
 back the record and the later events of its aggregate. It returns the events of
 the other aggregates, and a record that it holds back does not count against
 its limit. With `claim`, the report also ends the claim of the record, so the
-delay decides when the record returns, and not the lease. A failed record
-without a report, for example after a transient failure, waits for the end of
-its lease.
+delay decides when the record returns, and not the lease.
+
+`postpone` holds back a record in the same way and counts no attempt. The
+dispatcher calls it after a transient failure. The column `postponements`
+keeps the count of the postponements of a record. With `claim`, a
+postponement also ends the claim of the record. A record whose dispatcher
+stops before the report or the postponement waits for the end of its lease.
 
 Each claim gives its record a new `claimToken`. `markFailed` counts a failure
 only for the newest claim of a record. So a dispatcher whose delivery outlasted
 its lease cannot dead-letter a record that another dispatcher holds. A requeue
 ends the claim of a record, so a late failure report does not count against the
-fresh attempts. A requeue also ends the redelivery delay. Pass `markFailed` the
+fresh attempts. A requeue also ends the redelivery delay. `postpone` follows
+the same rules for the claim and for its arguments. Pass `markFailed` the
 record that `getPending` returned. A report without a string `dispatchId`
 throws a `TypeError`. With `claim`, a report without a `claimToken` throws a
 `TypeError` too. A report whose `redeliveryDelayMs` is not a finite number of at least `0`
