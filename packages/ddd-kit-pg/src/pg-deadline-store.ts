@@ -147,8 +147,6 @@ export class PgDeadlineStore<TPayload = unknown>
 		context?: ExecutionContext,
 	): Promise<DeadLetterDeadline<TPayload> | undefined> {
 		context?.signal.throwIfAborted();
-		const lastError =
-			error === undefined ? null : replaceNulBytes(String(error));
 		const { rows } = await this.executor.query<
 			DeadlineRow & { readonly status: string }
 		>(
@@ -159,11 +157,32 @@ export class PgDeadlineStore<TPayload = unknown>
 				status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
 			WHERE delivery_id = $1 AND status = 'pending'
 			RETURNING ${DEADLINE_COLUMNS}, status`,
-			[deliveryId, lastError, this.maxDeliveryAttempts],
+			[deliveryId, lastErrorOf(error), this.maxDeliveryAttempts],
 			context,
 		);
 		const row = rows[0];
 		return row?.status === "dead" ? toDeadLetter<TPayload>(row) : undefined;
+	}
+
+	async moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+		context?: ExecutionContext,
+	): Promise<DeadLetterDeadline<TPayload> | undefined> {
+		context?.signal.throwIfAborted();
+		const { rows } = await this.executor.query<DeadlineRow>(
+			`UPDATE ddd_kit_deadline
+			SET
+				attempts = attempts + 1,
+				last_error = coalesce($2, last_error),
+				status = 'dead'
+			WHERE delivery_id = $1 AND status = 'pending'
+			RETURNING ${DEADLINE_COLUMNS}`,
+			[deliveryId, lastErrorOf(error)],
+			context,
+		);
+		const row = rows[0];
+		return row === undefined ? undefined : toDeadLetter<TPayload>(row);
 	}
 
 	async postpone(
@@ -193,6 +212,15 @@ export class PgDeadlineStore<TPayload = unknown>
 		);
 		return rows.map((row) => toDeadLetter<TPayload>(row));
 	}
+}
+
+/**
+ * Returns the text that the table keeps as the last error of a deadline, or
+ * `null` when the call has no error. The statement then keeps the text of an
+ * earlier call.
+ */
+function lastErrorOf(error: unknown): string | null {
+	return error === undefined ? null : replaceNulBytes(String(error));
 }
 
 function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {

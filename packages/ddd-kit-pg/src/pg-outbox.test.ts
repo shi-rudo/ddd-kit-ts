@@ -357,6 +357,63 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("moves a record to the dead letters with an error whose message holds a NUL byte", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+
+		const deadLetter = await outbox.moveToDeadLetters(
+			{ dispatchId: "event-1" },
+			{ error: new Error("the broker said \u0000") },
+		);
+
+		expect(deadLetter).toMatchObject({
+			dispatchId: "event-1",
+			attempts: 1,
+			lastError: "the broker said \uFFFD",
+		});
+		await teardown();
+	});
+
+	it("keeps the error of a move to the dead letters in place of the error of an earlier failure report", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		await outbox.markFailed(
+			{ dispatchId: "event-1" },
+			failedWithoutDelay("the broker timed out"),
+		);
+
+		const deadLetter = await outbox.moveToDeadLetters(
+			{ dispatchId: "event-1" },
+			{ error: new Error("the broker rejected the payload") },
+		);
+
+		expect(deadLetter).toMatchObject({
+			attempts: 2,
+			lastError: "the broker rejected the payload",
+		});
+		await teardown();
+	});
+
+	it("rejects a move to the dead letters without a string dispatchId", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const idInPlaceOfTheRecord = "event-1" as unknown as {
+			dispatchId: string;
+		};
+
+		const move = outbox.moveToDeadLetters(idInPlaceOfTheRecord, {
+			error: new Error("the broker rejected the payload"),
+		});
+
+		await expect(move).rejects.toThrow(
+			new TypeError(
+				"PgOutbox: the move to the dead letters has no string dispatchId. Pass the record that getPending returned.",
+			),
+		);
+		expect(await outbox.deadLetters()).toEqual([]);
+		await teardown();
+	});
+
 	it("rejects a failure report without a string dispatchId", async () => {
 		const { add, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);
@@ -680,6 +737,47 @@ describe("PgOutbox", () => {
 		await dispatcher.drainOnce();
 
 		expect(delivered).toEqual(["event-1"]);
+		expect(await outbox.getPending()).toEqual([]);
+		await teardown();
+	});
+
+	it("moves a record to the dead letters through OutboxDispatcher at its first permanent failure, and delivers the later record of the source", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		await add([candidate(eventNamed("event-2"), 2)]);
+		const delivered: string[] = [];
+		const deadLettered: string[] = [];
+		const dispatcher = new OutboxDispatcher<ThingHappened>({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					if (record.event.eventId === "event-1") {
+						throw new Error("the broker rejected the payload");
+					}
+					delivered.push(record.event.eventId);
+				},
+			},
+			classifyFailure: () => "permanent",
+			observers: {
+				onPollError: () => {},
+				onDispatchError: () => {},
+				onDeadLetter: (record) => {
+					deadLettered.push(record.dispatchId);
+				},
+			},
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(deadLettered).toEqual(["event-1"]);
+		expect(delivered).toEqual(["event-2"]);
+		expect(await outbox.deadLetters()).toMatchObject([
+			{
+				dispatchId: "event-1",
+				attempts: 1,
+				lastError: "the broker rejected the payload",
+			},
+		]);
 		expect(await outbox.getPending()).toEqual([]);
 		await teardown();
 	});
@@ -1066,6 +1164,62 @@ describe("PgOutbox", () => {
 					'PgOutbox: the postponement for record "event-1" has no claimToken. With the option `claim`, pass the record that getPending returned.',
 				),
 			);
+			await teardown();
+		});
+
+		it("ends the claim and the redelivery delay of a record that moves to the dead letters", async () => {
+			const { add, database, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await add([candidate(eventNamed("event-2"), 1, "a-2")]);
+			const [claimed, postponed] = await outbox.getPending(10);
+			if (!claimed || !postponed) throw new Error("The poll claimed no record");
+			await outbox.postpone(postponed, { redeliveryDelayMs: 60_000 });
+
+			await outbox.moveToDeadLetters(claimed, { error: new Error("poison") });
+			await outbox.moveToDeadLetters(postponed, { error: new Error("poison") });
+
+			const { rows } = await database.pool.query(
+				`SELECT event_id, status, claimed_until, deliverable_at
+				FROM ddd_kit_outbox
+				ORDER BY position`,
+			);
+			expect(rows).toEqual([
+				{
+					event_id: "event-1",
+					status: "dead",
+					claimed_until: null,
+					deliverable_at: null,
+				},
+				{
+					event_id: "event-2",
+					status: "dead",
+					claimed_until: null,
+					deliverable_at: null,
+				},
+			]);
+			await teardown();
+		});
+
+		it("rejects a move to the dead letters without a claim token", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await outbox.getPending(10);
+
+			const move = outbox.moveToDeadLetters(
+				{ dispatchId: "event-1" },
+				{ error: new Error("the broker rejected the payload") },
+			);
+
+			await expect(move).rejects.toThrow(
+				new TypeError(
+					'PgOutbox: the move to the dead letters for record "event-1" has no claimToken. With the option `claim`, pass the record that getPending returned.',
+				),
+			);
+			expect(await outbox.deadLetters()).toEqual([]);
 			await teardown();
 		});
 

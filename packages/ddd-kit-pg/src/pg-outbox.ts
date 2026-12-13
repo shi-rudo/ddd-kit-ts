@@ -56,9 +56,9 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	 * back the record. Choose a lease longer than a delivery. Without this
 	 * option, run one dispatcher per outbox.
 	 *
-	 * Each claim gives its record a new `claimToken`. `markFailed` and `postpone`
-	 * then accept only a record that `getPending` returned, and ignore the call
-	 * for a claim that a later claim replaced.
+	 * Each claim gives its record a new `claimToken`. `markFailed`, `postpone`,
+	 * and `moveToDeadLetters` then accept only a record that `getPending`
+	 * returned, and ignore the call for a claim that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
@@ -420,10 +420,6 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			dispatchId,
 			failure,
 		);
-		const { error } = failure;
-		const lastError = replaceNulBytes(
-			error instanceof Error ? error.message : String(error ?? "unknown"),
-		);
 		const { rows } = await this.poll.query<
 			OutboxRow & { readonly status: string }
 		>(
@@ -448,7 +444,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			FROM failed AS outbox`,
 			[
 				dispatchId,
-				lastError,
+				lastErrorOf(failure),
 				this.maxDeliveryAttempts,
 				claimToken ?? null,
 				redeliveryDelayMs,
@@ -457,6 +453,38 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		);
 		const row = rows[0];
 		return row?.status === "dead" ? this.toDeadLetter(row) : undefined;
+	}
+
+	async moveToDeadLetters(
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		failure: Pick<FailedOutboxDelivery, "error">,
+		context?: ExecutionContext,
+	): Promise<DeadLetterRecord<Evt> | undefined> {
+		const { dispatchId, claimToken } = this.polledRecord(
+			"move to the dead letters",
+			record,
+		);
+		const { rows } = await this.poll.query<OutboxRow>(
+			`WITH moved AS (
+				UPDATE ddd_kit_outbox
+				SET
+					attempts = attempts + 1,
+					last_error = $2,
+					status = 'dead',
+					claimed_until = NULL,
+					deliverable_at = NULL
+				WHERE event_id = $1
+					AND status = 'pending'
+					AND ($3::text IS NULL OR claim_count::text = $3)
+				RETURNING *
+			)
+			SELECT ${OUTBOX_COLUMNS}
+			FROM moved AS outbox`,
+			[dispatchId, lastErrorOf(failure), claimToken ?? null],
+			context,
+		);
+		const row = rows[0];
+		return row === undefined ? undefined : this.toDeadLetter(row);
 	}
 
 	async postpone(
@@ -494,9 +522,8 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	/**
-	 * Checks the record that a failure report or a postponement names, and
-	 * returns its id and its claim token. `call` names the call in the
-	 * message.
+	 * Checks the record that a call for a failed delivery names, and returns
+	 * its id and its claim token. `call` names the call in the message.
 	 */
 	private polledRecord(
 		call: FailedDeliveryCall,
@@ -652,8 +679,18 @@ async function addOne<Evt extends AnyDomainEvent>(
 	};
 }
 
-/** How a message names the call that holds back a record. */
-type FailedDeliveryCall = "failure report" | "postponement";
+/** How a message names the call that follows a failed delivery. */
+type FailedDeliveryCall =
+	| "failure report"
+	| "postponement"
+	| "move to the dead letters";
+
+/** Returns the text that the table keeps as the last error of a record. */
+function lastErrorOf({ error }: Pick<FailedOutboxDelivery, "error">): string {
+	return replaceNulBytes(
+		error instanceof Error ? error.message : String(error ?? "unknown"),
+	);
+}
 
 /**
  * Returns the redelivery delay of a failure report or of a postponement.
@@ -661,7 +698,7 @@ type FailedDeliveryCall = "failure report" | "postponement";
  * back nothing, and the record would return at each poll.
  */
 function redeliveryDelayOf(
-	call: FailedDeliveryCall,
+	call: Exclude<FailedDeliveryCall, "move to the dead letters">,
 	dispatchId: string,
 	// A caller without types can pass no argument at all.
 	delayed: { readonly redeliveryDelayMs: number } | undefined,
