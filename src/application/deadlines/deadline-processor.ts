@@ -500,10 +500,11 @@ const POLL_SURFACE = [
  * cycle, and the loop only backs off.
  */
 function assertPollSurface(
-	store: Partial<Record<(typeof POLL_SURFACE)[number], unknown>>,
+	// A caller without types can pass no store at all.
+	store: Partial<Record<(typeof POLL_SURFACE)[number], unknown>> | undefined,
 ): void {
 	for (const method of POLL_SURFACE) {
-		if (typeof store[method] !== "function") {
+		if (typeof store?.[method] !== "function") {
 			throw new TypeError(
 				`DeadlineProcessor: the store has no ${method}. ` +
 					`A deadline store must implement ${method}, and a wrapper must forward it.`,

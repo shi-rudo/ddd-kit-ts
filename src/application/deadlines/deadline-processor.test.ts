@@ -126,6 +126,17 @@ describe("DeadlineProcessor", () => {
 		);
 	});
 
+	it("rejects options without a store at construction", () => {
+		const noStore = undefined as unknown as DeadlineStore<Payload>;
+
+		expect(() => fastProcessor({ store: noStore, handler: () => {} })).toThrow(
+			new TypeError(
+				"DeadlineProcessor: the store has no due. " +
+					"A deadline store must implement due, and a wrapper must forward it.",
+			),
+		);
+	});
+
 	it("requires a complete observer bundle at type and runtime boundaries", () => {
 		const store = new InMemoryDeadlineStore<Payload>();
 
