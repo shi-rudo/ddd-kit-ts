@@ -460,10 +460,11 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				return;
 			}
 		}
-		const delayMs =
+		const minimumDelayMs =
 			failure.redeliveryDelayMs === undefined
-				? this.redeliveryDelay(deadline)
+				? 0
 				: this.capRedeliveryDelay(failure.redeliveryDelayMs);
+		const delayMs = Math.max(minimumDelayMs, this.redeliveryDelay(deadline));
 		await runBoundedExecution(
 			"DeadlineProcessor.postpone",
 			{ signal, timeoutMs: this.storageTimeoutMs },

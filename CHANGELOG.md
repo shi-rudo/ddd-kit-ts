@@ -842,10 +842,11 @@ immutable. Run one kit version per process during a cutover.
 - `classifyFailure` of `OutboxDispatcher` and `DeadlineProcessor` can give
   the redelivery delay. It returns a `DeliveryFailureClassification`: an
   object with the kind and `redeliveryDelayMs`, for example the time of a
-  `Retry-After` header. The worker uses that delay in place of the delay
-  that it computes, and it adds no jitter. A value above
-  `maxRedeliveryDelayMs` becomes that ceiling, after a transient failure
-  too. If the value is not a finite number of at least `0`, the kind stays,
+  `Retry-After` header. That delay is a minimum. The worker uses the
+  larger value of it and the delay that it computes, and it adds no jitter
+  to the delay of the classifier. A value above `maxRedeliveryDelayMs`
+  becomes that ceiling, after a transient failure too. If the value is not
+  a finite number of at least `0`, the kind stays,
   the computed delay applies, and the observer gets a `classifierError`.
   An outbox without dispatch tracking cannot store the delay, so the delay
   has no effect there.

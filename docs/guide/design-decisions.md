@@ -735,11 +735,19 @@ the decision of the classifier on the same error. The worker adds no jitter,
 because the peer named the time. `maxRedeliveryDelayMs` is the ceiling after
 each kind of failure. So a wrong value cannot hold back work for more than
 one hour with the default. An invalid delay keeps the kind, and only the
-delay comes from the rule of the worker. The cost: a
-`DeliveryFailureClassifier` returns a kind or an object. So code that calls
-a classifier uses `assessDeliveryFailure`, which reads the two forms. A
-second cost: deliveries that got the same delay from one peer come back at
-the same time.
+delay comes from the rule of the worker.
+
+The delay of the classifier is a minimum, and the worker uses the larger
+value of it and the computed delay. A peer states the earliest time of the
+next attempt, and the computed delay protects the worker and the peer. A
+transient failure counts no attempt. So a peer that names the time `0` for
+each failure must not stop the growth of the delay.
+
+The costs: a classifier cannot make the delay shorter than the computed
+delay. A `DeliveryFailureClassifier` returns a kind or an object, so code
+that calls a classifier uses `assessDeliveryFailure`, which reads the two
+forms. Deliveries that got the same delay from one peer come back at the
+same time.
 
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,

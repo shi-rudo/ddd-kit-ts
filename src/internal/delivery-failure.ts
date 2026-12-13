@@ -9,14 +9,15 @@ export type DeliveryFailureKind = "transient" | "permanent" | "unknown";
 export interface DeliveryFailureClassification {
 	readonly kind: DeliveryFailureKind;
 	/**
-	 * The time in milliseconds before the next delivery, as a finite number
-	 * of at least `0`. It replaces the delay that the worker computes, and
-	 * the worker adds no jitter to it. A value above the
-	 * `maxRedeliveryDelayMs` of the worker becomes that ceiling. A permanent
-	 * failure has no next delivery, so the value has no effect there.
-	 * `undefined` is the same as no property. If the value is not valid, the
-	 * kind stays, and the worker computes the delay. The assessment then
-	 * holds a `classifierError`.
+	 * The minimum time in milliseconds before the next delivery, as a finite
+	 * number of at least `0`. The worker uses the larger value of this delay
+	 * and the delay that it computes, and it adds no jitter to this delay.
+	 * So a small value cannot stop the growth of the computed delay. A value
+	 * above the `maxRedeliveryDelayMs` of the worker becomes that ceiling. A
+	 * permanent failure has no next delivery, so the value has no effect
+	 * there. `undefined` is the same as no property. If the value is not
+	 * valid, the kind stays, and the worker computes the delay. The
+	 * assessment then holds a `classifierError`.
 	 */
 	readonly redeliveryDelayMs?: number | undefined;
 }
@@ -32,8 +33,8 @@ export interface DeliveryFailureAssessment {
 	readonly kind: DeliveryFailureKind;
 	/**
 	 * The redelivery delay that the classifier gave, before the worker
-	 * applies its `maxRedeliveryDelayMs`. Absent when the classifier gave no
-	 * valid delay.
+	 * applies its `maxRedeliveryDelayMs` and the delay that it computes.
+	 * Absent when the classifier gave no valid delay.
 	 */
 	readonly redeliveryDelayMs?: number;
 	/** Classifier bug or invalid return value, when classification itself failed. */

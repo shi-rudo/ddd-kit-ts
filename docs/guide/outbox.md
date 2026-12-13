@@ -798,9 +798,12 @@ const dispatcher = new OutboxDispatcher({
 ```
 
 The sink throws `RateLimitedError` with the header of a 429 or 503 response.
-The dispatcher uses the delay of the classifier in place of the delay that it
-computes, and it adds no jitter. These rules apply:
+The delay of the classifier is a minimum. The dispatcher uses the larger
+value of that delay and the delay that it computes, and it adds no jitter to
+the delay of the classifier. These rules apply:
 
+- A delay of the classifier below the computed delay has no effect. So a
+  header with the value `0` cannot stop the growth of the computed delay.
 - A value above `maxRedeliveryDelayMs` becomes that ceiling, after a
   transient failure too. So a wrong header cannot hold back a source for more
   than that time after one failed delivery.
@@ -814,7 +817,7 @@ computes, and it adds no jitter. These rules apply:
   the classifier has no effect there, and the failure backoff of the
   dispatcher applies.
 - The assessment that `onDispatchError` gets has the delay of the classifier
-  in `redeliveryDelayMs`, before the ceiling.
+  in `redeliveryDelayMs`, before the ceiling and the computed delay.
 
 The default rule reads no marker of a client library. Such a marker states
 the retry policy of that client, and each library gives it another shape and

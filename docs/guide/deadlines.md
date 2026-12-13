@@ -171,8 +171,9 @@ const processor = new DeadlineProcessor({
 `RateLimitedError` holds the `Retry-After` header of an HTTP response, and
 `retryAfterMs` reads it. The
 [outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) shows the two.
-The processor postpones the deadline for the delay of the classifier in place
-of the delay that it computes, and it adds no jitter. A value above
+The delay of the classifier is a minimum. The processor postpones the
+deadline for the larger value of that delay and the delay that it computes,
+and it adds no jitter to the delay of the classifier. A value above
 `maxRedeliveryDelayMs` becomes that ceiling. If the value is not a finite
 number of at least `0`, the kind of the classifier stays, and the computed
 delay applies. `onDeliveryError` then gets the `classifierError` in its

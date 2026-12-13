@@ -1821,6 +1821,53 @@ describe("OutboxDispatcher", () => {
 	});
 
 	it.each(["transient", "unknown"] as const)(
+		"uses the computed redelivery delay when the classifier gives a smaller delay for a failure of the kind %s",
+		async (kind) => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1)]);
+			const postpone = vi.spyOn(outbox, "postpone");
+			const markFailed = vi.spyOn(outbox, "markFailed");
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: alwaysFailingSink,
+				redeliveryDelayMs: 4_000,
+				classifyFailure: () => ({ kind, redeliveryDelayMs: 0 }),
+			});
+
+			await dispatcher.drainOnce();
+
+			const delays = [...postpone.mock.calls, ...markFailed.mock.calls].map(
+				([, delayed]) => delayed.redeliveryDelayMs,
+			);
+			expect(delays).toEqual([4_000]);
+		},
+	);
+
+	it.each(["transient", "unknown"] as const)(
+		"keeps a redelivery delay of the classifier above the computed delay for a failure of the kind %s, and adds no jitter",
+		async (kind) => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1)]);
+			const postpone = vi.spyOn(outbox, "postpone");
+			const markFailed = vi.spyOn(outbox, "markFailed");
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: alwaysFailingSink,
+				redeliveryDelayMs: 4_000,
+				random: () => 1,
+				classifyFailure: () => ({ kind, redeliveryDelayMs: 90_000 }),
+			});
+
+			await dispatcher.drainOnce();
+
+			const delays = [...postpone.mock.calls, ...markFailed.mock.calls].map(
+				([, delayed]) => delayed.redeliveryDelayMs,
+			);
+			expect(delays).toEqual([90_000]);
+		},
+	);
+
+	it.each(["transient", "unknown"] as const)(
 		"stops the redelivery delay that the classifier gives for a failure of the kind %s at maxRedeliveryDelayMs",
 		async (kind) => {
 			const outbox = new InMemoryOutbox<TestEvent>();

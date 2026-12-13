@@ -689,17 +689,18 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return this.deadLetterState(deadLetter);
 			}
-			const delayOfClassifier =
+			const minimumDelayMs =
 				assessment.redeliveryDelayMs === undefined
-					? undefined
+					? 0
 					: this.capRedeliveryDelay(assessment.redeliveryDelayMs);
 			// The expiry of the dispatcher's own delivery budget is evidence
 			// against this record, not a transient fault: without an attempt,
 			// a sink that hangs on it would block its source forever.
 			if (assessment.kind === "transient" && !ownBudgetExpired) {
-				const redeliveryDelayMs =
-					delayOfClassifier ??
-					this.transientRedeliveryDelayAfter(countOf(record, "postponements"));
+				const redeliveryDelayMs = Math.max(
+					minimumDelayMs,
+					this.transientRedeliveryDelayAfter(countOf(record, "postponements")),
+				);
 				await runBoundedExecution(
 					"OutboxDispatcher.postpone",
 					{ signal, timeoutMs: this.storageTimeoutMs },
@@ -708,9 +709,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return "pending";
 			}
-			const redeliveryDelayMs =
-				delayOfClassifier ??
-				this.redeliveryDelayAfter(countOf(record, "attempts"));
+			const redeliveryDelayMs = Math.max(
+				minimumDelayMs,
+				this.redeliveryDelayAfter(countOf(record, "attempts")),
+			);
 			const deadLetter = await runBoundedExecution(
 				"OutboxDispatcher.markFailed",
 				{ signal, timeoutMs: this.storageTimeoutMs },
