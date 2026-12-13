@@ -516,7 +516,17 @@ The dispatcher has a narrow contract:
   acknowledgement that did not take effect, or a read that lags behind it.
 - It does not coordinate multiple process instances. If several dispatchers
   poll the same outbox, your adapter must claim records in `getPending`
-  (`FOR UPDATE SKIP LOCKED`, leases, visibility timeouts, or equivalent).
+  (leases, visibility timeouts, row locks, or equivalent). A poll must
+  return a record only together with each earlier pending record of the same
+  event source. A claim keeps an earlier record out of a poll, and a row lock
+  of another statement does the same. In each case, the poll must hold back
+  the later records of that source. Without this rule, a second dispatcher
+  delivers a later event of an aggregate before its predecessor.
+  `FOR UPDATE SKIP LOCKED` alone does not meet this rule: the poll skips the
+  locked record and returns the later record of its source. The outbox
+  contract suite has a test for the case of a claim. The test runs its polls
+  one after the other, so it proves nothing for polls that run at the same
+  time. Test concurrent polls in the suite of your adapter.
 
 For cron and serverless runtimes, call `drainOnce()` instead of running a
 permanent loop. [Job Queues](./job-queues.md) shows a job of pg-boss that
@@ -940,7 +950,8 @@ Use this checklist before calling an outbox production-ready:
   the source open.
 - Commit-order reads: `getPending` is ordered by a monotonic position.
 - Multi-instance claiming: if more than one dispatcher runs, `getPending`
-  claims records or uses visibility timeouts.
+  claims records or uses visibility timeouts. It holds back the later records
+  of an event source while a poll does not return an earlier pending record.
 - Idempotent add and ack: exact retries on `eventId` do not create duplicate
   records, contradictory receipts reject, and repeated `markDispatched` calls
   are safe.

@@ -308,6 +308,16 @@ immutable. Run one kit version per process during a cutover.
   that counted a report only during the claim passed the suite. With that
   adapter, a delivery that outlasted its claim counted no attempt, and a slow
   poison record did not dead-letter.
+- An adapter whose `getPending` claims must return a record only together
+  with each earlier pending record of the same event source. A claim keeps
+  an earlier record out of a poll, and a row lock of another statement does
+  the same. In each case, the poll must hold back the later records of that
+  source. The port states the rule, and the outbox contract suite has a test
+  of the claim case for a harness that declares `claimsOnGetPending`.
+  `FOR UPDATE SKIP LOCKED` alone does not meet the rule. Before, a custom
+  claiming adapter passed the suite and gave two events of one aggregate to
+  two dispatchers at the same time. The second dispatcher then delivered the
+  later event before its predecessor.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
