@@ -407,40 +407,20 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async markFailed(
-		{
-			dispatchId,
-			claimToken,
-		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		failure: FailedOutboxDelivery,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
-		// An unknown id is a legal no-op, so a report without an id must not
-		// pass as one.
-		if (typeof dispatchId !== "string") {
-			throw new TypeError(
-				"PgOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
-			);
-		}
-		// Without the token, the report of a replaced claim would count.
-		if (this.leaseMs !== undefined && claimToken === undefined) {
-			throw new TypeError(
-				`PgOutbox: the failure report for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
-			);
-		}
-		// A caller without types can pass no failure at all.
-		const { error, redeliveryDelayMs } = (failure ??
-			{}) as Partial<FailedOutboxDelivery>;
-		// Without a valid delay, the report would hold back nothing, and the
-		// record would return at each poll.
-		if (
-			typeof redeliveryDelayMs !== "number" ||
-			!Number.isFinite(redeliveryDelayMs) ||
-			redeliveryDelayMs < 0
-		) {
-			throw new RangeError(
-				`PgOutbox: the failure report for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
-			);
-		}
+		const { dispatchId, claimToken } = this.polledRecord(
+			"failure report",
+			record,
+		);
+		const redeliveryDelayMs = redeliveryDelayOf(
+			"failure report",
+			dispatchId,
+			failure,
+		);
+		const { error } = failure;
 		const lastError = replaceNulBytes(
 			error instanceof Error ? error.message : String(error ?? "unknown"),
 		);
@@ -480,39 +460,19 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	}
 
 	async postpone(
-		{
-			dispatchId,
-			claimToken,
-		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
 		postponement: OutboxPostponement,
 		context?: ExecutionContext,
 	): Promise<void> {
-		// An unknown id is a legal no-op, so a postponement without an id must
-		// not pass as one.
-		if (typeof dispatchId !== "string") {
-			throw new TypeError(
-				"PgOutbox: the postponement has no string dispatchId. Pass the record that getPending returned.",
-			);
-		}
-		// Without the token, the postponement of a replaced claim would end the
-		// newest claim.
-		if (this.leaseMs !== undefined && claimToken === undefined) {
-			throw new TypeError(
-				`PgOutbox: the postponement for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
-			);
-		}
-		// A caller without types can pass no postponement at all.
-		const { redeliveryDelayMs } = (postponement ??
-			{}) as Partial<OutboxPostponement>;
-		if (
-			typeof redeliveryDelayMs !== "number" ||
-			!Number.isFinite(redeliveryDelayMs) ||
-			redeliveryDelayMs < 0
-		) {
-			throw new RangeError(
-				`PgOutbox: the postponement for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
-			);
-		}
+		const { dispatchId, claimToken } = this.polledRecord(
+			"postponement",
+			record,
+		);
+		const redeliveryDelayMs = redeliveryDelayOf(
+			"postponement",
+			dispatchId,
+			postponement,
+		);
 		// The count stops at the largest integer of the column. A statement
 		// that fails there postpones nothing.
 		await this.poll.query(
@@ -531,6 +491,35 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			[dispatchId, claimToken ?? null, redeliveryDelayMs],
 			context,
 		);
+	}
+
+	/**
+	 * Checks the record that a failure report or a postponement names, and
+	 * returns its id and its claim token. `call` names the call in the
+	 * message.
+	 */
+	private polledRecord(
+		call: FailedDeliveryCall,
+		{
+			dispatchId,
+			claimToken,
+		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+	): Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken"> {
+		// An unknown id is a legal no-op, so a call without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				`PgOutbox: the ${call} has no string dispatchId. Pass the record that getPending returned.`,
+			);
+		}
+		// Without the token, the call for a replaced claim would count, and
+		// it would end the newest claim.
+		if (this.leaseMs !== undefined && claimToken === undefined) {
+			throw new TypeError(
+				`PgOutbox: the ${call} for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
+			);
+		}
+		return { dispatchId, claimToken };
 	}
 
 	async deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>> {
@@ -661,6 +650,33 @@ async function addOne<Evt extends AnyDomainEvent>(
 		previousEventfulAggregateVersion:
 			admission.previousEventfulAggregateVersion,
 	};
+}
+
+/** How a message names the call that holds back a record. */
+type FailedDeliveryCall = "failure report" | "postponement";
+
+/**
+ * Returns the redelivery delay of a failure report or of a postponement.
+ * Throws a `RangeError` when the delay is not valid: the call would hold
+ * back nothing, and the record would return at each poll.
+ */
+function redeliveryDelayOf(
+	call: FailedDeliveryCall,
+	dispatchId: string,
+	// A caller without types can pass no argument at all.
+	delayed: { readonly redeliveryDelayMs: number } | undefined,
+): number {
+	const redeliveryDelayMs: unknown = delayed?.redeliveryDelayMs;
+	if (
+		typeof redeliveryDelayMs !== "number" ||
+		!Number.isFinite(redeliveryDelayMs) ||
+		redeliveryDelayMs < 0
+	) {
+		throw new RangeError(
+			`PgOutbox: the ${call} for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
+		);
+	}
+	return redeliveryDelayMs;
 }
 
 function positiveInteger(name: string, value: number): number {
