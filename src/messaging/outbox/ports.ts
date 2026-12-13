@@ -146,10 +146,12 @@ export interface OutboxWriter<Evt extends AnyDomainEvent, TCtx = unknown> {
  * **Competing dispatcher instances** are an adapter contract, not a
  * dispatcher feature: a transactional implementation that should
  * support several concurrent pollers must make `getPending` claim the
- * returned records (`FOR UPDATE SKIP LOCKED` or equivalent). While a
- * claim holds a record, another poll must not return a later record of
+ * returned records (a lease, a visibility timeout, or a row lock). While
+ * a claim holds a record, another poll must not return a later record of
  * the same event source. Without this rule, a second dispatcher delivers
- * a later event of an aggregate before its predecessor. Without
+ * a later event of an aggregate before its predecessor.
+ * `FOR UPDATE SKIP LOCKED` alone does not meet this rule: the poll skips
+ * the locked record and returns the later record of its source. Without
  * claiming, run one logical dispatcher per outbox.
  *
  * The bundled dispatcher supplies an {@link ExecutionContext} to every poll-side

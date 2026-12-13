@@ -89,11 +89,11 @@ export interface OutboxContractEnvironment<Evt extends AnyDomainEvent> {
  * equivalent): the commit-order and rollback tests prove YOUR schema
  * and transaction wiring, not the kit's.
  *
- * Note on claiming: multi-instance safety (`getPending` claiming via
- * `FOR UPDATE SKIP LOCKED` or equivalent) is part of the port contract
- * for competing dispatchers but is not covered here; concurrency
- * cannot be proven portably by a generic suite. Test it in your
- * adapter's own suite if you run more than one dispatcher.
+ * Note on claiming: the tests for a harness that declares
+ * `claimsOnGetPending` run their polls one after the other. They do not
+ * prove the rules of the port for polls that run at the same time: a
+ * generic suite cannot prove concurrency portably. If you run more than
+ * one dispatcher, test concurrent polls in the suite of your adapter.
  */
 export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	createEnvironment(): Promise<OutboxContractEnvironment<Evt>>;
@@ -135,9 +135,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 
 	/**
 	 * Declare `true` when the adapter's `getPending` CLAIMS the returned
-	 * records for competing dispatchers (lease, visibility timeout,
-	 * `FOR UPDATE SKIP LOCKED`), as the port sanctions. Every test that
-	 * re-polls records a previous poll returned without resolving them
+	 * records for competing dispatchers (lease, visibility timeout, row
+	 * lock), as the port sanctions. Every test that re-polls records a
+	 * previous poll returned without resolving them
 	 * (head stability, re-ack non-disturbance, attempts surfacing, a failure
 	 * report for a replaced claim, a requeue of a pending record) ends the
 	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
@@ -146,6 +146,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * report for a replaced claim, the failure report after the end of a
 	 * claim, the failure report for a claim that a requeue ended, and the
 	 * later record of a source that a claim holds.
+	 *
+	 * A claim of the harness must last longer than one test. A claim that
+	 * ends between two polls of a test gives a false contract violation.
 	 */
 	claimsOnGetPending?: boolean;
 
@@ -576,7 +579,7 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 			}),
 		},
 		// Head stability: an un-acked head comes back. The port sanctions
-		// claiming reads (lease, visibility timeout, FOR UPDATE SKIP LOCKED)
+		// claiming reads (lease, visibility timeout, row lock)
 		// for competing dispatchers, and those hold an un-acked head back
 		// until the claim expires, so the test ends the claims first.
 		gatedContractTest(claimExpiryGate, {

@@ -516,11 +516,15 @@ The dispatcher has a narrow contract:
   acknowledgement that did not take effect, or a read that lags behind it.
 - It does not coordinate multiple process instances. If several dispatchers
   poll the same outbox, your adapter must claim records in `getPending`
-  (`FOR UPDATE SKIP LOCKED`, leases, visibility timeouts, or equivalent).
-  While a claim holds a record, another poll must not return a later record
-  of the same event source. Without this rule, a second dispatcher delivers a
-  later event of an aggregate before its predecessor. The outbox contract
-  suite has a test for this rule.
+  (leases, visibility timeouts, row locks, or equivalent). While a claim
+  holds a record, another poll must not return a later record of the same
+  event source. Without this rule, a second dispatcher delivers a later
+  event of an aggregate before its predecessor.
+  `FOR UPDATE SKIP LOCKED` alone does not meet this rule: the poll skips the
+  locked record and returns the later record of its source. The outbox
+  contract suite has a test for this rule. The test runs its polls one after
+  the other, so it proves nothing for polls that run at the same time. Test
+  concurrent polls in the suite of your adapter.
 
 For cron and serverless runtimes, call `drainOnce()` instead of running a
 permanent loop. [Job Queues](./job-queues.md) shows a job of pg-boss that
