@@ -291,7 +291,9 @@ Test file:
   `DeliveryFailureClassifier`, as `OutboxDispatcher` does. A permanent
   failure answers `deadletter`: pg-boss fails the job, copies it to the dead
   letter queue, and makes no further attempt. Each other failure answers
-  `failed`, and pg-boss delivers the job again.
+  `failed`, and pg-boss delivers the job again. If the classifier throws,
+  the job answers `failed`, and its output holds the failure and the error
+  of the classifier.
 - **The default rule never answers permanent.** `classifyDeliveryFailure`
   reads `retryable: false` as unknown. So pass a classifier that names the
   failures that no retry can repair, and let it give each other error to

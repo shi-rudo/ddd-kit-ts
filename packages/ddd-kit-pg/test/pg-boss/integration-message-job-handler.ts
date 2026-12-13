@@ -1,6 +1,7 @@
 import {
 	classifyDeliveryFailure,
 	type DeliveryFailureClassifier,
+	type DeliveryFailureKind,
 	decodeIntegrationMessage,
 	type IntegrationMessage,
 } from "@shirudo/ddd-kit";
@@ -21,6 +22,8 @@ import type { IntegrationMessageJob } from "./pg-boss-sink";
  *
  * The default of `classifyFailure` never answers permanent. So pass a
  * classifier that names the failures of `react` that no retry can repair.
+ * If `classifyFailure` throws, the job answers `failed`, and its output holds
+ * the failure and the error of the classifier.
  *
  * pg-boss can deliver a job more than one time. So `react` must commit its
  * writes one time for each message, for example with `withIdempotentCommit`
@@ -43,13 +46,30 @@ export function integrationMessageJobHandler(
 			await react(message, job.signal);
 			return { id: job.id, status: "completed" };
 		} catch (error) {
+			return failedJob(job, error);
+		}
+	};
+
+	const failedJob = (
+		job: Job<IntegrationMessageJob>,
+		failure: unknown,
+	): JobResult => {
+		let kind: DeliveryFailureKind;
+		try {
+			kind = classifyFailure(failure);
+		} catch (classifierError) {
+			// A handler that rejects fails each job of the batch.
 			return {
 				id: job.id,
-				status:
-					classifyFailure(error) === "permanent" ? "deadletter" : "failed",
-				output: error,
+				status: "failed",
+				output: { failure, classifierError },
 			};
 		}
+		return {
+			id: job.id,
+			status: kind === "permanent" ? "deadletter" : "failed",
+			output: failure,
+		};
 	};
 
 	return async (

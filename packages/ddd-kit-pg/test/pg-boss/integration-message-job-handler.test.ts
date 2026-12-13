@@ -11,6 +11,7 @@ import {
 	type IntegrationMessage,
 	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
+import type { Job } from "pg-boss";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { PgIdempotencyStore } from "../../src/pg-idempotency-store";
 import { PgOutbox } from "../../src/pg-outbox";
@@ -114,6 +115,14 @@ describe("integrationMessageJobHandler", () => {
 			{ body: encodeIntegrationMessage(message) },
 			{ id: message.messageId },
 		);
+
+	/** A job as pg-boss gives it to the handler, with the fields that the handler reads. */
+	const jobOf = (message: IntegrationMessage) =>
+		({
+			id: message.messageId,
+			data: { body: encodeIntegrationMessage(message) },
+			signal: new AbortController().signal,
+		}) as Job<IntegrationMessageJob>;
 
 	const jobWithId = (id: string) => running.boss.getJobById("notes", id);
 	const stateOfJob = async (id: string) => (await jobWithId(id))?.state;
@@ -236,6 +245,32 @@ describe("integrationMessageJobHandler", () => {
 			output: { code: "DIGEST_CLOSED" },
 		});
 		expect(attempts).toBe(1);
+	});
+
+	it("answers failed for a job whose classifier throws, and keeps the result of each other job of the batch", async () => {
+		const first = noteWritten("first");
+		const second = noteWritten("second");
+		const failure = new DigestClosedError();
+		const classifierError = new Error("the classifier has a fault");
+		const handle = integrationMessageJobHandler(
+			async (message) => {
+				if (message.messageId === second.messageId) throw failure;
+			},
+			() => {
+				throw classifierError;
+			},
+		);
+
+		const results = await handle([jobOf(first), jobOf(second)]);
+
+		expect(results).toEqual([
+			{ id: first.messageId, status: "completed" },
+			{
+				id: second.messageId,
+				status: "failed",
+				output: { failure, classifierError },
+			},
+		]);
 	});
 
 	it("moves a job that holds no valid integration message to the dead letter queue, and does not run the use case", async () => {
