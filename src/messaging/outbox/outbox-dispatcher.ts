@@ -1,12 +1,12 @@
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
-import { computeBackoffDelay } from "../../internal/async/backoff";
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
+import { createRedeliveryDelay } from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
 	type DeliveryFailureAssessment,
@@ -146,8 +146,6 @@ export function eventBusSink<Evt extends AnyDomainEvent>(
 			}),
 	};
 }
-
-const DEFAULT_MAX_REDELIVERY_DELAY_MS = 3_600_000;
 
 /** Construction options for {@link OutboxDispatcher}. */
 export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
@@ -333,9 +331,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	private readonly observers: OutboxDispatcherObservers<Evt>;
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
-	private readonly redeliveryDelayMs: number;
-	private readonly maxRedeliveryDelayMs: number;
-	private readonly random: () => number;
+	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
 
 	/**
 	 * Whether the outbox passed at construction implements the
@@ -382,26 +378,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			"storageTimeoutMs",
 			this.storageTimeoutMs,
 		);
-		this.redeliveryDelayMs = options.redeliveryDelayMs ?? 1000;
-		assertTimerDelay(
+		this.redeliveryDelayAfter = createRedeliveryDelay(
 			"OutboxDispatcher",
-			"redeliveryDelayMs",
-			this.redeliveryDelayMs,
+			options,
 		);
-		this.maxRedeliveryDelayMs =
-			options.maxRedeliveryDelayMs ?? DEFAULT_MAX_REDELIVERY_DELAY_MS;
-		assertTimerDelay(
-			"OutboxDispatcher",
-			"maxRedeliveryDelayMs",
-			this.maxRedeliveryDelayMs,
-		);
-		if (this.redeliveryDelayMs > this.maxRedeliveryDelayMs) {
-			throw new RangeError(
-				`OutboxDispatcher: redeliveryDelayMs (${this.redeliveryDelayMs}) must not be above ` +
-					`maxRedeliveryDelayMs (${this.maxRedeliveryDelayMs})`,
-			);
-		}
-		this.random = options.random ?? Math.random;
 	}
 
 	/**
@@ -605,10 +585,6 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 					"A tracking outbox must return an integer of at least 0.",
 			);
 		}
-		return computeBackoffDelay(attempts + 1, {
-			baseDelayMs: this.redeliveryDelayMs,
-			maxDelayMs: this.maxRedeliveryDelayMs,
-			random: this.random,
-		});
+		return this.redeliveryDelayAfter(attempts);
 	}
 }
