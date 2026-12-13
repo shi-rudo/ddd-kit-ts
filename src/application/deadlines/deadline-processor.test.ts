@@ -98,12 +98,34 @@ function countingStore(
 		markDelivered: (ids, context) => inner.markDelivered(ids, context),
 		markFailed: (id, error, context) => inner.markFailed(id, error, context),
 		postpone: (id, until, context) => inner.postpone(id, until, context),
+		moveToDeadLetters: (id, error, context) =>
+			inner.moveToDeadLetters(id, error, context),
 		deadLetters: () => inner.deadLetters(),
 		dueCalls: () => dueCalls,
 	};
 }
 
 describe("DeadlineProcessor", () => {
+	it.each([
+		"due",
+		"markDelivered",
+		"markFailed",
+		"postpone",
+		"moveToDeadLetters",
+	] as const)("rejects a store without %s at construction", (method) => {
+		const store = {
+			...countingStore(new InMemoryDeadlineStore<Payload>()),
+			[method]: undefined,
+		} as unknown as DeadlineStore<Payload>;
+
+		expect(() => fastProcessor({ store, handler: () => {} })).toThrow(
+			new TypeError(
+				`DeadlineProcessor: the store has no ${method}. ` +
+					`A deadline store must implement ${method}, and a wrapper must forward it.`,
+			),
+		);
+	});
+
 	it("requires a complete observer bundle at type and runtime boundaries", () => {
 		const store = new InMemoryDeadlineStore<Payload>();
 
@@ -803,6 +825,184 @@ describe("DeadlineProcessor", () => {
 		expect(postponed).toEqual([]);
 	});
 
+	it("moves a deadline to the dead letters at its first permanent failure", async () => {
+		const store = await seeded([{ key: "a" }]);
+		const failureReports: string[] = [];
+		const postponed: string[] = [];
+		const markFailed = store.markFailed.bind(store);
+		store.markFailed = async (deliveryId, error) => {
+			failureReports.push(deliveryId);
+			return markFailed(deliveryId, error);
+		};
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const deadLetters: Array<DeadLetterDeadline<Payload>> = [];
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => "permanent",
+			handler: () => {
+				throw new Error("rejected");
+			},
+			observers: { onDeadLetter: (deadline) => deadLetters.push(deadline) },
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(outcome).toBe("drained");
+		expect(await store.deadLetters()).toMatchObject([
+			{ key: "a", attempts: 1, lastError: "Error: rejected" },
+		]);
+		expect(deadLetters).toEqual(await store.deadLetters());
+		expect(failureReports).toEqual([]);
+		expect(postponed).toEqual([]);
+	});
+
+	it("a permanent failure does not stop the other deadlines of the pass", async () => {
+		const store = await seeded([{ key: "poison" }, { key: "healthy" }]);
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => "permanent",
+			handler: (deadline) => {
+				if (deadline.key === "poison") throw new Error("rejected");
+				handled.push(deadline.key);
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(outcome).toBe("drained");
+		expect(handled).toEqual(["healthy"]);
+		expect(await store.deadLetters()).toMatchObject([{ key: "poison" }]);
+	});
+
+	it("moves a deadline to the dead letters after a permanent failure that used the full delivery timeout", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "a" }]);
+		const processor = fastProcessor({
+			store,
+			deliveryTimeoutMs: 5,
+			classifyFailure: () => "permanent",
+			handler: () => new Promise<void>(() => {}),
+		});
+
+		try {
+			const pass = processor.drainOnce();
+			await vi.advanceTimersByTimeAsync(5);
+			await pass;
+
+			expect(await store.deadLetters()).toMatchObject([
+				{ key: "a", attempts: 1 },
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("does not postpone a deadline that the store did not move to the dead letters", async () => {
+		const store = await seeded([{ key: "a" }]);
+		const failureReports: string[] = [];
+		const postponed: string[] = [];
+		const deadLetters: Array<DeadLetterDeadline<Payload>> = [];
+		store.moveToDeadLetters = async () => undefined;
+		store.markFailed = async (deliveryId) => {
+			failureReports.push(deliveryId);
+			return undefined;
+		};
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => "permanent",
+			handler: () => {
+				throw new Error("rejected");
+			},
+			observers: { onDeadLetter: (deadline) => deadLetters.push(deadline) },
+		});
+
+		await processor.drainOnce();
+
+		expect(deadLetters).toEqual([]);
+		expect(failureReports).toEqual([]);
+		expect(postponed).toEqual([]);
+	});
+
+	it("a move to the dead letters that fails ends the pass and leaves the other deadlines for the next pass", async () => {
+		const store = await seeded([{ key: "poison" }, { key: "healthy" }]);
+		const moveError = new Error("write path down");
+		const postponed: string[] = [];
+		store.moveToDeadLetters = async () => {
+			throw moveError;
+		};
+		store.postpone = async (deliveryId) => {
+			postponed.push(deliveryId);
+		};
+		const handled: string[] = [];
+		const reported: Array<{ error: unknown; assessment: unknown }> = [];
+		const processor = fastProcessor({
+			store,
+			classifyFailure: () => "permanent",
+			handler: (deadline) => {
+				if (deadline.key === "poison") throw new Error("rejected");
+				handled.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: (error, _deadline, assessment) => {
+					reported.push({ error, assessment });
+				},
+			},
+		});
+
+		const outcome = await processor.drainOnce();
+
+		expect(outcome).toBe("stopped");
+		expect(handled).toEqual([]);
+		expect(postponed).toEqual([]);
+		expect(reported.at(-1)).toEqual({
+			error: moveError,
+			assessment: undefined,
+		});
+	});
+
+	it("bounds a never-settling move to the dead letters with the storage timeout", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "a" }]);
+		let context: ExecutionContext | undefined;
+		let moveStarted!: () => void;
+		const started = new Promise<void>((resolve) => {
+			moveStarted = resolve;
+		});
+		store.moveToDeadLetters = (_id, _error, received?: ExecutionContext) => {
+			context = received;
+			moveStarted();
+			return new Promise(() => {});
+		};
+		const reported: unknown[] = [];
+		const processor = fastProcessor({
+			store,
+			storageTimeoutMs: 5,
+			classifyFailure: () => "permanent",
+			handler: () => {
+				throw new Error("rejected");
+			},
+			observers: { onDeliveryError: (error) => reported.push(error) },
+		});
+
+		try {
+			const pass = processor.drainOnce();
+			await started;
+			await vi.advanceTimersByTimeAsync(5);
+
+			await expect(pass).resolves.toBe("stopped");
+			expect(context?.signal.aborted).toBe(true);
+			expect(reported.at(-1)).toMatchObject({ name: "TimeoutError" });
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a postponement that fails ends the pass and leaves the other deadlines for the next pass", async () => {
 		const store = await seeded([{ key: "sick" }, { key: "healthy" }]);
 		const postponeError = new Error("write path down");
@@ -971,6 +1171,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markFailed: (id, e) => inner.markFailed(id, e),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];
@@ -1005,6 +1206,7 @@ describe("DeadlineProcessor", () => {
 			markDelivered: (ids) => inner.markDelivered(ids),
 			markFailed: (id, e) => inner.markFailed(id, e),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];
@@ -1039,6 +1241,7 @@ describe("DeadlineProcessor", () => {
 			markDelivered: (ids) => inner.markDelivered(ids),
 			markFailed: (id, error) => inner.markFailed(id, error),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const options = {
@@ -1082,6 +1285,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markFailed: (id, error) => inner.markFailed(id, error),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const options = {
@@ -1137,6 +1341,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markFailed: (id, error) => inner.markFailed(id, error),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const processor = fastProcessor({
@@ -1521,6 +1726,7 @@ describe("DeadlineProcessor", () => {
 			},
 			markFailed: (id, e) => inner.markFailed(id, e),
 			postpone: (id, until) => inner.postpone(id, until),
+			moveToDeadLetters: (id, error) => inner.moveToDeadLetters(id, error),
 			deadLetters: () => inner.deadLetters(),
 		};
 		const handled: string[] = [];

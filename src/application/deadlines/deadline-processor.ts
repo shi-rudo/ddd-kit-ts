@@ -28,10 +28,11 @@ import type {
  * captures and freezes these function references at construction, so later
  * mutation of the supplied object cannot disable an operational channel.
  *
- * `onDeadLetter` fires immediately after `markFailed` reports the exact
- * transition. It is not a durable notification boundary: a process can stop
- * after the store commits the transition and before the callback runs. Keep
- * polling {@link DeadlineStore.deadLetters} for durable alerting and
+ * `onDeadLetter` fires immediately after `markFailed` or
+ * `moveToDeadLetters` reports the exact transition. It is not a durable
+ * notification boundary: a process can stop after the store commits the
+ * transition and before the callback runs. Keep polling
+ * {@link DeadlineStore.deadLetters} for durable alerting and
  * reconciliation; the hook provides low-latency diagnostics.
  */
 export interface DeadlineProcessorObservers<TPayload> {
@@ -47,7 +48,7 @@ export interface DeadlineProcessorObservers<TPayload> {
 	) => void;
 	/** Reading the poll clock or due page failed. */
 	readonly onPollError: (error: unknown) => void;
-	/** A deadline crossed the store's dead-letter threshold. */
+	/** The store moved a deadline to its dead-letter set. */
 	readonly onDeadLetter: (deadline: DeadLetterDeadline<TPayload>) => void;
 }
 
@@ -61,10 +62,11 @@ export interface DeadlineProcessorOptions<TPayload> {
 
 	/**
 	 * Receives each due deadline as an input. A throw signals delivery
-	 * failure: the processor reports a failure that counts via `markFailed`
-	 * (the store dead-letters past its ceiling), postpones a deadline that
-	 * stays pending, and moves on to the next deadline;
-	 * neighbors are independent. Remember the guide's discipline: a
+	 * failure. After a permanent failure, the processor moves the deadline
+	 * to the dead letters. It reports each other failure that counts via
+	 * `markFailed` (the store dead-letters past its ceiling), and it
+	 * postpones a deadline that stays pending. Then it moves on to the next
+	 * deadline; neighbors are independent. Remember the guide's discipline: a
 	 * delivered deadline is a proposal, so check it against current
 	 * state before acting. Pass `context.signal` to I/O adapters or enforce a
 	 * native timeout no later than `context.deadlineAt`. The shell bounds its
@@ -119,18 +121,22 @@ export interface DeadlineProcessorOptions<TPayload> {
 
 	/**
 	 * Maximum time to await one poll-store read, acknowledgement, failure
-	 * update, or postponement. The store receives the same cooperative context.
-	 * This bounds the worker's wait; production adapters must also cancel or
-	 * natively bound the underlying I/O. Default `30000`ms.
+	 * update, postponement, or move to the dead letters. The store receives
+	 * the same cooperative context. This bounds the worker's wait; production
+	 * adapters must also cancel or natively bound the underlying I/O. Default
+	 * `30000`ms.
 	 */
 	storageTimeoutMs?: number;
 
 	/**
-	 * Classifies handler failures as transient, permanent, or unknown. Transient
-	 * failures do not consume the poison ceiling; permanent and unknown
-	 * failures count. A deadline that keeps failing as transient stays pending
-	 * and never reaches the dead letters. The default is
-	 * `classifyDeliveryFailure`: the nearest marker in the cause chain decides,
+	 * Classifies handler failures as transient, permanent, or unknown. A
+	 * transient failure postpones the deadline and counts no attempt, so a
+	 * deadline that keeps failing as transient stays pending and never
+	 * reaches the dead letters. An unknown failure counts an attempt, and the
+	 * store dead-letters the deadline at its ceiling. A permanent failure
+	 * counts an attempt and moves the deadline to the dead letters, whatever
+	 * its attempt count. The default is `classifyDeliveryFailure`: the
+	 * nearest marker in the cause chain decides,
 	 * and unmapped errors are unknown. A throwing or invalid custom classifier
 	 * becomes unknown and is exposed through the observer assessment without
 	 * replacing the original handler error.
@@ -159,10 +165,12 @@ export interface DeadlineProcessorOptions<TPayload> {
  * deadlines, hand each one to the handler, acknowledge or report the
  * failure. The delivery semantics are deliberately simpler than the
  * outbox dispatcher's, because deadlines carry no ordering: a HANDLER
- * failure never stops the pass. The processor reports a failure that
- * counts via `markFailed`, postpones the deadline when it stays pending,
- * and its neighbors keep flowing in the same pass. The postponement starts
- * at `redeliveryDelayMs` and doubles for each failed delivery of the same
+ * failure never stops the pass. After a permanent failure, the processor
+ * moves the deadline to the dead letters via `moveToDeadLetters`. It
+ * reports each other failure that counts via `markFailed` and postpones
+ * the deadline when it stays pending. The neighbors keep flowing in the
+ * same pass. The postponement starts at `redeliveryDelayMs` and doubles
+ * for each failed delivery of the same
  * deadline, up to `maxRedeliveryDelayMs`. So a deadline that keeps failing
  * delays only itself, also when a full batch of such deadlines is due, and
  * it takes the processor less often after each failure.
@@ -174,8 +182,9 @@ export interface DeadlineProcessorOptions<TPayload> {
  *   and observer bugs are absorbed and reported; `run(signal)` resolves on
  *   abort and never becomes an unhandled rejection.
  * - **Backs off when the store fails.** A cycle in which the clock, the
- *   poll, the acknowledgement, a failure update, or a postponement failed
- *   ends the pass and grows the jittered exponential backoff toward
+ *   poll, the acknowledgement, a failure update, a postponement, or a move
+ *   to the dead letters failed ends the pass and grows the jittered
+ *   exponential backoff toward
  *   `maxDelayMs` (one step per cycle); an empty backlog or a cycle without
  *   such a failure resets the streak. A handler failure is not a store
  *   failure: it changes neither the pass nor the backoff.
@@ -224,6 +233,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			options.observers,
 			["onDeliveryError", "onPollError", "onDeadLetter"],
 		);
+		assertPollSurface(options.store);
 		this.store = options.store;
 		this.handler = options.handler;
 		this.classifyFailure = options.classifyFailure;
@@ -318,12 +328,16 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					const ownBudgetExpired =
 						!signal?.aborted && boundedContext?.signal.aborted === true;
 					try {
-						await this.settleFailedDelivery(
-							deadline,
-							error,
-							{ counts: assessment.kind !== "transient" || ownBudgetExpired },
-							signal,
-						);
+						if (assessment.kind === "permanent") {
+							await this.moveToDeadLetters(deadline, error, signal);
+						} else {
+							await this.settleFailedDelivery(
+								deadline,
+								error,
+								{ counts: assessment.kind === "unknown" || ownBudgetExpired },
+								signal,
+							);
+						}
 					} catch (storeError) {
 						if (signal?.aborted) break;
 						storeFailed = true;
@@ -384,6 +398,26 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			if (signal?.aborted) return "stopped";
 		}
 		return "stopped";
+	}
+
+	/**
+	 * Moves the deadline to the dead letters, because a retry cannot repair
+	 * a permanent failure. Rejects with the store failure.
+	 */
+	private async moveToDeadLetters(
+		deadline: DueDeadline<TPayload>,
+		error: unknown,
+		signal: AbortSignal | undefined,
+	): Promise<void> {
+		const deadLetter = await runBoundedExecution(
+			"DeadlineProcessor.moveToDeadLetters",
+			{ signal, timeoutMs: this.storageTimeoutMs },
+			(context) =>
+				this.store.moveToDeadLetters(deadline.deliveryId, error, context),
+		);
+		if (deadLetter !== undefined) {
+			reportToObserver(() => this.observers.onDeadLetter(deadLetter));
+		}
 	}
 
 	/**
@@ -448,5 +482,31 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			throw new TypeError("DeadlineProcessor: clock must return a valid Date");
 		}
 		return value;
+	}
+}
+
+const POLL_SURFACE = [
+	"due",
+	"markDelivered",
+	"markFailed",
+	"postpone",
+	"moveToDeadLetters",
+] as const;
+
+/**
+ * Throws when the store lacks a method that the processor calls. Without
+ * this check, the first call of the method fails as a store failure in each
+ * cycle, and the loop only backs off.
+ */
+function assertPollSurface(
+	store: Partial<Record<(typeof POLL_SURFACE)[number], unknown>>,
+): void {
+	for (const method of POLL_SURFACE) {
+		if (typeof store[method] !== "function") {
+			throw new TypeError(
+				`DeadlineProcessor: the store has no ${method}. ` +
+					`A deadline store must implement ${method}, and a wrapper must forward it.`,
+			);
+		}
 	}
 }

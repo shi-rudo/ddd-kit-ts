@@ -312,6 +312,67 @@ describe("InMemoryDeadlineStore in an InMemoryTransactionScope", () => {
 		expect(polls).toEqual([1, 1, 0]);
 	});
 
+	it("stops returning a committed deadline that a processor moved to the dead letters while the transaction is open", async () => {
+		const store = new InMemoryDeadlineStore({ maxDeliveryAttempts: 5 });
+		const scope = new InMemoryTransactionScope([store]);
+		await scope.transactional(() =>
+			store.schedule({ processName: "orders", key: "o-1", dueAt, payload: 1 }),
+		);
+		let releaseWork!: () => void;
+		const workReleased = new Promise<void>((resolve) => {
+			releaseWork = resolve;
+		});
+		let cancelled!: () => void;
+		const workCancelled = new Promise<void>((resolve) => {
+			cancelled = resolve;
+		});
+		const transaction = scope.transactional(async () => {
+			await store.cancel("orders", "o-1");
+			cancelled();
+			await workReleased;
+		});
+		await workCancelled;
+		const [committed] = await store.due(dueAt, 10);
+
+		const transition = await store.moveToDeadLetters(
+			committed?.deliveryId ?? "",
+			"rejected",
+		);
+		const afterTheMove = await store.due(dueAt, 10);
+		releaseWork();
+		await transaction;
+
+		expect(committed).toBeDefined();
+		expect(transition).toBeUndefined();
+		expect(afterTheMove).toEqual([]);
+		expect(await store.deadLetters()).toEqual([]);
+	});
+
+	it("restores the pending state after a rolled-back move to the dead letters", async () => {
+		const store = new InMemoryDeadlineStore({ maxDeliveryAttempts: 5 });
+		const scope = new InMemoryTransactionScope([store]);
+		await store.schedule({
+			processName: "orders",
+			key: "o-1",
+			dueAt,
+			payload: 1,
+		});
+		const [record] = await store.due(dueAt, 1);
+		if (record === undefined) throw new Error("expected a due deadline");
+
+		await scope
+			.transactional(async () => {
+				await store.moveToDeadLetters(record.deliveryId, "rejected");
+				throw new Error("work failed");
+			})
+			.catch(() => {});
+
+		expect(await store.deadLetters()).toEqual([]);
+		expect(await store.due(dueAt, 1)).toMatchObject([
+			{ deliveryId: record.deliveryId, attempts: 0 },
+		]);
+	});
+
 	it("keeps returning the live deadline after a schedule that failed before it wrote", async () => {
 		const store = new InMemoryDeadlineStore<unknown>({
 			maxDeliveryAttempts: 5,

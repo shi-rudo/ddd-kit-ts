@@ -904,7 +904,10 @@ immutable. Run one kit version per process during a cutover.
   take the processor less often after each failure. The loop keeps the poll
   interval also when a postponement ends while a pass runs. The failure
   backoff of the processor reacts to a failure of the store or of the clock,
-  not to a handler failure.
+  not to a handler failure. After a permanent failure, the processor moves the
+  deadline to the dead letters with `DeadlineStore.moveToDeadLetters`,
+  whatever its attempt count. The constructor of the processor throws a
+  `TypeError` when the store lacks a method that the processor calls.
 - `domainErrorToResult` turns the listed `DomainError` classes into `Err` and
   rethrows everything else.
 - `DUPLICATE_HANDLER_REGISTRATION` names a second handler for one message

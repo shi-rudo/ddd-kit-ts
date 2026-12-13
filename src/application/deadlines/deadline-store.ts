@@ -23,7 +23,7 @@ export interface DueDeadline<TPayload = unknown> {
 	readonly postponements: number;
 }
 
-/** A deadline that exhausted its delivery attempts; see {@link DeadlineStore.deadLetters}. */
+/** A deadline of the dead-letter set; see {@link DeadlineStore.deadLetters}. */
 export interface DeadLetterDeadline<TPayload = unknown>
 	extends DueDeadline<TPayload> {
 	/** Human-readable rendering of the last delivery error, if recorded. */
@@ -62,8 +62,9 @@ export interface DeadLetterDeadline<TPayload = unknown>
  *   payment" committed without its deadline is a process that never
  *   wakes up, and a deadline scheduled for a rolled-back state change
  *   is a ghost input.
- * - **`due`, `markDelivered`, `markFailed`, `postpone`, and `deadLetters`
- *   are the poll surface** and run out of band, in the consumer's loop.
+ * - **`due`, `markDelivered`, `markFailed`, `postpone`,
+ *   `moveToDeadLetters`, and `deadLetters` are the poll surface** and run
+ *   out of band, in the consumer's loop.
  *
  * Delivery is at-least-once: a crash between processing and
  * `markDelivered` redelivers, so consumers make deadline handling
@@ -73,9 +74,12 @@ export interface DeadLetterDeadline<TPayload = unknown>
  * itself; bounded retries still matter, which is why failure tracking
  * is part of the port rather than an extension: report failed
  * deliveries via `markFailed`, and the store dead-letters a deadline
- * past its attempt ceiling. A deadline that failed and stays pending
- * must not hold the head of the next page: the poll loop postpones it
- * via `postpone`, and `due` returns the other deadlines in the meantime.
+ * past its attempt ceiling. A retry cannot repair some failures. The poll
+ * loop reports such a failure via `moveToDeadLetters`, and the store
+ * dead-letters the deadline below the ceiling. A deadline that failed and
+ * stays pending must not hold the head of the next page: the poll loop
+ * postpones it via `postpone`, and `due` returns the other deadlines in
+ * the meantime.
  * The store counts the postponements of each incarnation, so the poll
  * loop can postpone longer after each failure.
  *
@@ -190,7 +194,32 @@ export interface DeadlineStore<TPayload = unknown> {
 	): Promise<void>;
 
 	/**
-	 * Deadlines that exhausted their delivery attempts. Wire this to durable
+	 * Moves a pending incarnation to the dead-letter set, whatever its
+	 * attempt count. The call counts the failed delivery as one attempt,
+	 * records the error as `markFailed` does, and returns the dead-letter
+	 * record. A no-op for unknown, delivered, replaced, and dead-lettered
+	 * ids: it returns `undefined`.
+	 *
+	 * Without this method, a poll loop has one answer to a failure that a
+	 * retry cannot repair, such as a payload that the handler rejects. Then
+	 * the handler gets the deadline one time for each attempt up to the
+	 * ceiling.
+	 *
+	 * A dead letter of this call is a dead letter of `markFailed`:
+	 * `deadLetters` returns it, and `markDelivered` clears it. It keeps the
+	 * count of postponements. A late completion must still no-op if the
+	 * incarnation was delivered or replaced in the meantime. The bundled
+	 * processor always supplies `context`.
+	 */
+	moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+		context?: ExecutionContext,
+	): Promise<DeadLetterDeadline<TPayload> | undefined>;
+
+	/**
+	 * The deadlines that exhausted their delivery attempts, and the
+	 * deadlines that `moveToDeadLetters` moved. Wire this to durable
 	 * alerting and reconciliation: a growing set means processes that stopped
 	 * waking up, and the poller can stop between the store transition and its
 	 * immediate observer callback.

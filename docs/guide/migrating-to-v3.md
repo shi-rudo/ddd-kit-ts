@@ -2173,3 +2173,28 @@ The root entry no longer exports `capturePersistenceBaseline`,
   ends the pass at once, as a failed acknowledgement does. A deadline that
   fails as transient each time stays pending for good, so let
   `classifyFailure` report a failure that cannot heal as `"permanent"`.
+- `DeadlineStore` has the new required method
+  `moveToDeadLetters(deliveryId, error?, context?)`. A custom adapter does
+  not compile until it has the method. Make these changes:
+  - Move a pending incarnation to the dead-letter set, whatever its attempt
+    count. Add 1 to the attempt count, record the error as `markFailed` does,
+    keep the postponement count, and return the dead-letter record. A SQL
+    adapter can use the statement of `markFailed` without the test of the
+    attempt ceiling.
+  - For an unknown, delivered, replaced, or dead-lettered id, do nothing and
+    return `undefined`.
+
+  The deadline contract suite has a test for each rule.
+- `DeadlineProcessor` moves a deadline to the dead letters at its first
+  permanent failure. It calls `moveToDeadLetters`, and `onDeadLetter` gets
+  the dead letter. Before, the deadline got each attempt up to the attempt
+  ceiling. Check these points:
+  - A failure is permanent when `classifyFailure` returns `"permanent"`. The
+    default classifier returns it when the nearest marker in the cause chain
+    is `retryable: false`. If such a failure of your handler can heal, return
+    `"unknown"` for it in `classifyFailure`.
+  - The constructor throws a `TypeError` when the store lacks `due`,
+    `markDelivered`, `markFailed`, `postpone`, or `moveToDeadLetters`. Make
+    sure that each wrapper of a store forwards these methods.
+  - A test that expects more than one delivery of a deadline with a
+    permanent failure must change.
