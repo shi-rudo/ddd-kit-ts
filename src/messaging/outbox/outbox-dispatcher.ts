@@ -241,11 +241,11 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Classifies delivery errors as transient, permanent, or unknown. Transient
 	 * failures back off without consuming the poison ceiling; permanent and
-	 * unknown failures count. The default walks the cause chain, and the nearest
-	 * marker decides: native `TimeoutError` and `retryable: true` are transient,
-	 * `retryable: false` is permanent, and unmapped errors are unknown. A throwing or invalid custom
-	 * classifier becomes unknown and is exposed through the observer assessment
-	 * without replacing the original delivery error.
+	 * unknown failures count. The default is `classifyDeliveryFailure`: the
+	 * nearest marker in the cause chain decides, and unmapped errors are
+	 * unknown. A throwing or invalid custom classifier becomes unknown and is
+	 * exposed through the observer assessment without replacing the original
+	 * delivery error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -284,8 +284,8 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   that grows with the attempts of the record. The outbox holds back the
  *   record for that delay, so a failing record does not stop the other
  *   sources. The expiry of the dispatcher's own
- *   delivery budget always consumes an attempt. The shared default
- *   recognizes native timeouts and `retryable` markers, and consumers can
+ *   delivery budget always consumes an attempt. The shared default is
+ *   `classifyDeliveryFailure`, and consumers can
  *   override it through {@link OutboxDispatcherOptions.classifyFailure};
  *   the store owns the ceiling and the dead-letter set (wire
  *   `deadLetters()` to alerting). An ack failure

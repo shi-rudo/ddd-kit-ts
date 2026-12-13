@@ -1746,4 +1746,57 @@ describe("DeadlineProcessor", () => {
 			vi.useRealTimers();
 		}
 	});
+
+	it("dead-letters nothing while the handler fails with a refused connection for 20 minutes, and delivers the deadline after it, with all defaults", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const store = new InMemoryDeadlineStore<Payload>();
+		await store.schedule({
+			processName: "s",
+			key: "waits",
+			dueAt: new Date(),
+			payload: { kind: "waits" },
+		});
+		const outageEndsAt = Date.now() + 1_200_000;
+		const handled: string[] = [];
+		const processor = new DeadlineProcessor<Payload>({
+			store,
+			handler: (deadline) => {
+				if (Date.now() < outageEndsAt) {
+					throw new TypeError("fetch failed", {
+						cause: Object.assign(
+							new Error("connect ECONNREFUSED 127.0.0.1:5672"),
+							{ code: "ECONNREFUSED" },
+						),
+					});
+				}
+				handled.push(deadline.key);
+			},
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(1_200_000);
+			const deadLettersAtTheEndOfTheOutage = await store.deadLetters();
+			const handledAtTheEndOfTheOutage = [...handled];
+			// The postponement that the outage left ends 2047 seconds after
+			// the first delivery.
+			await vi.advanceTimersByTimeAsync(900_000);
+
+			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
+			expect(handledAtTheEndOfTheOutage).toEqual([]);
+			expect(handled).toEqual(["waits"]);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
 });

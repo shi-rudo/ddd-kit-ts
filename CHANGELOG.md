@@ -353,6 +353,15 @@ immutable. Run one kit version per process during a cutover.
   always fails becomes a dead letter 511 seconds after its first attempt (409
   to 613 seconds with jitter). So an outage of a dependency that ends in that
   time moves no work to the dead letters.
+- `classifyDeliveryFailure` reads seven connection codes of the platform as
+  transient: `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
+  `EHOSTUNREACH`, and `ENETUNREACH`. It reads the `code` property of the error
+  and of each cause, for example the cause of a failed `fetch`. Before, such a
+  failure was unknown and counted against the attempt ceiling. Now it counts
+  no attempt. So the work stays pending while the connection fails, and it
+  does not become a dead letter. The nearest marker in the cause chain still
+  decides, and `retryable: false` on an error with a connection code is
+  permanent. Each other code stays unknown, also `ENOTFOUND`.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores

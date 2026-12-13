@@ -1309,6 +1309,54 @@ describe("OutboxDispatcher", () => {
 		}
 	});
 
+	it("dead-letters nothing while the sink fails with a refused connection for 20 minutes, and delivers the record after it, with all defaults", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const outageEndsAt = Date.now() + 1_200_000;
+		const delivered: number[] = [];
+		const dispatcher = new OutboxDispatcher<TestEvent>({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					if (Date.now() < outageEndsAt) {
+						throw new TypeError("fetch failed", {
+							cause: Object.assign(
+								new Error("connect ECONNREFUSED 127.0.0.1:5672"),
+								{ code: "ECONNREFUSED" },
+							),
+						});
+					}
+					delivered.push(record.event.payload.n);
+				},
+			},
+			observers: {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(1_200_000);
+			const deadLettersAtTheEndOfTheOutage = await outbox.deadLetters();
+			const deliveredAtTheEndOfTheOutage = [...delivered];
+			await vi.advanceTimersByTimeAsync(10_000);
+
+			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
+			expect(deliveredAtTheEndOfTheOutage).toEqual([]);
+			expect(delivered).toEqual([1]);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	describe("drainOnce", () => {
 		it("dispatches the whole backlog in one pass and reports drained", async () => {
 			const outbox = new InMemoryOutbox<TestEvent>();

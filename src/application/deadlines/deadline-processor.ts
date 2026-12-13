@@ -129,12 +129,11 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * Classifies handler failures as transient, permanent, or unknown. Transient
 	 * failures do not consume the poison ceiling; permanent and unknown
 	 * failures count. A deadline that keeps failing as transient stays pending
-	 * and never reaches the dead letters. The default walks the cause chain, and
-	 * the nearest marker decides: native `TimeoutError` and `retryable: true` are
-	 * transient, `retryable: false` is permanent, and unmapped errors are
-	 * unknown. A throwing or invalid custom classifier becomes unknown and is
-	 * exposed through the observer assessment without replacing the original
-	 * handler error.
+	 * and never reaches the dead letters. The default is
+	 * `classifyDeliveryFailure`: the nearest marker in the cause chain decides,
+	 * and unmapped errors are unknown. A throwing or invalid custom classifier
+	 * becomes unknown and is exposed through the observer assessment without
+	 * replacing the original handler error.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 

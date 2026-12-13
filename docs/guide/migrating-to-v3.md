@@ -2039,6 +2039,21 @@ The root entry no longer exports `capturePersistenceBaseline`,
     count 10, or set the option.
   - An alert on dead letters fires later than before. If you need the dead
     letter earlier, set `maxDeliveryAttempts` or the redelivery delay options.
+- `classifyDeliveryFailure`, the default of `classifyFailure`, reads seven
+  connection codes of the platform as transient: `ECONNREFUSED`,
+  `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`, `EHOSTUNREACH`, and
+  `ENETUNREACH`. It reads the `code` property of the error and of each cause.
+  Before, such a failure was unknown and counted an attempt. Check these
+  points:
+  - Work whose delivery fails with one of these codes does not become a dead
+    letter. It stays pending until the connection works. The observers
+    `onDispatchError` and `onDeliveryError` get each failure with an
+    assessment of the kind `"transient"`. Alert on these reports.
+  - If a failure with one of these codes must count, wrap it in an error
+    with `retryable: false`. The nearest marker in the cause chain decides.
+    A custom `classifyFailure` can also return `"unknown"` for it.
+  - A failure without a listed code stays unknown, also `ENOTFOUND`. A sink
+    adapter maps the errors of its client library to `retryable`.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts
