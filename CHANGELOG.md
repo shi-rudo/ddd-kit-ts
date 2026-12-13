@@ -969,6 +969,12 @@ immutable. Run one kit version per process during a cutover.
   it recorded an event of another aggregate, and `withCommit` published it.
 - `InMemoryEventStore.append` costs the size of the batch, not of the stream.
   `InMemoryOutbox.getPending(limit)` stops at the limit.
+- The concurrency guide and the JSDoc of the conflict reason
+  `version_unchanged` offered a retry of that reason through `isRetryable`,
+  for an adapter whose version read answers from the snapshot of the
+  transaction. The repository contract suites reject that adapter. The two
+  texts now state one rule: the version read must read the current row, for
+  example with a locking read.
 
 ## [2.2.0] - 2026-07-04
 

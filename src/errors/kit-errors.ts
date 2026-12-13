@@ -1878,9 +1878,8 @@ export type ConcurrencyConflictReason =
 	 *
 	 * One occurrence does not tell the two causes apart; their rates do. A
 	 * predicate defect fires at a flat rate whatever the load, a snapshot read
-	 * only when writes race. An adapter whose version read is a snapshot read
-	 * can opt this reason back into retrying through the `isRetryable` of its
-	 * retry policy.
+	 * only when writes race. The correction of a snapshot read is a version
+	 * read of the current row, for example a locking read.
 	 */
 	| "version_unchanged"
 	/**
