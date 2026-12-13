@@ -674,8 +674,9 @@ failure report of the first dispatcher must not count against that record.
 So the adapter sets `claimToken` on each record that `getPending` returns,
 with a new token for each claim of a record. Its `markFailed` accepts a report
 only with the token of the newest claim of the record. A report with an older
-token counts no attempt and dead-letters nothing. The outbox contract suite
-has a test for this rule.
+token counts no attempt and dead-letters nothing. A requeue ends each claim of
+the record, so a report with a token from before the requeue counts no attempt.
+The outbox contract suite has a test for each of the two cases.
 
 Broker mapping is usually straightforward:
 

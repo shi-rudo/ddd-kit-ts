@@ -60,7 +60,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the records at once. Each claim gives its record a new `claimToken`, which
   the column `claim_count` keeps. `markFailed` ignores the failure report of a
   claim that a later claim replaced. So a dispatcher whose delivery outlasted
-  its lease cannot dead-letter a record that another dispatcher holds. With
+  its lease cannot dead-letter a record that another dispatcher holds. A
+  requeue ends the claim of a record, so a late failure report does not count
+  against the fresh attempts. With
   `claim`, a failure report without a token throws a `TypeError`.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and

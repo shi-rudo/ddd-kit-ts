@@ -1962,6 +1962,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `claimsOnGetPending` and `providesClaimExpiry`. One suite test changed: after
   a requeue, it reports the failures with the record of the new claim.
   `InMemoryOutbox` does not claim, so it sets no token.
+- A custom outbox adapter whose `getPending` claims has a new suite test, for
+  a harness that declares `claimsOnGetPending`. A failure report with a token
+  from before a requeue must count no attempt. Change `requeueDeadLetters`: it
+  must end each claim of the record, for example with an increment of the
+  count of its claims.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

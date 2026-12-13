@@ -142,8 +142,9 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * report for a replaced claim, a requeue of a pending record) ends the
 	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
 	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
-	 * skipped. The test of a failure report for a replaced claim applies only
-	 * with this declaration.
+	 * skipped. Two tests apply only with this declaration: the failure report
+	 * for a replaced claim, and the failure report for a claim that a requeue
+	 * ended.
 	 */
 	claimsOnGetPending?: boolean;
 
@@ -1028,6 +1029,49 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				);
 			}),
 		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			{
+				name: "markFailed ignores a failure report for a claim that a requeue ended",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [beforeRequeue] = await outbox.getPending(1);
+					assert(beforeRequeue !== undefined, "expected a pending record");
+					for (let i = 0; i < attemptCeiling; i++) {
+						await outbox.markFailed(beforeRequeue, new Error("poison"));
+					}
+					await outbox.requeueDeadLetters([beforeRequeue.dispatchId]);
+
+					for (let i = 0; i < attemptCeiling; i++) {
+						assertEqual(
+							await outbox.markFailed(beforeRequeue, new Error("late")),
+							undefined,
+							"a failure report for a claim that a requeue ended must not dead-letter the record",
+						);
+					}
+
+					const [requeued] = await outbox.getPending(1);
+					assert(
+						requeued !== undefined,
+						"a requeued record must return to pending",
+					);
+					let transition: DeadLetterRecord<Evt> | undefined;
+					for (let i = 0; i < attemptCeiling; i++) {
+						transition = await outbox.markFailed(
+							requeued,
+							new Error("still poison"),
+						);
+					}
+					assertEqual(
+						transition?.attempts,
+						attemptCeiling,
+						"a failure report for a claim that a requeue ended must count no attempt",
+					);
+				}),
+			},
+		),
 		...whenTracking({
 			name: "a requeued record returns to its commit-order place",
 			run: inEnv(async (env) => {

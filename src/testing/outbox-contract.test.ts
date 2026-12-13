@@ -155,8 +155,18 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	override async requeueDeadLetters(
 		dispatchIds: ReadonlyArray<string>,
 	): Promise<void> {
+		const deadLetters = new Set(
+			(await this.deadLetters()).map((record) => record.dispatchId),
+		);
 		await super.requeueDeadLetters(dispatchIds);
-		for (const id of dispatchIds) this.claimed.delete(id);
+		for (const id of dispatchIds) {
+			this.claimed.delete(id);
+			if (deadLetters.has(id)) this.endClaimToken(id);
+		}
+	}
+
+	protected endClaimToken(dispatchId: string): void {
+		this.newestClaimTokens.delete(dispatchId);
 	}
 
 	expireClaims(): void {
@@ -175,6 +185,11 @@ class OutboxAcceptingTheReportOfAReplacedClaim extends ClaimingInMemoryOutbox {
 			error,
 		);
 	}
+}
+
+/** A claiming outbox that accepts a failure report for a claim that a requeue ended. */
+class OutboxKeepingAClaimThroughARequeue extends ClaimingInMemoryOutbox {
+	protected override endClaimToken(): void {}
 }
 
 /** A port-legal outbox that returns one record per poll. */
@@ -615,6 +630,35 @@ describe("the replaced-claim test of the outbox contract suite", () => {
 		);
 
 		expect(names).not.toContain(REPLACED_CLAIM_TEST);
+	});
+});
+
+describe("the requeue-ended-claim test of the outbox contract suite", () => {
+	const REQUEUE_ENDED_CLAIM_TEST =
+		"markFailed ignores a failure report for a claim that a requeue ended";
+
+	it("rejects a claiming outbox that accepts a failure report for a claim that a requeue ended", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxKeepingAClaimThroughARequeue({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const requeueEndedClaimTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === REQUEUE_ENDED_CLAIM_TEST,
+		);
+
+		await expect(requeueEndedClaimTest?.run()).rejects.toThrow(
+			/a failure report for a claim that a requeue ended must not dead-letter the record/,
+		);
+	});
+
+	it("is left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(REQUEUE_ENDED_CLAIM_TEST);
 	});
 });
 

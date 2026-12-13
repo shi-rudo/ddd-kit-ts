@@ -229,7 +229,9 @@ export interface DispatchTrackingOutbox<
 	 * a claim that a later claim replaced is a no-op: it counts no attempt
 	 * and dead-letters nothing. Without this rule, a dispatcher whose
 	 * delivery outlasted its claim dead-letters a record that another
-	 * dispatcher holds.
+	 * dispatcher holds. A report for a claim from before a requeue of the
+	 * record is a no-op too. Without this rule, a late report counts against
+	 * the fresh attempt budget.
 	 *
 	 * Returns the exact dead-letter record only on the call that performs
 	 * that transition; retries below the ceiling and no-ops return
@@ -257,7 +259,8 @@ export interface DispatchTrackingOutbox<
 	 * Moves the named dead-lettered records back to pending. Each record keeps
 	 * its `dispatchId`, event, source, and commit position, and gets a fresh
 	 * attempt budget. `getPending` returns it at its position again, so before
-	 * the records of its source that committed after it.
+	 * the records of its source that committed after it. In an adapter that
+	 * claims, the requeue ends each claim of the record.
 	 *
 	 * A no-op for an id that is not dead-lettered: unknown, pending, or
 	 * dispatched. A repeated call therefore does not reset an attempt budget.

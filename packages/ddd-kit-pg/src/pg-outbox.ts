@@ -428,9 +428,16 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		dispatchIds: ReadonlyArray<string>,
 		context?: ExecutionContext,
 	): Promise<void> {
+		// The new count ends the claim from before the requeue, so a late failure
+		// report for that claim does not count against the fresh budget.
 		await this.poll.query(
 			`UPDATE ddd_kit_outbox
-			SET status = 'pending', attempts = 0, last_error = NULL, claimed_until = NULL
+			SET
+				status = 'pending',
+				attempts = 0,
+				last_error = NULL,
+				claimed_until = NULL,
+				claim_count = claim_count + 1
 			WHERE event_id = ANY($1::text[]) AND status = 'dead'`,
 			[dispatchIds],
 			context,
