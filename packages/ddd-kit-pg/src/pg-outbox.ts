@@ -33,7 +33,7 @@ import {
 	storedEventColumns,
 } from "./stored-event";
 
-const DEFAULT_MAX_DELIVERY_ATTEMPTS = 5;
+const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 /** Serializes the end of a source with the acknowledgements of its records. */
 const SOURCE_END_LOCK_KEY = advisoryLockKey("ddd_kit_outbox_source_head");
 const DEFAULT_PAGE_SIZE = 100;
@@ -44,7 +44,7 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	 * `add` receives.
 	 */
 	readonly pool: PgPollPool;
-	/** The failed deliveries that move a record to the dead letters. Default `5`. */
+	/** The failed deliveries that move a record to the dead letters. Default `10`. */
 	readonly maxDeliveryAttempts?: number | undefined;
 	/**
 	 * Lets several dispatchers run at once: `getPending` claims its records for

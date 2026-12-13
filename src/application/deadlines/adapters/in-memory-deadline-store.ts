@@ -20,7 +20,7 @@ export interface InMemoryDeadlineStoreOptions {
 
 	/**
 	 * How many failed delivery attempts move a deadline to the
-	 * dead-letter set. Default `5`.
+	 * dead-letter set. Default `10`.
 	 */
 	maxDeliveryAttempts?: number;
 }
@@ -85,7 +85,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		| undefined;
 
 	constructor(options: InMemoryDeadlineStoreOptions = {}) {
-		const max = options.maxDeliveryAttempts ?? 5;
+		const max = options.maxDeliveryAttempts ?? 10;
 		assertPositiveInteger("InMemoryDeadlineStore", "maxDeliveryAttempts", max);
 		this.maxDeliveryAttempts = max;
 		if (options.maxRecords !== undefined) {

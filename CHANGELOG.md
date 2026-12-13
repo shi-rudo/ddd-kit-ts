@@ -347,6 +347,12 @@ immutable. Run one kit version per process during a cutover.
   failure. When a tracking outbox returns a record without a valid `attempts`
   count, the dispatcher reports a `TypeError` through `onDispatchError` and
   counts no attempt.
+- `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
+  `InMemoryDeadlineStore`. Before, the default was 5. With the default
+  redelivery delays of `OutboxDispatcher` and `DeadlineProcessor`, work that
+  always fails becomes a dead letter 511 seconds after its first attempt (409
+  to 613 seconds with jitter). So an outage of a dependency that ends in that
+  time moves no work to the dead letters.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores

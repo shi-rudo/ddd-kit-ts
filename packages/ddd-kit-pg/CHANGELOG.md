@@ -57,7 +57,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   does not count against the limit of the poll. With `claim`, the report ends
   the claim of the record, so the delay and not the lease decides when the
   record returns. A report without a valid `redeliveryDelayMs` throws a
-  `RangeError` and counts no attempt. A requeue ends the delay. The
+  `RangeError` and counts no attempt. A requeue ends the delay. The tenth
+  failure report moves a record to the dead letters, unless
+  `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
   an attempt. A partial index supports the order check of the claim. A
@@ -93,4 +95,6 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   earlier report. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a
-  deadline, and the count stops at the largest value of the column.
+  deadline, and the count stops at the largest value of the column. The tenth
+  failure report moves a deadline to the dead letters, unless
+  `maxDeliveryAttempts` sets another ceiling.

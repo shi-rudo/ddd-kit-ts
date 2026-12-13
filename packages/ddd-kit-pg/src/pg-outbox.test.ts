@@ -419,6 +419,27 @@ describe("PgOutbox", () => {
 		).toThrow(new RegExp(`${field} must be a positive integer`));
 	});
 
+	it("moves a record to the dead letters at the tenth failure report by default", async () => {
+		const { add, database, teardown } = await openOutbox();
+		const outbox = new PgOutbox<ThingHappened>({ pool: database.pool });
+		await add([candidate(eventNamed("event-1"), 1)]);
+		const deadLetterOfReport: Array<string | undefined> = [];
+
+		for (let report = 1; report <= 10; report++) {
+			const deadLetter = await outbox.markFailed(
+				{ dispatchId: "event-1" },
+				failedWithoutDelay("the broker is down"),
+			);
+			deadLetterOfReport.push(deadLetter?.dispatchId);
+		}
+
+		expect(deadLetterOfReport).toEqual([
+			...Array.from({ length: 9 }, () => undefined),
+			"event-1",
+		]);
+		await teardown();
+	});
+
 	describe("the records of a removed aggregate", () => {
 		const removed = { aggregateType: "Thing", aggregateId: "a-1" };
 		const recordsOf = async (database: IsolatedSchema, aggregateId: string) => {

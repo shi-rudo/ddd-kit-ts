@@ -73,7 +73,7 @@ export interface InMemoryOutboxOptions {
 	/**
 	 * Failed-delivery ceiling: once `markFailed` has been reported this
 	 * many times for a record, it moves to {@link InMemoryOutbox.deadLetters}
-	 * and stops coming back from `getPending`. Default `5`.
+	 * and stops coming back from `getPending`. Default `10`.
 	 */
 	maxDeliveryAttempts?: number;
 
@@ -236,7 +236,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 	private readonly clock: () => Date;
 
 	constructor(options?: InMemoryOutboxOptions) {
-		const max = options?.maxDeliveryAttempts ?? 5;
+		const max = options?.maxDeliveryAttempts ?? 10;
 		assertPositiveInteger("InMemoryOutbox", "maxDeliveryAttempts", max);
 		this.maxDeliveryAttempts = max;
 		const retained = options?.maxRetainedDispatchedEventIds ?? 10_000;

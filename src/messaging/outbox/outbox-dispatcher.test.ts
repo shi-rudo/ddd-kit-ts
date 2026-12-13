@@ -1234,6 +1234,81 @@ describe("OutboxDispatcher", () => {
 		).toEqual([0, 0]);
 	});
 
+	it("dead-letters a record that always fails 511 seconds after its first attempt, with all defaults", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const startedAt = Date.now();
+		const deadLetteredAfterMs: number[] = [];
+		const dispatcher = new OutboxDispatcher<TestEvent>({
+			outbox,
+			sink: alwaysFailingSink,
+			observers: {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => deadLetteredAfterMs.push(Date.now() - startedAt),
+			},
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(600_000);
+
+			// The nine redelivery delays from 1 to 256 seconds add up to 511
+			// seconds. Each attempt waits for the next poll, at most 250 ms.
+			expect(deadLetteredAfterMs).toHaveLength(1);
+			expect(deadLetteredAfterMs[0]).toBeGreaterThanOrEqual(511_000);
+			expect(deadLetteredAfterMs[0]).toBeLessThan(511_000 + 9 * 250);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	it("dead-letters nothing in an outage of 60 seconds and delivers the record after it, with all defaults and the shortest jitter", async () => {
+		vi.useFakeTimers();
+		const random = vi.spyOn(Math, "random").mockReturnValue(0);
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1)]);
+		const outageEndsAt = Date.now() + 60_000;
+		const delivered: number[] = [];
+		const dispatcher = new OutboxDispatcher<TestEvent>({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					if (Date.now() < outageEndsAt) throw new Error("the broker is down");
+					delivered.push(record.event.payload.n);
+				},
+			},
+			observers: {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			},
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+			const deadLettersAtTheEndOfTheOutage = await outbox.deadLetters();
+			await vi.advanceTimersByTimeAsync(60_000);
+
+			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
+			expect(delivered).toEqual([1]);
+			expect(await outbox.deadLetters()).toEqual([]);
+		} finally {
+			stop.abort();
+			await loop;
+			random.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	describe("drainOnce", () => {
 		it("dispatches the whole backlog in one pass and reports drained", async () => {
 			const outbox = new InMemoryOutbox<TestEvent>();

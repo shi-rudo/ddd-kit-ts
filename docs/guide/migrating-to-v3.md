@@ -2030,6 +2030,15 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A tracking outbox must return `attempts` on each pending record, as the
     outbox contract suite requires. Without a valid count, the dispatcher
     reports a `TypeError` through `onDispatchError` and counts no attempt.
+- `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
+  `InMemoryDeadlineStore`. Before, the default was 5. A store that sets the
+  option keeps its value. With the default redelivery delays, work that always
+  fails becomes a dead letter 511 seconds after its first attempt (409 to 613
+  seconds with jitter). Check these points:
+  - A test that counts the failures to a dead letter with the default must
+    count 10, or set the option.
+  - An alert on dead letters fires later than before. If you need the dead
+    letter earlier, set `maxDeliveryAttempts` or the redelivery delay options.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts
