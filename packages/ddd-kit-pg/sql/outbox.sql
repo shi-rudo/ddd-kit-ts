@@ -37,6 +37,12 @@ CREATE INDEX ddd_kit_outbox_pending_source
 	ON ddd_kit_outbox (aggregate_type, aggregate_id, position)
 	WHERE status = 'pending';
 
+-- A poll looks for a record of the source with a redelivery delay. Few
+-- records have one, so the poll reads this index and not the backlog.
+CREATE INDEX ddd_kit_outbox_delayed
+	ON ddd_kit_outbox (aggregate_type, aggregate_id, position)
+	WHERE status = 'pending' AND deliverable_at IS NOT NULL;
+
 CREATE INDEX ddd_kit_outbox_dead
 	ON ddd_kit_outbox (position)
 	WHERE status = 'dead';

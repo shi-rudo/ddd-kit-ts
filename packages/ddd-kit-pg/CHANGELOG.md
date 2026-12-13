@@ -62,7 +62,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
-  an attempt. A partial index supports the order check of the claim. A
+  an attempt. A partial index supports the order check of the claim. A second
+  partial index supports the check for a redelivery delay, so a poll without
+  `claim` does not read the backlog of a source. A
   dispatcher deadline cancels a poll in the database, and a claim that its
   caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
   decode a record claims nothing, so a dispatcher with a newer codec can claim

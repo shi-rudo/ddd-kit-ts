@@ -313,6 +313,45 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("reads only the start of a large backlog of one source for a poll", {
+		timeout: 60_000,
+	}, async () => {
+		const { database, teardown } = await openOutbox();
+		await database.pool.query(
+			`INSERT INTO ddd_kit_outbox
+				(event_id, aggregate_type, aggregate_id, aggregate_version,
+				 commit_sequence, commit_size, event_type, schema_version,
+				 occurred_at, payload)
+			SELECT 'event-' || n, 'Thing', 'a-1', n, 0, 1, 'ThingHappened', 1,
+				now(), '{}'::jsonb
+			FROM generate_series(1, 200000) AS n`,
+		);
+		await database.pool.query("VACUUM ANALYZE ddd_kit_outbox");
+		const statements: string[] = [];
+		const outbox = new PgOutbox<ThingHappened>({
+			pool: {
+				connect: database.pool.connect.bind(database.pool),
+				query: ((text: string, values?: unknown[]) => {
+					statements.push(text);
+					return database.pool.query(text, values);
+				}) as Pool["query"],
+			},
+		});
+
+		const records = await outbox.getPending(32);
+		const { rows } = await database.pool.query(
+			`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statements[0]}`,
+			[32],
+		);
+
+		const { Plan: plan } = rows[0]["QUERY PLAN"][0];
+		expect(records).toHaveLength(32);
+		expect(plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]).toBeLessThan(
+			100,
+		);
+		await teardown();
+	});
+
 	it("rejects an event id that another source already holds", async () => {
 		const { add, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);
