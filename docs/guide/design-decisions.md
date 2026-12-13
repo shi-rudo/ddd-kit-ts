@@ -668,8 +668,9 @@ dispatcher passes the delay with the failure report, and the delay doubles
 with each attempt of the record. The poll holds back the record and the later
 records of its source until the delay ends. The alternative is a pause of
 the poll loop. That pause stops every source for one record, a restart loses
-it, and a second dispatcher does not know it. The deadline processor has the
-same rule: it postpones a deadline after a failed delivery.
+it, and a second dispatcher does not know it. The deadline processor
+postpones a deadline after each failed delivery, also after a transient
+failure. The outbox dispatcher stores no delay for a transient failure.
 
 **The defaults give an outage 511 seconds.** The attempt ceiling is 10, and
 the nine delays go from 1 second to 256 seconds. A restart or a failover of a
@@ -684,8 +685,10 @@ error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
 runtime sets these codes, and each one states that the connection failed. An
 unmapped error stays unknown and counts, so a failure that the kit cannot
 read has a limit. The cost: a record that makes the peer close the connection
-each time never reaches the dead letters. The age of the oldest pending
-record shows that case.
+each time never reaches the dead letters, and it has no redelivery delay. An
+outbox that does not claim its records returns that record first at each
+poll, so every later record of every source waits. The age of the oldest
+pending record shows that case.
 
 The classifier reads no marker of a client library, for example `$retryable`
 of the AWS SDK or `retriable` of KafkaJS. Such a marker states the retry

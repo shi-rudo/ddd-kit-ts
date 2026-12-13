@@ -691,8 +691,12 @@ let the sink wrap them in an error with `retryable`.
 
 Return `"transient"` only for a failure that does not come from the record.
 A record that fails as transient each time never reaches the dead letters,
-and the later records of its source wait. The age of the oldest pending
-record shows this case.
+and the store keeps no redelivery delay for it. Each of its failures ends the
+pass. An outbox that does not claim its records returns that record first at
+each poll, so every later record of every source waits. An outbox that claims
+its records keeps that record and the rest of its batch until the claim ends.
+In that time, the dispatcher delivers the records of the other sources. The
+age of the oldest pending record shows this case.
 
 The former boolean `countsTowardCeiling` option is removed in v3. Migrate its
 `false` branch to `"transient"`, its `true` branch to `"permanent"`, and return
