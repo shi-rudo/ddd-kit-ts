@@ -342,6 +342,21 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("postpones a record whose count of postponements is at the largest integer of the column", async () => {
+		const { add, database, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		await database.pool.query(
+			"UPDATE ddd_kit_outbox SET postponements = 2147483647",
+		);
+
+		await outbox.postpone({ dispatchId: "event-1" }, { redeliveryDelayMs: 0 });
+
+		expect(await outbox.getPending(10)).toMatchObject([
+			{ dispatchId: "event-1", postponements: 2_147_483_647 },
+		]);
+		await teardown();
+	});
+
 	it("rejects a failure report without a string dispatchId", async () => {
 		const { add, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);

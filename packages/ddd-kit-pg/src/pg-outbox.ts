@@ -513,10 +513,12 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				`PgOutbox: the postponement for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
 			);
 		}
+		// The count stops at the largest integer of the column. A statement
+		// that fails there postpones nothing.
 		await this.poll.query(
 			`UPDATE ddd_kit_outbox
 			SET
-				postponements = postponements + 1,
+				postponements = LEAST(postponements, 2147483646) + 1,
 				claimed_until = NULL,
 				deliverable_at = CASE
 					WHEN $3::double precision > 0
