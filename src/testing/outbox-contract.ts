@@ -142,9 +142,10 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * report for a replaced claim, a requeue of a pending record) ends the
 	 * claims with {@link OutboxContractEnvironment.expireClaims} before the
 	 * re-poll. Without {@link providesClaimExpiry}, those tests are marked
-	 * skipped. Three tests apply only with this declaration: the failure
+	 * skipped. Four tests apply only with this declaration: the failure
 	 * report for a replaced claim, the failure report after the end of a
-	 * claim, and the failure report for a claim that a requeue ended.
+	 * claim, the failure report for a claim that a requeue ended, and the
+	 * later record of a source that a claim holds.
 	 */
 	claimsOnGetPending?: boolean;
 
@@ -601,6 +602,40 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						firstPage.slice(0, overlap).map((r) => r.dispatchId),
 					),
 					"an un-acked head must come back on the next poll (no silent skipping)",
+				);
+			}),
+		}),
+		...applicableContractTests(harness.claimsOnGetPending === true, {
+			name: "getPending holds back a later record of a source while a claim holds an earlier record",
+			run: inEnv(async (env) => {
+				const earlier = harness.createEvent(1);
+				const later = harness.createEvent(2);
+				await env.addCommitted(commit([earlier], 1));
+				await env.addCommitted(commit([later], 2));
+				const [claimed] = await env.outbox.getPending(1);
+				assert(claimed !== undefined, "expected a pending record");
+				assertEqual(
+					claimed.event.eventId,
+					earlier.eventId,
+					"the first poll must claim the earlier record of the source",
+				);
+
+				const whileClaimed = await env.outbox.getPending(10);
+
+				assert(
+					!whileClaimed.some(
+						(record) => record.event.eventId === later.eventId,
+					),
+					"a poll must not return a later record of a source while a claim holds an earlier record",
+				);
+				await env.outbox.markDispatched([claimed.dispatchId]);
+				const afterAcknowledgement = await env.outbox.getPending(10);
+				assert(
+					deepEqual(
+						afterAcknowledgement.map((record) => record.event.eventId),
+						[later.eventId],
+					),
+					"the later record must come back after the acknowledgement of the earlier record",
 				);
 			}),
 		}),

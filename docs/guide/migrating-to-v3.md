@@ -1976,6 +1976,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `providesClaimExpiry`. A failure report for the newest claim of a record
   must count after the end of that claim. Make `markFailed` compare the token
   only. Do not compare the end of the claim with the clock.
+- The outbox contract suite has a new test for a harness that declares
+  `claimsOnGetPending`: "getPending holds back a later record of a source
+  while a claim holds an earlier record". The port now states this rule. If
+  the test fails, your adapter gives a later event of an aggregate to a second
+  dispatcher while the first dispatcher holds the earlier event. Change the
+  claim statement: it must skip each record whose source has an earlier
+  record that is pending and claimed.
 - `DeadlineStore` has the required operation
   `postpone(deliveryId, until, context?)`. A custom adapter must implement
   it: `due` does not return the incarnation before `until`, the call counts

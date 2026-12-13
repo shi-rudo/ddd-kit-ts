@@ -112,8 +112,10 @@ class OutboxWithoutRequeue extends InMemoryOutbox<TestEvent> {
 
 /**
  * A claiming reference: `getPending` hides each record that it returned until
- * `expireClaims` runs, as a lease hides it until the lease ends. Each claim
- * has a new token, and `markFailed` accepts only the newest token of a record.
+ * `expireClaims` runs, as a lease hides it until the lease ends. It also hides
+ * each later record of a source while a claim holds an earlier record. Each
+ * claim has a new token, and `markFailed` accepts only the newest token of a
+ * record.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	private readonly claimed = new Set<string>();
@@ -123,11 +125,9 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	override async getPending(
 		limit?: number,
 	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
-		const unclaimed = (await super.getPending()).filter(
-			(record) => !this.claimed.has(record.dispatchId),
-		);
+		const claimable = this.claimable(await super.getPending());
 		const page =
-			limit === undefined ? unclaimed : unclaimed.slice(0, Math.max(0, limit));
+			limit === undefined ? claimable : claimable.slice(0, Math.max(0, limit));
 		return page.map((record) => {
 			this.claims += 1;
 			const claimToken = String(this.claims);
@@ -149,6 +149,22 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 
 	protected newestClaimToken(dispatchId: string): string | undefined {
 		return this.newestClaimTokens.get(dispatchId);
+	}
+
+	protected claimable(
+		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
+	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		const heldSources = new Set<string>();
+		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		for (const record of pending) {
+			const source = JSON.stringify([
+				record.source.aggregateType,
+				record.source.aggregateId,
+			]);
+			if (this.isClaimed(record)) heldSources.add(source);
+			else if (!heldSources.has(source)) claimable.push(record);
+		}
+		return claimable;
 	}
 
 	/** A requeue returns the record to pending, so it ends the old claim. */
@@ -206,6 +222,15 @@ class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (!this.isClaimed(record)) return undefined;
 		return super.markFailed(record, error);
+	}
+}
+
+/** A claiming outbox that returns a later record of a source while a claim holds an earlier one. */
+class OutboxClaimingPastAHeldRecord extends ClaimingInMemoryOutbox {
+	protected override claimable(
+		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
+	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		return pending.filter((record) => !this.isClaimed(record));
 	}
 }
 
@@ -707,6 +732,35 @@ describe("the ended-claim test of the outbox contract suite", () => {
 		);
 
 		expect(names).not.toContain(ENDED_CLAIM_TEST);
+	});
+});
+
+describe("the held-source test of the outbox contract suite", () => {
+	const HELD_SOURCE_TEST =
+		"getPending holds back a later record of a source while a claim holds an earlier record";
+
+	it("rejects a claiming outbox that returns a later record of a source while a claim holds an earlier one", async () => {
+		const mutant = createClaimingInMemoryHarness(
+			() =>
+				new OutboxClaimingPastAHeldRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const heldSourceTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === HELD_SOURCE_TEST,
+		);
+
+		await expect(heldSourceTest?.run()).rejects.toThrow(
+			/a poll must not return a later record of a source while a claim holds an earlier record/,
+		);
+	});
+
+	it("is left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(HELD_SOURCE_TEST);
 	});
 });
 
