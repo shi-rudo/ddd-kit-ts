@@ -135,8 +135,11 @@ deadline pending, and does not consume the poison-message ceiling.
 `classifyFailure` uses the same policy as the outbox dispatcher. Return
 `"transient"`, `"permanent"`, or `"unknown"`; permanent and unknown failures
 consume attempts. Without a custom classifier, the nearest marker in the
-cause chain decides: native `TimeoutError` and `retryable: true` are
-transient, `retryable: false` is permanent, and unmapped errors are unknown.
+cause chain decides: native `TimeoutError`, `retryable: true`, and a
+connection code of the platform such as `ECONNREFUSED` are transient,
+`retryable: false` is permanent, and unmapped errors are unknown. The
+[outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) lists the
+connection codes, and it shows how to classify the errors of a client library.
 `classifyDeliveryFailure` is this default rule. A custom classifier calls it
 for each error that it does not name. A broken
 classifier cannot break the worker: the original handler error is preserved,
@@ -147,6 +150,10 @@ A transient failure consumes no attempt. So a deadline that fails as transient
 each time stays pending and never reaches the dead letters. If a failure can
 stay with one deadline for good, let `classifyFailure` report it as
 `"permanent"` or `"unknown"`.
+
+The processor postpones a deadline after a transient failure too. So after a
+long outage, a deadline waits for the end of its postponement, which is at
+most `maxRedeliveryDelayMs`.
 
 The default `storageTimeoutMs` is also 30 seconds. `due`, `markDelivered`,
 `markFailed`, and `postpone` receive an `ExecutionContext`; adapters must honor
@@ -186,6 +193,14 @@ Each delay has a jitter of 20 percent in each direction. The store counts the
 postponements of each incarnation, so a reschedule starts again at
 `redeliveryDelayMs`. Set `maxRedeliveryDelayMs` to the value of
 `redeliveryDelayMs` for a delay that does not grow.
+
+The store moves a deadline to the dead letters at its tenth counted failure
+(`maxDeliveryAttempts`, default 10). With the default delays, that is 511
+seconds after the first delivery, or 409 to 613 seconds with the jitter. So
+an outage that ends in that time moves no deadline to the dead letters. That
+is also true when the classifier does not read its error as transient. The
+[outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) has the times
+for other ceilings.
 
 The growth protects the healthy deadlines from deadlines that fail slowly. A
 pass delivers one deadline after another. So `N` deadlines that each fail
