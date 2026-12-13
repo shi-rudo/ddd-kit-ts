@@ -63,7 +63,10 @@ describe("drainOnJob", () => {
 			);
 		const dispatcherTo = (
 			sink: OutboxSink<ThingHappened>,
-			pace: { redeliveryDelayMs?: number } = {},
+			pace: {
+				redeliveryDelayMs?: number;
+				maxTransientRedeliveryDelayMs?: number;
+			} = {},
 		) =>
 			new OutboxDispatcher<ThingHappened>({
 				outbox,
@@ -290,7 +293,7 @@ describe("drainOnJob", () => {
 					throw new Error("the broker is down");
 				},
 			},
-			{ redeliveryDelayMs: 60_000 },
+			{ redeliveryDelayMs: 60_000, maxTransientRedeliveryDelayMs: 60_000 },
 		);
 		await running.boss.createQueue("drain-outbox", { retryLimit: 1 });
 		await running.boss.work(
