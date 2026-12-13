@@ -506,10 +506,11 @@ The dispatcher has a narrow contract:
   back its source. The pass ends at the second failed delivery in a row, so
   an outage of the sink costs two failed deliveries for each pass. With a
   plain `Outbox`, the first failed delivery ends the pass.
-- With a tracking outbox, it gives each failed delivery a redelivery delay.
-  It reports a counted failure with `markFailed` and a transient failure with
-  `postpone`. The outbox holds back the record and the later records of its
-  source until the delay ends.
+- With a tracking outbox, it reports a counted failure with `markFailed` and
+  a transient failure with `postpone`, each with a redelivery delay. The
+  outbox holds back the record and the later records of its source until the
+  delay ends. After a permanent failure, it calls `moveToDeadLetters`, and
+  the record is a dead letter at once.
   [Dispatch Tracking And Dead Letters](#dispatch-tracking-and-dead-letters)
   has the delays and the time to a dead letter.
 - After a failed cycle, `run()` pauses for the failure backoff. It starts at
@@ -529,9 +530,9 @@ The dispatcher has a narrow contract:
   tracking outbox, the expiry of this budget consumes an attempt, whatever the
   classifier says. So a record that makes the sink hang reaches the dead
   letter instead of blocking the outbox forever.
-- It bounds `getPending`, `markDispatched`, `markFailed`, and `postpone`
-  through `storageTimeoutMs` (30 seconds by default) and passes the same
-  context to the store.
+- It bounds `getPending`, `markDispatched`, `markFailed`, `postpone`, and
+  `moveToDeadLetters` through `storageTimeoutMs` (30 seconds by default) and
+  passes the same context to the store.
 - It never rejects from `run()` or `drainOnce()`. Failures go to observers
   and the loop backs off.
 - It ends a pass when `getPending` returns a record that the same pass
@@ -614,6 +615,11 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
     postponement: OutboxPostponement,
     context?: ExecutionContext,
   ): Promise<void>;
+  moveToDeadLetters(
+    record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+    failure: Pick<FailedOutboxDelivery, "error">,
+    context?: ExecutionContext,
+  ): Promise<DeadLetterRecord<Evt> | undefined>;
   deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>>;
   requeueDeadLetters(
     dispatchIds: ReadonlyArray<string>,
@@ -624,8 +630,9 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
 
 On a counted delivery failure, the dispatcher calls `markFailed` with the
 record that `getPending` returned, if the outbox exposes
-both `markFailed` and `deadLetters`. Such an outbox must have `postpone` too:
-without it, the constructor of the dispatcher throws a `TypeError`. The store
+both `markFailed` and `deadLetters`. Such an outbox must have `postpone` and
+`moveToDeadLetters` too: without one of them, the constructor of the
+dispatcher throws a `TypeError`. The store
 counts attempts and moves the
 record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
@@ -657,6 +664,13 @@ When an outage ends, a postponed record waits at most 30 seconds, and then
 for the next poll. `redeliveryDelayMs` must not be above
 `maxRedeliveryDelayMs` or `maxTransientRedeliveryDelayMs`: the constructor
 throws a `RangeError`.
+
+After a permanent failure, the dispatcher calls `moveToDeadLetters` and not
+`markFailed`. The store counts the failed delivery as one attempt and moves
+the record to the dead-letter set, whatever its attempt count. The call
+returns the dead letter, and the dispatcher gives it to `onDeadLetter`. No
+redelivery delay applies. A dead letter does not hold back its source, so the
+next poll returns the later records of the source.
 
 The ceiling and the delays give the time from the first attempt to the dead
 letter. A record that fails each time gets that time. An outage that the
@@ -714,8 +728,8 @@ const dispatcher = new OutboxDispatcher({
 ```
 
 A `transient` failure postpones the record and does not consume the
-poison-message budget. `permanent` and safely conservative `unknown` failures
-consume it. A custom
+poison-message budget. An `unknown` failure consumes one attempt of it. A
+`permanent` failure moves the record to the dead letters at once. A custom
 classifier replaces the default rule. So give each error that it does not
 name to `classifyDeliveryFailure`, which is the default rule. It
 walks the error cause chain, and the nearest marker decides: native
@@ -726,7 +740,9 @@ transient, while `retryable: false` is permanent. The connection codes are
 Unmapped errors remain unknown. A sink that runs a unit of work
 can reject with a `CommitError` or a `RollbackError`. Each takes its marker
 from its cause, so a commit that failed with a retryable conflict is
-transient. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
+transient. Each other `CommitError` or `RollbackError` has
+`retryable: false`, also when its cause has a connection code. The default
+rule reads such an error as permanent. The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid value, the
 original delivery error remains the primary error, the failure counts as
@@ -748,9 +764,16 @@ after the first postponements. The later records of its source wait behind
 it, and the records of the other sources flow. The postponement count of the
 record and the age of the oldest pending record show this case.
 
+Return `"permanent"` only for a failure that no retry can repair, for example
+a message that the broker rejects as invalid. The record is a dead letter
+after its first failed delivery, and the attempt ceiling does not apply. The
+sink then gets the later records of the source without that record. If the
+classifier cannot tell, return `"unknown"`: the record then gets each attempt
+up to the ceiling.
+
 The former boolean `countsTowardCeiling` option is removed in v3. Migrate its
-`false` branch to `"transient"`, its `true` branch to `"permanent"`, and return
-`"unknown"` when the adapter cannot classify the error safely.
+`false` branch to `"transient"` and its `true` branch to `"unknown"`. Return
+`"permanent"` only for a failure that no retry can repair.
 
 ## Sinks And Brokers
 
@@ -772,24 +795,25 @@ terminate an arbitrary promise. Ignoring both signal and deadline can overlap a
 late publish with its retry and is not a production-safe adapter. If you
 fire-and-forget and return early, the dispatcher will
 mark the record as dispatched even though the broker may never store it. A
-timeout is a transient delivery failure by default and leaves the record
-pending without consuming its poison ceiling. Consequently, a record whose
-delivery always reaches the shell timeout is retried with backoff indefinitely
-instead of being dead-lettered. This deliberately favors recovery from common
-outages over the rarer slow-poison case; configure `classifyFailure` to return
-`"permanent"` for timeouts when a sink needs the opposite policy. Worker
+`TimeoutError` that the sink raises before `deliveryTimeoutMs` expires is a
+transient delivery failure by default. It leaves the record pending and
+consumes no attempt. So a record whose delivery fails with such a timeout
+each time never reaches the dead letters. This favors recovery from common
+outages over the rarer slow-poison case. If a sink needs the opposite policy,
+let `classifyFailure` return `"unknown"` for timeouts. Worker
 shutdown likewise does not count; records not yet acknowledged stay pending
 for the next worker.
 
 The same rule applies to poll-store adapters. The dispatcher always passes an
-`ExecutionContext` to `getPending`, `markDispatched`, `markFailed`, and
-`postpone`. The optional
+`ExecutionContext` to `getPending`, `markDispatched`, `markFailed`,
+`postpone`, and `moveToDeadLetters`. The optional
 parameter preserves source compatibility for existing adapters. A storage
 timeout means the operation's outcome is unknown. Acknowledgements must be
 idempotent: a late acknowledgement may validly complete after the worker
 stopped waiting, and a later ack remains safe. A late `markFailed` may count its
 original delivery attempt; it must no-op if the record was dispatched in the
-meantime. The same rule applies to a late `postpone` and its postponement. The
+meantime. The same rule applies to a late `postpone` and its postponement,
+and to a late `moveToDeadLetters`. The
 worker never resubmits the same timed-out store call.
 
 An adapter whose `getPending` claims its records has one more rule. A delivery
@@ -802,8 +826,9 @@ token counts no attempt and dead-letters nothing. A requeue ends each claim of
 the record, so a report with a token from before the requeue counts no attempt.
 The end of a claim does not replace it: the report for the newest claim counts
 until a later claim or a requeue. The outbox contract suite has a test for each
-of the three cases. `postpone` has the same rule: the adapter accepts a
-postponement only with the token of the newest claim of the record.
+of the three cases. `postpone` and `moveToDeadLetters` have the same rule:
+the adapter accepts the call only with the token of the newest claim of the
+record.
 
 Broker mapping is usually straightforward:
 

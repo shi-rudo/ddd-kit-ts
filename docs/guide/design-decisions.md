@@ -661,7 +661,7 @@ A delivery fails for one of two reasons. The record is a poison record, or a
 dependency of the sink is down. A poison record must go to the dead letters,
 because the later records of its source wait behind it. A record in an outage
 must wait, because the first attempt after the outage delivers it. The error
-frequently does not show which reason applies. Four decisions follow.
+frequently does not show which reason applies. These decisions follow.
 
 **The store keeps a redelivery delay for each failed delivery.** After a
 counted failure, the dispatcher passes the delay with the failure report,
@@ -706,6 +706,17 @@ broker usually ends in that time. A poison record still reaches the dead
 letters in less than 11 minutes. The cost is a later alert for the poison
 record. A lower ceiling gives an earlier alert and a shorter time for an
 outage: a ceiling of 5 gives 15 seconds.
+
+**A permanent failure moves the record to the dead letters at once.** A
+retry cannot repair a permanent failure. Each further attempt costs a
+delivery, and the redelivery delays hold back the source: 511 seconds with
+the defaults. So the dispatcher calls `moveToDeadLetters`, and the deadline
+processor does the same for a deadline. The call is a method of its own in
+each port. The alternative is a field in the failure report. An adapter that
+does not know the field ignores it in silence. An adapter without the method
+fails at the construction of the dispatcher. The cost: a wrong `"permanent"`
+gets no second attempt. The record waits in the dead letters for a requeue,
+and the sink gets the later records of its source without it.
 
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
