@@ -1,4 +1,7 @@
-import { encodeAggregateIdentity } from "../../domain/aggregate/aggregate-identity";
+import {
+	type AggregateIdentity,
+	encodeAggregateIdentity,
+} from "../../domain/aggregate/aggregate-identity";
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
 import {
@@ -468,6 +471,19 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				);
 				return "stopped";
 			}
+			const sourceless = batch.find((record) => !hasSource(record));
+			if (sourceless !== undefined) {
+				this.consecutiveFailures += 1;
+				reportToObserver(() =>
+					this.observers.onPollError(
+						new TypeError(
+							`OutboxDispatcher: the outbox returned record "${sourceless.dispatchId}" without a valid source. ` +
+								"An outbox must return the aggregate type and the aggregate id of each record.",
+						),
+					),
+				);
+				return "stopped";
+			}
 			const completed = await this.dispatchBatch(batch, pass, signal);
 			if (!completed) return "stopped";
 		}
@@ -714,6 +730,16 @@ interface DispatchPass {
  * pass.
  */
 const FAILURES_IN_A_ROW_THAT_END_A_PASS = 2;
+
+function hasSource<Evt extends AnyDomainEvent>(
+	record: OutboxRecord<Evt>,
+): boolean {
+	const source: Partial<AggregateIdentity> | undefined = record.source;
+	return (
+		typeof source?.aggregateType === "string" &&
+		typeof source.aggregateId === "string"
+	);
+}
 
 /**
  * The count that grows a delay of the record. Throws when the outbox

@@ -2077,6 +2077,10 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - With `redeliveryDelayMs: 0`, the next poll of the pass returns the failed
     record, and the pass delivers it again. A record that fails each time
     gets two attempts in a pass that has no other pending record.
+  - Make sure that a custom outbox returns `source` on each pending record,
+    with the aggregate type and the aggregate id. The type `OutboxRecord`
+    requires them. Without a valid source, the pass ends before a delivery,
+    and `onPollError` gets a `TypeError`.
   - After one failed delivery whose record waits for its redelivery delay,
     `run` polls again after `pollIntervalMs`. The failure backoff starts
     after two failed deliveries in a row, and after each failure of the

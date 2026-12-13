@@ -388,6 +388,10 @@ immutable. Run one kit version per process during a cutover.
   - When a tracking outbox returns a record without a valid `postponements`
     count, the dispatcher reports a `TypeError` through `onDispatchError`
     and postpones nothing.
+  - When an outbox returns a record without a valid `source`, the pass ends
+    before a delivery of that batch. The dispatcher reports a `TypeError`
+    through `onPollError`. Before, the dispatcher did not read the source of
+    a record.
 
   With a plain `Outbox`, the first failed delivery ends the pass as before.
 - `DispatchTrackingOutbox.getPending` returns the new type

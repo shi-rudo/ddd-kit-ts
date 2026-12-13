@@ -1228,6 +1228,81 @@ describe("OutboxDispatcher", () => {
 		expect(delivered).toEqual([{ n: 2, poll: 1 }]);
 	});
 
+	it.each([
+		["no source", undefined],
+		["a source without an aggregate type", { aggregateId: "thing-2" }],
+		["a source without an aggregate id", { aggregateType: "Thing" }],
+	])(
+		"reports a record with %s, and delivers nothing of its batch",
+		async (_case, source) => {
+			const published: string[] = [];
+			const pollErrors: unknown[] = [];
+			const dispatcher = fastDispatcher({
+				outbox: interceptOutbox(new InMemoryOutbox<TestEvent>(), {
+					getPending: async () => [
+						{ ...makeCommitted(1), dispatchId: "evt-1" },
+						{
+							...makeCommitted(2),
+							dispatchId: "evt-2",
+							source: source as never,
+						},
+					],
+				}),
+				sink: {
+					publish: async (record) => {
+						published.push(record.dispatchId);
+					},
+				},
+				observers: { onPollError: (error) => pollErrors.push(error) },
+			});
+
+			const outcome = await dispatcher.drainOnce();
+
+			expect(outcome).toBe("stopped");
+			expect(published).toEqual([]);
+			expect(pollErrors).toEqual([
+				new TypeError(
+					'OutboxDispatcher: the outbox returned record "evt-2" without a valid source. ' +
+						"An outbox must return the aggregate type and the aggregate id of each record.",
+				),
+			]);
+		},
+	);
+
+	it("waits for the failure backoff after the outbox returns a record without a valid source", async () => {
+		vi.useFakeTimers();
+		let polls = 0;
+		const dispatcher = fastDispatcher({
+			outbox: interceptOutbox(new InMemoryOutbox<TestEvent>(), {
+				getPending: async () => {
+					polls++;
+					return [
+						{
+							...makeCommitted(1),
+							dispatchId: "evt-1",
+							source: undefined as never,
+						},
+					];
+				},
+			}),
+			sink: { publish: async () => {} },
+			baseDelayMs: 1_000,
+			maxDelayMs: 1_000,
+		});
+		const stop = new AbortController();
+		const loop = dispatcher.run(stop.signal);
+
+		try {
+			await vi.advanceTimersByTimeAsync(500);
+
+			expect(polls).toBe(1);
+		} finally {
+			stop.abort();
+			await loop;
+			vi.useRealTimers();
+		}
+	});
+
 	it("continues the pass after a failed delivery when a delivery succeeds before the next failed delivery", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>();
 		await outbox.add([1, 2, 3, 4, 5].map(makeCommitted));

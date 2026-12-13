@@ -538,6 +538,9 @@ The dispatcher has a narrow contract:
   already acknowledged. `onPollError` then receives
   `AcknowledgedRecordPendingError`, and the loop backs off. The cause is an
   acknowledgement that did not take effect, or a read that lags behind it.
+- It ends a pass when `getPending` returns a record without a valid source.
+  It delivers no record of that batch. `onPollError` then receives a
+  `TypeError`, and the loop backs off.
 - It does not coordinate multiple process instances. If several dispatchers
   poll the same outbox, your adapter must claim records in `getPending`
   (leases, visibility timeouts, row locks, or equivalent). A poll must
