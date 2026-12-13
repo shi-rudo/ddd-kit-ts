@@ -160,10 +160,7 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 		const heldSources = new Set<string>();
 		const claimable: Array<OutboxRecord<TestEvent>> = [];
 		for (const record of pending) {
-			const source = JSON.stringify([
-				record.source.aggregateType,
-				record.source.aggregateId,
-			]);
+			const source = encodeAggregateIdentity(record.source);
 			if (this.isClaimed(record)) heldSources.add(source);
 			else if (!heldSources.has(source)) claimable.push(record);
 		}
