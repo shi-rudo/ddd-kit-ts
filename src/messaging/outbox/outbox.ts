@@ -28,6 +28,7 @@ import type {
 	FailedOutboxDelivery,
 	OutboxRecord,
 	OutboxWriter,
+	TrackedOutboxRecord,
 } from "./ports";
 
 /**
@@ -604,7 +605,9 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		}
 	}
 
-	async getPending(limit?: number): Promise<ReadonlyArray<OutboxRecord<Evt>>> {
+	async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
 		// Copies, not the tracked internals: a caller mutating a returned
 		// record must not corrupt the attempt bookkeeping. Map iteration
 		// preserves insertion order, satisfying the port's ordering
@@ -620,7 +623,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 			typeof limit === "number"
 				? Math.max(0, Number.isNaN(limit) ? 0 : limit)
 				: Number.POSITIVE_INFINITY;
-		const batch: Array<OutboxRecord<Evt>> = [];
+		const batch: Array<TrackedOutboxRecord<Evt>> = [];
 		const versions = this.committedVersions;
 		const delayedSources = new Set<string>();
 		let now: number | undefined;

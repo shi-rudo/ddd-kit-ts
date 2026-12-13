@@ -574,8 +574,17 @@ record behind it.
 Use `DispatchTrackingOutbox` when you run a poller:
 
 ```ts
+interface TrackedOutboxRecord<Evt extends AnyDomainEvent>
+  extends OutboxRecord<Evt> {
+  attempts: number;
+}
+
 interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
   extends Outbox<Evt, TCtx> {
+  getPending(
+    limit?: number,
+    context?: ExecutionContext,
+  ): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>>;
   markFailed(
     record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
     failure: FailedOutboxDelivery,
@@ -605,7 +614,9 @@ later records of that source too. The records of the other sources flow.
 The dispatcher computes the delay. After the first counted failure of a
 record, the delay is `redeliveryDelayMs` (1 second by default). It doubles
 for each earlier attempt of the record, up to `maxRedeliveryDelayMs` (1 hour
-by default). Each delay has a jitter of 20 percent in each direction.
+by default). Each delay has a jitter of 20 percent in each direction. The
+dispatcher reads the earlier attempts from `attempts`, so each pending
+record of a tracking outbox has that count.
 
 The ceiling and the delays give the time from the first attempt to the dead
 letter. A record that fails each time gets that time. An outage that the

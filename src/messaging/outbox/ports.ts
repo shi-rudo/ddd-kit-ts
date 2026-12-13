@@ -18,9 +18,9 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 	dispatchId: string;
 
 	/**
-	 * Failed delivery attempts so far. Populated by implementations that
-	 * track dispatch failures (see {@link DispatchTrackingOutbox});
-	 * plain `Outbox` implementations may omit it.
+	 * The failed delivery attempts of the record so far. A plain `Outbox`
+	 * can omit it. A {@link DispatchTrackingOutbox} sets it, see
+	 * {@link TrackedOutboxRecord}.
 	 */
 	attempts?: number;
 
@@ -30,6 +30,15 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 	 * {@link DispatchTrackingOutbox.markFailed} reads it.
 	 */
 	claimToken?: string;
+}
+
+/**
+ * A pending record of a {@link DispatchTrackingOutbox}, with its attempt
+ * count: an integer of at least `0`.
+ */
+export interface TrackedOutboxRecord<Evt extends AnyDomainEvent>
+	extends OutboxRecord<Evt> {
+	attempts: number;
 }
 
 /** A record that exhausted its delivery attempts; see {@link DispatchTrackingOutbox.deadLetters}. */
@@ -243,9 +252,18 @@ export interface DispatchTrackingOutbox<
 	TCtx = unknown,
 > extends Outbox<Evt, TCtx> {
 	/**
+	 * The poll of {@link Outbox.getPending}. Each record that it returns has
+	 * its attempt count.
+	 */
+	getPending: (
+		limit?: number,
+		context?: ExecutionContext,
+	) => Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>>;
+
+	/**
 	 * Records one failed delivery attempt for the given record:
 	 * increments its attempt count (surfaced as
-	 * {@link OutboxRecord.attempts}) and, once the implementation's
+	 * {@link TrackedOutboxRecord.attempts}) and, once the implementation's
 	 * ceiling is reached, moves the record to the dead-letter set.
 	 * A no-op for unknown or already-dispatched ids (a late failure
 	 * report after a successful retry must not resurrect the record).

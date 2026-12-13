@@ -359,6 +359,7 @@ export type {
 	Outbox,
 	OutboxRecord,
 	OutboxWriter,
+	TrackedOutboxRecord,
 } from "./messaging/outbox/ports";
 // Persistence: repository, event store, snapshot store
 export type {

@@ -15,7 +15,12 @@ import {
 	type OutboxDispatcherOptions,
 	type OutboxSink,
 } from "./outbox-dispatcher";
-import type { DeadLetterRecord, Outbox, OutboxRecord } from "./ports";
+import type {
+	DeadLetterRecord,
+	DispatchTrackingOutbox,
+	Outbox,
+	OutboxRecord,
+} from "./ports";
 
 type TestEvent = DomainEvent<"ThingHappened", { n: number }>;
 type TestDispatcherOptions = OutboxDispatcherOptions<TestEvent>;
@@ -29,6 +34,12 @@ type RemovedCountsTowardCeiling = TestDispatcherOptions["countsTowardCeiling"];
 void (undefined as unknown as RemovedDispatcherPollObserver);
 void (undefined as unknown as RemovedDispatcherErrorObserver);
 void (undefined as unknown as RemovedCountsTowardCeiling);
+
+type PollWithoutAttemptCount = Outbox<TestEvent>["getPending"];
+// @ts-expect-error each pending record of a tracking outbox has an attempt count
+const trackingPoll: DispatchTrackingOutbox<TestEvent>["getPending"] =
+	undefined as unknown as PollWithoutAttemptCount;
+void trackingPoll;
 
 function makeEvent(n: number): TestEvent {
 	return createDomainEvent("ThingHappened", { n }, { eventId: `evt-${n}` });

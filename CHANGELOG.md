@@ -347,6 +347,11 @@ immutable. Run one kit version per process during a cutover.
   failure. When a tracking outbox returns a record without a valid `attempts`
   count, the dispatcher reports a `TypeError` through `onDispatchError` and
   counts no attempt.
+- `DispatchTrackingOutbox.getPending` returns the new type
+  `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
+  permitted a tracking adapter without the count, and the fault showed only
+  at the first counted failure of a record. Now such an adapter does not
+  compile.
 - `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
   `InMemoryDeadlineStore`. Before, the default was 5. With the default
   redelivery delays of `OutboxDispatcher` and `DeadlineProcessor`, work that

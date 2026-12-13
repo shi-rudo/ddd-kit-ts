@@ -2030,6 +2030,12 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A tracking outbox must return `attempts` on each pending record, as the
     outbox contract suite requires. Without a valid count, the dispatcher
     reports a `TypeError` through `onDispatchError` and counts no attempt.
+- `DispatchTrackingOutbox.getPending` returns the new type
+  `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
+  a custom tracking adapter whose `getPending` declares `OutboxRecord` as
+  the type of its records. Declare `TrackedOutboxRecord` there, and set
+  `attempts` to the count of the failure reports of the record, `0` for a
+  record without a failure. A plain `Outbox` does not change.
 - `maxDeliveryAttempts` defaults to 10 in `InMemoryOutbox` and
   `InMemoryDeadlineStore`. Before, the default was 5. A store that sets the
   option keeps its value. With the default redelivery delays, work that always

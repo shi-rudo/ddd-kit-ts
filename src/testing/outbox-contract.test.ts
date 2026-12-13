@@ -14,6 +14,7 @@ import type {
 	FailedOutboxDelivery,
 	Outbox,
 	OutboxRecord,
+	TrackedOutboxRecord,
 } from "../messaging/outbox/ports";
 import { InMemoryTransactionScope } from "../persistence/repository/adapters/in-memory-transaction-scope";
 import type { InMemoryTransaction } from "../persistence/repository/in-memory-transaction";
@@ -91,7 +92,7 @@ class OutboxRefinalizingARequeue extends InMemoryOutbox<TestEvent> {
 
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const pending = await super.getPending(limit);
 		return pending.map((record) =>
 			this.requeuedIds.has(record.dispatchId)
@@ -128,7 +129,7 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const claimable = this.claimable(await super.getPending());
 		const page =
 			limit === undefined ? claimable : claimable.slice(0, Math.max(0, limit));
@@ -156,10 +157,10 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	}
 
 	protected claimable(
-		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
-	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		pending: ReadonlyArray<TrackedOutboxRecord<TestEvent>>,
+	): ReadonlyArray<TrackedOutboxRecord<TestEvent>> {
 		const heldSources = new Set<string>();
-		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		const claimable: Array<TrackedOutboxRecord<TestEvent>> = [];
 		for (const record of pending) {
 			const source = encodeAggregateIdentity(record.source);
 			if (this.isClaimed(record)) heldSources.add(source);
@@ -256,7 +257,7 @@ class OutboxWithItsOwnDelayedRecords extends InMemoryOutbox<TestEvent> {
 class OutboxHoldingBackOnlyTheFailedRecord extends OutboxWithItsOwnDelayedRecords {
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const pending = await super.getPending();
 		return pending
 			.filter((record) => !this.delayedIds.has(record.dispatchId))
@@ -268,7 +269,7 @@ class OutboxHoldingBackOnlyTheFailedRecord extends OutboxWithItsOwnDelayedRecord
 class OutboxStoppingEverySourceForARedeliveryDelay extends OutboxWithItsOwnDelayedRecords {
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const pending = await super.getPending();
 		return pending.some((record) => this.delayedIds.has(record.dispatchId))
 			? []
@@ -280,7 +281,7 @@ class OutboxStoppingEverySourceForARedeliveryDelay extends OutboxWithItsOwnDelay
 class OutboxCountingADelayedRecordAgainstTheLimit extends OutboxWithItsOwnDelayedRecords {
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const page = await super.getPending(limit);
 		const delayedSources = new Set<string>();
 		return page.filter((record) => {
@@ -338,18 +339,18 @@ class OutboxCountingARejectedFailureReport extends InMemoryOutbox<TestEvent> {
 /** A claiming outbox that returns a later record of a source while a claim holds an earlier one. */
 class OutboxClaimingPastAHeldRecord extends ClaimingInMemoryOutbox {
 	protected override claimable(
-		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
-	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		pending: ReadonlyArray<TrackedOutboxRecord<TestEvent>>,
+	): ReadonlyArray<TrackedOutboxRecord<TestEvent>> {
 		return pending.filter((record) => !this.isClaimed(record));
 	}
 }
 
 class OutboxHoldingOnlyTheNextRecord extends ClaimingInMemoryOutbox {
 	protected override claimable(
-		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
-	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		pending: ReadonlyArray<TrackedOutboxRecord<TestEvent>>,
+	): ReadonlyArray<TrackedOutboxRecord<TestEvent>> {
 		const predecessorIsClaimed = new Map<string, boolean>();
-		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		const claimable: Array<TrackedOutboxRecord<TestEvent>> = [];
 		for (const record of pending) {
 			const source = encodeAggregateIdentity(record.source);
 			const claimed = this.isClaimed(record);
@@ -364,10 +365,10 @@ class OutboxHoldingOnlyTheNextRecord extends ClaimingInMemoryOutbox {
 
 class OutboxHoldingByAggregateVersion extends ClaimingInMemoryOutbox {
 	protected override claimable(
-		pending: ReadonlyArray<OutboxRecord<TestEvent>>,
-	): ReadonlyArray<OutboxRecord<TestEvent>> {
+		pending: ReadonlyArray<TrackedOutboxRecord<TestEvent>>,
+	): ReadonlyArray<TrackedOutboxRecord<TestEvent>> {
 		const claimedVersions = new Map<string, number>();
-		const claimable: Array<OutboxRecord<TestEvent>> = [];
+		const claimable: Array<TrackedOutboxRecord<TestEvent>> = [];
 		for (const record of pending) {
 			const source = encodeAggregateIdentity(record.source);
 			const version = record.position.aggregateVersion;
@@ -384,7 +385,9 @@ class OutboxHoldingByAggregateVersion extends ClaimingInMemoryOutbox {
 
 /** A port-legal outbox that returns one record per poll. */
 class OutboxWithShortPages extends InMemoryOutbox<TestEvent> {
-	override async getPending(): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	override async getPending(): Promise<
+		ReadonlyArray<TrackedOutboxRecord<TestEvent>>
+	> {
 		return super.getPending(1);
 	}
 }
@@ -402,9 +405,9 @@ class OutboxRequeuingAtTheTail extends InMemoryOutbox<TestEvent> {
 
 	override async getPending(
 		limit?: number,
-	): Promise<ReadonlyArray<OutboxRecord<TestEvent>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
 		const pending = await super.getPending();
-		const isRequeued = (record: OutboxRecord<TestEvent>) =>
+		const isRequeued = (record: TrackedOutboxRecord<TestEvent>) =>
 			this.requeuedIds.has(record.dispatchId);
 		return [
 			...pending.filter((record) => !isRequeued(record)),

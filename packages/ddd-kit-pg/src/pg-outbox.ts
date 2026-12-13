@@ -10,6 +10,7 @@ import {
 	type FailedOutboxDelivery,
 	KitWiringError,
 	type OutboxRecord,
+	type TrackedOutboxRecord,
 } from "@shirudo/ddd-kit";
 import { advisoryLockKey } from "./advisory-lock-key";
 import {
@@ -230,7 +231,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	async getPending(
 		limit: number = DEFAULT_PAGE_SIZE,
 		context?: ExecutionContext,
-	): Promise<ReadonlyArray<OutboxRecord<Evt>>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
 		if (!Number.isSafeInteger(limit)) {
 			throw new RangeError(
 				`PgOutbox: limit must be an integer, got ${String(limit)}`,
@@ -505,7 +506,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		);
 	}
 
-	private toRecord(row: OutboxRow): OutboxRecord<Evt> {
+	private toRecord(row: OutboxRow): TrackedOutboxRecord<Evt> {
 		return {
 			dispatchId: row.event_id,
 			...this.toCommittedEvent(row),
