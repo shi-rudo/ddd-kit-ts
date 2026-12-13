@@ -7,6 +7,7 @@ import {
 	type DispatchTrackingOutbox,
 	type EventCommitCandidate,
 	type ExecutionContext,
+	type FailedOutboxDelivery,
 	KitWiringError,
 	type OutboxRecord,
 } from "@shirudo/ddd-kit";
@@ -47,10 +48,11 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	readonly maxDeliveryAttempts?: number | undefined;
 	/**
 	 * Lets several dispatchers run at once: `getPending` claims its records for
-	 * `leaseMs`. A record returns to the polls when its lease ends: the record of
-	 * a crashed dispatcher, and also a record whose delivery failed. Choose a
-	 * lease longer than a delivery. Without this option, run one dispatcher per
-	 * outbox.
+	 * `leaseMs`. A record returns to the polls when its lease ends, for example
+	 * the record of a crashed dispatcher. `markFailed` ends the claim of its
+	 * record, and the redelivery delay of the report then holds back the record.
+	 * Choose a lease longer than a delivery. Without this option, run one
+	 * dispatcher per outbox.
 	 *
 	 * Each claim gives its record a new `claimToken`. `markFailed` then accepts
 	 * only a record that `getPending` returned, and ignores the report of a claim
@@ -98,6 +100,10 @@ const OUTBOX_COLUMNS = `
  * one is claimed, so that competing dispatchers keep the order per aggregate.
  * The claims of all dispatchers run one after another, each in a short
  * transaction.
+ *
+ * A poll holds back a failed record until the redelivery delay of its failure
+ * report ends, and the later events of its source too. The clock of the
+ * database measures the delay.
  *
  * The table keeps a delivered record, so that a retry of its commit stays a
  * retry. Delete old records with your own job. A removed aggregate is the
@@ -234,10 +240,22 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		if (this.leaseMs !== undefined) {
 			return this.claimPending(limit, this.leaseMs, context);
 		}
+		// statement_timestamp and not clock_timestamp: the clock moves between two
+		// rows. A delay that ends after the row of its record would then let a
+		// later event of the source pass without it.
 		const { rows } = await this.poll.query<OutboxRow>(
 			`SELECT ${OUTBOX_COLUMNS}
 			FROM ddd_kit_outbox AS outbox
 			WHERE outbox.status = 'pending'
+				AND NOT EXISTS (
+					SELECT 1
+					FROM ddd_kit_outbox AS delayed
+					WHERE delayed.aggregate_type = outbox.aggregate_type
+						AND delayed.aggregate_id = outbox.aggregate_id
+						AND delayed.position <= outbox.position
+						AND delayed.status = 'pending'
+						AND delayed.deliverable_at > statement_timestamp()
+				)
 			ORDER BY outbox.position
 			LIMIT $1`,
 			[limit],
@@ -272,7 +290,9 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			// SKIP LOCKED passes over a row that another statement holds, for example
 			// a late markFailed after its lease. A later event of that source must
 			// then wait too, so chosen keeps an event only after every earlier
-			// pending event of its source in the same claim.
+			// pending event of its source in the same claim. The clock also moves
+			// between two rows, and chosen holds back the later event of a source
+			// whose lease or redelivery delay ends in that time.
 			const { rows } = await tx.query<OutboxRow>(
 				`WITH locked AS (
 					SELECT candidate.position, candidate.aggregate_type, candidate.aggregate_id
@@ -282,6 +302,10 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 							candidate.claimed_until IS NULL
 							OR candidate.claimed_until <= clock_timestamp()
 						)
+						AND (
+							candidate.deliverable_at IS NULL
+							OR candidate.deliverable_at <= clock_timestamp()
+						)
 						AND NOT EXISTS (
 							SELECT 1
 							FROM ddd_kit_outbox AS earlier
@@ -289,7 +313,10 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 								AND earlier.aggregate_id = candidate.aggregate_id
 								AND earlier.position < candidate.position
 								AND earlier.status = 'pending'
-								AND earlier.claimed_until > clock_timestamp()
+								AND (
+									earlier.claimed_until > clock_timestamp()
+									OR earlier.deliverable_at > clock_timestamp()
+								)
 						)
 					ORDER BY candidate.position
 					LIMIT $1
@@ -379,7 +406,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			dispatchId,
 			claimToken,
 		}: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
-		error?: unknown,
+		failure: FailedOutboxDelivery,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
 		// An unknown id is a legal no-op, so a report without an id must not
@@ -395,6 +422,20 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				`PgOutbox: the failure report for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
 			);
 		}
+		// A caller without types can pass no failure at all.
+		const { error, redeliveryDelayMs } = (failure ??
+			{}) as Partial<FailedOutboxDelivery>;
+		// Without a valid delay, the report would hold back nothing, and the
+		// record would return at each poll.
+		if (
+			typeof redeliveryDelayMs !== "number" ||
+			!Number.isFinite(redeliveryDelayMs) ||
+			redeliveryDelayMs < 0
+		) {
+			throw new RangeError(
+				`PgOutbox: the failure report for record "${dispatchId}" has no valid redeliveryDelayMs: got ${String(redeliveryDelayMs)}. Pass a finite number of at least 0.`,
+			);
+		}
 		const lastError = replaceNulBytes(
 			error instanceof Error ? error.message : String(error ?? "unknown"),
 		);
@@ -406,7 +447,13 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				SET
 					attempts = attempts + 1,
 					last_error = $2,
-					status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
+					status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END,
+					claimed_until = NULL,
+					deliverable_at = CASE
+						WHEN $5::double precision > 0
+						THEN clock_timestamp()
+							+ $5::double precision * interval '1 millisecond'
+					END
 				WHERE event_id = $1
 					AND status = 'pending'
 					AND ($4::text IS NULL OR claim_count::text = $4)
@@ -414,7 +461,13 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			)
 			SELECT ${OUTBOX_COLUMNS}, outbox.status
 			FROM failed AS outbox`,
-			[dispatchId, lastError, this.maxDeliveryAttempts, claimToken ?? null],
+			[
+				dispatchId,
+				lastError,
+				this.maxDeliveryAttempts,
+				claimToken ?? null,
+				redeliveryDelayMs,
+			],
 			context,
 		);
 		const row = rows[0];
@@ -444,6 +497,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				attempts = 0,
 				last_error = NULL,
 				claimed_until = NULL,
+				deliverable_at = NULL,
 				claim_count = claim_count + 1
 			WHERE event_id = ANY($1::text[]) AND status = 'dead'`,
 			[dispatchIds],

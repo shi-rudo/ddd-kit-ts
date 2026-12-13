@@ -50,7 +50,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   deletes the delivered records of the removed aggregate, and each later record
   at its delivery, so that it keeps no copy of the aggregate. With `claim`, several
   dispatchers can run at once, and they keep the order per aggregate. A record
-  of a crashed dispatcher and a failed record return when their lease ends. The
+  of a crashed dispatcher returns when its lease ends. `markFailed` holds back
+  a failed record for the redelivery delay of its failure report, and the
+  later events of the aggregate too. The column `deliverable_at` keeps the end
+  of the delay, by the clock of the database. A record that a poll holds back
+  does not count against the limit of the poll. With `claim`, the report ends
+  the claim of the record, so the delay and not the lease decides when the
+  record returns. A report without a valid `redeliveryDelayMs` throws a
+  `RangeError` and counts no attempt. A requeue ends the delay. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
   an attempt. A partial index supports the order check of the claim. A
