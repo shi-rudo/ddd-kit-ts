@@ -357,6 +357,7 @@ export type {
 	DispatchTrackingOutbox,
 	FailedOutboxDelivery,
 	Outbox,
+	OutboxPostponement,
 	OutboxRecord,
 	OutboxWriter,
 	TrackedOutboxRecord,

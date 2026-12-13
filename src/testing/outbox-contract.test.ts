@@ -13,6 +13,7 @@ import type {
 	DeadLetterRecord,
 	FailedOutboxDelivery,
 	Outbox,
+	OutboxPostponement,
 	OutboxRecord,
 	TrackedOutboxRecord,
 } from "../messaging/outbox/ports";
@@ -25,7 +26,7 @@ import {
 
 type TestEvent = DomainEvent<"ThingHappened", { n: number }>;
 
-type FailureReportTarget = Pick<
+type ReportedRecord = Pick<
 	OutboxRecord<TestEvent>,
 	"dispatchId" | "claimToken"
 >;
@@ -115,12 +116,18 @@ class OutboxWithoutRequeue extends InMemoryOutbox<TestEvent> {
 		undefined as unknown as InMemoryOutbox<TestEvent>["requeueDeadLetters"];
 }
 
+/** An outbox without the postpone method: the suite must name the gap. */
+class OutboxWithoutPostpone extends InMemoryOutbox<TestEvent> {
+	override postpone =
+		undefined as unknown as InMemoryOutbox<TestEvent>["postpone"];
+}
+
 /**
  * A claiming reference: `getPending` hides each record that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends. It also hides
  * each later record of a source while a claim holds an earlier record. Each
- * claim has a new token, and `markFailed` accepts only the newest token of a
- * record.
+ * claim has a new token, and `markFailed` and `postpone` accept only the
+ * newest token of a record. An accepted postponement ends the claim.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	private readonly claimed = new Set<string>();
@@ -143,13 +150,26 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	}
 
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
 			return undefined;
 		}
 		return super.markFailed(record, failure);
+	}
+
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) return;
+		await super.postpone(record, postponement);
+		this.endClaim(record.dispatchId);
+	}
+
+	protected endClaim(dispatchId: string): void {
+		this.claimed.delete(dispatchId);
 	}
 
 	protected newestClaimToken(dispatchId: string): string | undefined {
@@ -201,7 +221,7 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 /** A claiming outbox that accepts the failure report of a replaced claim. */
 class OutboxAcceptingTheReportOfAReplacedClaim extends ClaimingInMemoryOutbox {
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		return super.markFailed(
@@ -219,7 +239,7 @@ class OutboxKeepingAClaimThroughARequeue extends ClaimingInMemoryOutbox {
 /** A claiming outbox that drops a failure report after the end of its claim. */
 class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (!this.isClaimed(record)) return undefined;
@@ -227,13 +247,65 @@ class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
 	}
 }
 
-/** An outbox that counts a failure and holds back nothing. */
+/** A claiming outbox that keeps the claim of a postponed record. */
+class OutboxKeepingAClaimThroughAPostponement extends ClaimingInMemoryOutbox {
+	protected override endClaim(): void {}
+}
+
+/** A claiming outbox that accepts the postponement of a replaced claim. */
+class OutboxAcceptingThePostponementOfAReplacedClaim extends ClaimingInMemoryOutbox {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		return super.postpone(
+			{ ...record, claimToken: this.newestClaimToken(record.dispatchId) },
+			postponement,
+		);
+	}
+}
+
+/** A claiming outbox that ends the newest claim for the postponement of a replaced claim. */
+class OutboxEndingTheNewestClaimForAReplacedClaim extends ClaimingInMemoryOutbox {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
+			this.endClaim(record.dispatchId);
+			return;
+		}
+		return super.postpone(record, postponement);
+	}
+}
+
+/** A claiming outbox that counts the postponement of a claim that is not the newest. */
+class OutboxCountingThePostponementOfAnOldClaim extends ClaimingInMemoryOutbox {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
+			// The method of the reference: it counts and does not end the claim.
+			return InMemoryOutbox.prototype.postpone.call(this, record, {
+				redeliveryDelayMs: 0,
+			});
+		}
+		return super.postpone(record, postponement);
+	}
+}
+
+/** An outbox that counts a failure or a postponement and holds back nothing. */
 class OutboxIgnoringTheRedeliveryDelay extends InMemoryOutbox<TestEvent> {
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		return super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+	}
+
+	override async postpone(record: ReportedRecord): Promise<void> {
+		return super.postpone(record, { redeliveryDelayMs: 0 });
 	}
 }
 
@@ -245,11 +317,21 @@ class OutboxWithItsOwnDelayedRecords extends InMemoryOutbox<TestEvent> {
 	protected readonly delayedIds = new Set<string>();
 
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (failure.redeliveryDelayMs > 0) this.delayedIds.add(record.dispatchId);
 		return super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+	}
+
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (postponement.redeliveryDelayMs > 0) {
+			this.delayedIds.add(record.dispatchId);
+		}
+		return super.postpone(record, { redeliveryDelayMs: 0 });
 	}
 }
 
@@ -310,7 +392,7 @@ const isValidRedeliveryDelay = (redeliveryDelayMs: number): boolean =>
 /** An outbox that reads a failure report without a valid redelivery delay as a delay of 0. */
 class OutboxAcceptingAFailureReportWithoutADelay extends InMemoryOutbox<TestEvent> {
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		return super.markFailed(
@@ -325,7 +407,7 @@ class OutboxAcceptingAFailureReportWithoutADelay extends InMemoryOutbox<TestEven
 /** An outbox that counts the attempt of a failure report that it rejects. */
 class OutboxCountingARejectedFailureReport extends InMemoryOutbox<TestEvent> {
 	override async markFailed(
-		record: FailureReportTarget,
+		record: ReportedRecord,
 		failure: FailedOutboxDelivery,
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (isValidRedeliveryDelay(failure.redeliveryDelayMs)) {
@@ -333,6 +415,187 @@ class OutboxCountingARejectedFailureReport extends InMemoryOutbox<TestEvent> {
 		}
 		await super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
 		throw new RangeError("the redelivery delay is not valid");
+	}
+}
+
+/** An outbox that counts an attempt for a postponement. */
+class OutboxCountingAnAttemptForAPostponement extends InMemoryOutbox<TestEvent> {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		await super.postpone(record, postponement);
+		await super.markFailed(record, {
+			redeliveryDelayMs: postponement.redeliveryDelayMs,
+		});
+	}
+}
+
+/** An outbox that holds back a postponed record and counts no postponement. */
+class OutboxNotCountingAPostponement extends InMemoryOutbox<TestEvent> {
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
+		const pending = await super.getPending(limit);
+		return pending.map((record) => ({ ...record, postponements: 0 }));
+	}
+}
+
+/** An outbox that sets the attempt count of a record to 0 at a postponement. */
+class OutboxForgettingTheAttemptCountAtAPostponement extends InMemoryOutbox<TestEvent> {
+	private readonly postponedIds = new Set<string>();
+
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		await super.postpone(record, postponement);
+		this.postponedIds.add(record.dispatchId);
+	}
+
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
+		const pending = await super.getPending(limit);
+		return pending.map((record) =>
+			this.postponedIds.has(record.dispatchId)
+				? { ...record, attempts: 0 }
+				: record,
+		);
+	}
+}
+
+/**
+ * Keeps its own postponement count in place of the count of the reference,
+ * so that a subclass can break one rule of the count.
+ */
+class OutboxWithItsOwnPostponementCount extends InMemoryOutbox<TestEvent> {
+	protected readonly postponementCounts = new Map<string, number>();
+
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		await super.postpone(record, postponement);
+		this.postponementCounts.set(
+			record.dispatchId,
+			(this.postponementCounts.get(record.dispatchId) ?? 0) + 1,
+		);
+	}
+
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
+		const pending = await super.getPending(limit);
+		return pending.map((record) => ({
+			...record,
+			postponements: this.postponementCounts.get(record.dispatchId) ?? 0,
+		}));
+	}
+
+	override async requeueDeadLetters(
+		dispatchIds: ReadonlyArray<string>,
+	): Promise<void> {
+		const deadLetters = new Set(
+			(await this.deadLetters()).map((record) => record.dispatchId),
+		);
+		await super.requeueDeadLetters(dispatchIds);
+		for (const id of dispatchIds) {
+			if (deadLetters.has(id)) this.forgetPostponements(id);
+		}
+	}
+
+	protected forgetPostponements(dispatchId: string): void {
+		this.postponementCounts.delete(dispatchId);
+	}
+}
+
+/** An outbox that sets the postponement count of a record to 0 at a failure report. */
+class OutboxForgettingThePostponementCountAtAFailureReport extends OutboxWithItsOwnPostponementCount {
+	override async markFailed(
+		record: ReportedRecord,
+		failure: FailedOutboxDelivery,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		this.forgetPostponements(record.dispatchId);
+		return super.markFailed(record, failure);
+	}
+}
+
+/** An outbox that keeps the postponement count of a record through a requeue. */
+class OutboxKeepingThePostponementCountThroughARequeue extends OutboxWithItsOwnPostponementCount {
+	protected override forgetPostponements(): void {}
+}
+
+/** An outbox that reads a postponement without a valid redelivery delay as a delay of 0. */
+class OutboxAcceptingAPostponementWithoutADelay extends InMemoryOutbox<TestEvent> {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		return super.postpone(
+			record,
+			isValidRedeliveryDelay(postponement.redeliveryDelayMs)
+				? postponement
+				: { redeliveryDelayMs: 0 },
+		);
+	}
+}
+
+/** An outbox that counts a postponement that it rejects. */
+class OutboxCountingARejectedPostponement extends InMemoryOutbox<TestEvent> {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (isValidRedeliveryDelay(postponement.redeliveryDelayMs)) {
+			return super.postpone(record, postponement);
+		}
+		await super.postpone(record, { redeliveryDelayMs: 0 });
+		throw new RangeError("the redelivery delay is not valid");
+	}
+}
+
+/** An outbox that holds back the record of a postponement that it rejects. */
+class OutboxHoldingBackForARejectedPostponement extends InMemoryOutbox<TestEvent> {
+	private rejected = false;
+
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		if (isValidRedeliveryDelay(postponement.redeliveryDelayMs)) {
+			return super.postpone(record, postponement);
+		}
+		this.rejected = true;
+		throw new RangeError("the redelivery delay is not valid");
+	}
+
+	override async getPending(
+		limit?: number,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<TestEvent>>> {
+		return this.rejected ? [] : super.getPending(limit);
+	}
+}
+
+/** An outbox whose postponement returns a dead letter to pending. */
+class OutboxRequeuingOnAPostponement extends InMemoryOutbox<TestEvent> {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		await this.requeueDeadLetters([record.dispatchId]);
+		return super.postpone(record, postponement);
+	}
+}
+
+/** An outbox whose postponement clears a dead letter. */
+class OutboxClearingADeadLetterOnAPostponement extends InMemoryOutbox<TestEvent> {
+	override async postpone(
+		record: ReportedRecord,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		await this.markDispatched([record.dispatchId]);
+		return super.postpone(record, postponement);
 	}
 }
 
@@ -714,6 +977,17 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		);
 	});
 
+	it("names a tracking outbox without postpone", async () => {
+		const mutant = createInMemoryHarness(
+			() => new OutboxWithoutPostpone({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+		);
+		const countTest = createOutboxContractTests(mutant).find(
+			(test) => test.name === "postpone counts one postponement and no attempt",
+		);
+
+		await expect(countTest?.run()).rejects.toThrow(/must implement postpone/);
+	});
+
 	it("the order test accepts a port-legal adapter with short pages", async () => {
 		const shortPages = createInMemoryHarness(
 			() => new OutboxWithShortPages({ maxDeliveryAttempts: MAX_ATTEMPTS }),
@@ -725,10 +999,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the sixteen tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the twenty-five tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 16);
+		expect(plainTests).toHaveLength(tests.length - 25);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 
@@ -738,12 +1012,13 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const claimingTests = createOutboxContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
 		// Head stability, re-ack non-disturbance, attempts surfacing, the four
-		// tests of a redelivery delay, the failure report for a replaced
-		// claim, and the requeue of a pending record all re-poll records an
-		// earlier poll returned without resolving them. The failure report
-		// after the end of a claim needs the end of the claim itself.
+		// tests of a redelivery delay, the failure report and the
+		// postponement for a replaced claim, seven tests of a postponement,
+		// and the requeue of a pending record all re-poll records an earlier
+		// poll returned without resolving them. The failure report after the
+		// end of a claim needs the end of the claim itself.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 10 }, () => "providesClaimExpiry"),
+			Array.from({ length: 18 }, () => "providesClaimExpiry"),
 		);
 	});
 
@@ -761,10 +1036,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const immediateTests = createOutboxContractTests(immediate);
 		const skipped = immediateTests.filter((test) => test.skipped);
 		// A single markFailed dead-letters the record before any re-poll
-		// could observe its attempt count or its redelivery delay; the other
+		// could observe its counts or its redelivery delay; the other
 		// tracking tests run.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 6 }, () => "failuresToDeadLetter >= 2"),
+			Array.from({ length: 7 }, () => "failuresToDeadLetter >= 2"),
 		);
 	});
 
@@ -1073,6 +1348,358 @@ describe("the redelivery-delay tests of the outbox contract suite", () => {
 		await expect(validationTest?.run()).rejects.toThrow(
 			/a rejected failure report must count no attempt/,
 		);
+	});
+});
+
+describe("the postponement tests of the outbox contract suite", () => {
+	const contractTestAgainst = (
+		createOutbox: () => InMemoryOutbox<TestEvent>,
+		name: string,
+	) =>
+		createOutboxContractTests(createInMemoryHarness(createOutbox)).find(
+			(test) => test.name === name,
+		);
+
+	it("reject an outbox that holds back nothing after a postponement", async () => {
+		const heldBackTest = contractTestAgainst(
+			() =>
+				new OutboxIgnoringTheRedeliveryDelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"getPending holds back a postponed record while its redelivery delay runs",
+		);
+
+		await expect(heldBackTest?.run()).rejects.toThrow(
+			/a poll must not return a postponed record before its redelivery delay ends/,
+		);
+	});
+
+	it("reject an outbox that does not return a postponed record after the delay", async () => {
+		vi.useFakeTimers();
+		try {
+			const returnedTest = contractTestAgainst(
+				() =>
+					new InMemoryOutbox<TestEvent>({
+						maxDeliveryAttempts: MAX_ATTEMPTS,
+						clock: () => new Date(0),
+					}),
+				"getPending returns a postponed record after its redelivery delay ends",
+			);
+
+			const rejection = expect(returnedTest?.run()).rejects.toThrow(
+				/a poll must return a postponed record after its redelivery delay ends/,
+			);
+			await vi.advanceTimersByTimeAsync(60_000);
+
+			await rejection;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reject an outbox that returns a later record of a source while a postponed record waits", async () => {
+		const heldSourceTest = contractTestAgainst(
+			() =>
+				new OutboxHoldingBackOnlyTheFailedRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"getPending holds back a later record of a source while an earlier record waits for the end of its postponement",
+		);
+
+		await expect(heldSourceTest?.run()).rejects.toThrow(
+			/a poll must not return a later record of a source while an earlier record waits for the end of its postponement/,
+		);
+	});
+
+	const OTHER_SOURCE_TEST =
+		"a postponement does not hold back the record of another source";
+
+	it("reject an outbox that stops every source while a postponed record waits", async () => {
+		const otherSourceTest = contractTestAgainst(
+			() =>
+				new OutboxStoppingEverySourceForARedeliveryDelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			OTHER_SOURCE_TEST,
+		);
+
+		await expect(otherSourceTest?.run()).rejects.toThrow(
+			/a postponement must not hold back the record of another source/,
+		);
+	});
+
+	it("reject an outbox that counts a postponed record against the limit of a poll", async () => {
+		const otherSourceTest = contractTestAgainst(
+			() =>
+				new OutboxCountingADelayedRecordAgainstTheLimit({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			OTHER_SOURCE_TEST,
+		);
+
+		await expect(otherSourceTest?.run()).rejects.toThrow(
+			/a postponement must not hold back the record of another source/,
+		);
+	});
+
+	const COUNT_TEST = "postpone counts one postponement and no attempt";
+
+	it("reject an outbox that counts an attempt for a postponement", async () => {
+		const countTest = contractTestAgainst(
+			() =>
+				new OutboxCountingAnAttemptForAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			COUNT_TEST,
+		);
+
+		await expect(countTest?.run()).rejects.toThrow(
+			/postpone must count no attempt/,
+		);
+	});
+
+	it("reject an outbox that counts no postponement", async () => {
+		const countTest = contractTestAgainst(
+			() =>
+				new OutboxNotCountingAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			COUNT_TEST,
+		);
+
+		await expect(countTest?.run()).rejects.toThrow(
+			/postpone must count one postponement/,
+		);
+	});
+
+	const KEPT_COUNTS_TEST =
+		"markFailed keeps the postponement count, and postpone keeps the attempt count";
+
+	it("reject an outbox that sets the postponement count to 0 at a failure report", async () => {
+		const keptCountsTest = contractTestAgainst(
+			() =>
+				new OutboxForgettingThePostponementCountAtAFailureReport({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			KEPT_COUNTS_TEST,
+		);
+
+		await expect(keptCountsTest?.run()).rejects.toThrow(
+			/a failure report must keep the postponement count/,
+		);
+	});
+
+	it("reject an outbox that sets the attempt count to 0 at a postponement", async () => {
+		const keptCountsTest = contractTestAgainst(
+			() =>
+				new OutboxForgettingTheAttemptCountAtAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			KEPT_COUNTS_TEST,
+		);
+
+		await expect(keptCountsTest?.run()).rejects.toThrow(
+			/a postponement must keep the attempt count/,
+		);
+	});
+
+	const VALIDATION_TEST =
+		"postpone rejects a postponement without a valid redelivery delay and counts nothing";
+
+	it("reject an outbox that accepts a postponement without a valid delay", async () => {
+		const validationTest = contractTestAgainst(
+			() =>
+				new OutboxAcceptingAPostponementWithoutADelay({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			VALIDATION_TEST,
+		);
+
+		await expect(validationTest?.run()).rejects.toThrow(
+			/postpone must reject the redelivery delay undefined/,
+		);
+	});
+
+	it("reject an outbox that holds back the record of a postponement that it rejects", async () => {
+		const validationTest = contractTestAgainst(
+			() =>
+				new OutboxHoldingBackForARejectedPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			VALIDATION_TEST,
+		);
+
+		await expect(validationTest?.run()).rejects.toThrow(
+			/a rejected postponement must hold back nothing/,
+		);
+	});
+
+	it("reject an outbox that counts a postponement that it rejects", async () => {
+		const validationTest = contractTestAgainst(
+			() =>
+				new OutboxCountingARejectedPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			VALIDATION_TEST,
+		);
+
+		await expect(validationTest?.run()).rejects.toThrow(
+			/a rejected postponement must count nothing/,
+		);
+	});
+
+	it("reject an outbox that keeps the postponement count of a record through a requeue", async () => {
+		const requeueTest = contractTestAgainst(
+			() =>
+				new OutboxKeepingThePostponementCountThroughARequeue({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"requeueDeadLetters sets the postponement count of the record to 0",
+		);
+
+		await expect(requeueTest?.run()).rejects.toThrow(
+			/a requeued record must have the postponement count 0/,
+		);
+	});
+
+	const NO_OP_TEST =
+		"postpone on unknown, dispatched, or dead-lettered ids changes nothing";
+
+	it("reject an outbox whose postponement returns a dead letter to pending", async () => {
+		const noOpTest = contractTestAgainst(
+			() =>
+				new OutboxRequeuingOnAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			NO_OP_TEST,
+		);
+
+		await expect(noOpTest?.run()).rejects.toThrow(
+			/a postponement must not return a dispatched or dead-lettered record to pending/,
+		);
+	});
+
+	it("reject an outbox whose postponement clears a dead letter", async () => {
+		const noOpTest = contractTestAgainst(
+			() =>
+				new OutboxClearingADeadLetterOnAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			NO_OP_TEST,
+		);
+
+		await expect(noOpTest?.run()).rejects.toThrow(
+			/a postponement must leave a dead letter dead and add no dead letter/,
+		);
+	});
+});
+
+describe("the claim tests of a postponement of the outbox contract suite", () => {
+	const END_OF_CLAIM_TEST = "postpone ends the claim of the record";
+	const REPLACED_CLAIM_TEST =
+		"postpone ignores a postponement for a claim that a later claim replaced";
+	const REQUEUE_ENDED_CLAIM_TEST =
+		"postpone ignores a postponement for a claim that a requeue ended";
+	const contractTestAgainst = (
+		createOutbox: () => ClaimingInMemoryOutbox,
+		name: string,
+	) =>
+		createOutboxContractTests(createClaimingInMemoryHarness(createOutbox)).find(
+			(test) => test.name === name,
+		);
+
+	it("reject a claiming outbox that keeps the claim of a postponed record", async () => {
+		const endOfClaimTest = contractTestAgainst(
+			() =>
+				new OutboxKeepingAClaimThroughAPostponement({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			END_OF_CLAIM_TEST,
+		);
+
+		await expect(endOfClaimTest?.run()).rejects.toThrow(
+			/a postponed record must return after its redelivery delay, not after the end of its claim/,
+		);
+	});
+
+	it("reject a claiming outbox that accepts the postponement of a replaced claim", async () => {
+		const replacedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxAcceptingThePostponementOfAReplacedClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a postponement for a replaced claim must hold back nothing/,
+		);
+	});
+
+	it("reject a claiming outbox that ends the newest claim for the postponement of a replaced claim", async () => {
+		const replacedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxEndingTheNewestClaimForAReplacedClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a postponement for a replaced claim must not end the newest claim/,
+		);
+	});
+
+	it("reject a claiming outbox that counts the postponement of a replaced claim", async () => {
+		const replacedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxCountingThePostponementOfAnOldClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a postponement for a replaced claim must count nothing/,
+		);
+	});
+
+	it("reject a claiming outbox that accepts a postponement for a claim that a requeue ended", async () => {
+		const requeueEndedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxKeepingAClaimThroughARequeue({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REQUEUE_ENDED_CLAIM_TEST,
+		);
+
+		await expect(requeueEndedClaimTest?.run()).rejects.toThrow(
+			/a postponement for a claim that a requeue ended must hold back nothing/,
+		);
+	});
+
+	it("reject a claiming outbox that counts a postponement for a claim that a requeue ended", async () => {
+		const requeueEndedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxCountingThePostponementOfAnOldClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REQUEUE_ENDED_CLAIM_TEST,
+		);
+
+		await expect(requeueEndedClaimTest?.run()).rejects.toThrow(
+			/a postponement for a claim that a requeue ended must count nothing/,
+		);
+	});
+
+	it("are left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(END_OF_CLAIM_TEST);
+		expect(names).not.toContain(REPLACED_CLAIM_TEST);
+		expect(names).not.toContain(REQUEUE_ENDED_CLAIM_TEST);
 	});
 });
 

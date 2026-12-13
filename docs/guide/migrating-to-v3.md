@@ -2012,6 +2012,28 @@ The root entry no longer exports `capturePersistenceBaseline`,
   for a delay of 1 ms, so the outbox of the harness must use a clock that
   runs. If your code calls `markFailed` and needs no delay, pass
   `redeliveryDelayMs: 0`.
+- `DispatchTrackingOutbox` has the new required method
+  `postpone(record, { redeliveryDelayMs }, context?)`, and each record of
+  `getPending` has the new required count `postponements`. A custom tracking
+  adapter does not compile until it has both. Make these changes:
+  - Keep a postponement count for each record. A SQL adapter needs a column
+    for it, with the default `0`. Return the count as `postponements` on each
+    record of `getPending`.
+  - In `postpone`, add 1 to the postponement count of a pending record and
+    hold back the record for `postponement.redeliveryDelayMs`, with the rules
+    of the delay of `markFailed`. Do not change the attempt count, and never
+    move the record to the dead letters. For an id that is not pending, do
+    nothing.
+  - If `postponement.redeliveryDelayMs` is not a finite number of at least
+    `0`, throw and count nothing.
+  - Keep the postponement count in `markFailed`. Set it to `0` in
+    `requeueDeadLetters`.
+  - If the adapter claims its records, accept a postponement only with the
+    `claimToken` of the newest claim of the record. End that claim, so that
+    the record returns after the delay and not after the claim.
+
+  The outbox contract suite has a test for each rule, and it names an adapter
+  without `postpone`.
 - `OutboxDispatcher` passes a redelivery delay with each failure report. The
   new option `redeliveryDelayMs` (default 1 second) is the delay after the
   first counted failure of a record. The delay doubles for each earlier

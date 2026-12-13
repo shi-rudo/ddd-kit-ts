@@ -26,6 +26,7 @@ import type {
 	DeadLetterRecord,
 	DispatchTrackingOutbox,
 	FailedOutboxDelivery,
+	OutboxPostponement,
 	OutboxRecord,
 	OutboxWriter,
 	TrackedOutboxRecord,
@@ -104,6 +105,7 @@ type TrackedRecord<Evt extends AnyDomainEvent> = {
 	/** The commit-order place across all sources, kept for a requeue. */
 	persistedOrder: number;
 	attempts: number;
+	postponements: number;
 	lastError?: string;
 	/** Epoch milliseconds. A poll holds back the record before this time. */
 	deliverableAt?: number;
@@ -152,10 +154,11 @@ type DispatchedEventReceipt = {
  * and, at `maxDeliveryAttempts`, moves it to the dead-letter set
  * exposed by `deadLetters()`. Below the ceiling, `getPending` holds back the
  * record and the later records of its source until the redelivery delay of
- * the report ends. `requeueDeadLetters` returns a record to its
- * commit-order place with a fresh attempts budget (the operator-facing
- * inverse of `deadLetters()`); `markDispatched` acks pending AND
- * dead-lettered records (manual redelivery then ack).
+ * the report ends. `postpone` holds back a record in the same way and
+ * counts a postponement, not an attempt. `requeueDeadLetters` returns a
+ * record to its commit-order place with a fresh attempts budget (the
+ * operator-facing inverse of `deadLetters()`); `markDispatched` acks
+ * pending AND dead-lettered records (manual redelivery then ack).
  * To link future eventful commits, the implementation also retains one
  * source cursor per qualified aggregate after dispatch. `endEventSources`
  * marks the cursor of a removed aggregate as ended, and a new event of that
@@ -430,6 +433,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 				position: ownedPosition,
 				persistedOrder: this.nextPersistedOrder++,
 				attempts: 0,
+				postponements: 0,
 			});
 		}
 		// Restore the receipts of the head retries only now: a receipt stored
@@ -651,9 +655,10 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 				event: committed.event,
 				source: committed.source,
 				position: committed.position,
-				// Attempts are delivery state that a dispatcher writes outside
-				// the transaction, so they come from the live record.
+				// The two counts are delivery state that a dispatcher writes
+				// outside the transaction, so they come from the live record.
 				attempts: live.attempts,
+				postponements: live.postponements,
 			});
 		}
 		return batch;
@@ -877,6 +882,35 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		return undefined;
 	}
 
+	async postpone(
+		{ dispatchId }: Pick<OutboxRecord<Evt>, "dispatchId">,
+		postponement: OutboxPostponement,
+	): Promise<void> {
+		// An unknown id is a legal no-op, so a postponement without an id
+		// must not pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"InMemoryOutbox: the postponement has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
+		// A caller without types can pass no postponement at all.
+		const redeliveryDelayMs = (postponement as OutboxPostponement | undefined)
+			?.redeliveryDelayMs as number;
+		assertNonNegativeFinite(
+			"InMemoryOutbox.postpone",
+			"postponement.redeliveryDelayMs",
+			redeliveryDelayMs,
+		);
+		const record = this.pending.get(dispatchId);
+		if (!record) return;
+		// The clock is read before the count: a clock that throws must count
+		// no postponement.
+		const deliverableAt =
+			redeliveryDelayMs === 0 ? undefined : this.now() + redeliveryDelayMs;
+		record.postponements += 1;
+		record.deliverableAt = deliverableAt;
+	}
+
 	private now(): number {
 		const time = this.clock().getTime();
 		if (Number.isNaN(time)) {
@@ -899,6 +933,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 			this.pending.set(id, {
 				...deadLetter,
 				attempts: 0,
+				postponements: 0,
 				deliverableAt: undefined,
 			});
 			moved = true;

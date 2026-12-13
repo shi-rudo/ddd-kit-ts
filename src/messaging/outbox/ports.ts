@@ -34,11 +34,14 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 
 /**
  * A pending record of a {@link DispatchTrackingOutbox}, with its attempt
- * count: an integer of at least `0`.
+ * count and its postponement count. Each count is an integer of at least `0`.
  */
 export interface TrackedOutboxRecord<Evt extends AnyDomainEvent>
 	extends OutboxRecord<Evt> {
 	attempts: number;
+
+	/** The postponements of the record so far (see `postpone`). */
+	postponements: number;
 }
 
 /** A record that exhausted its delivery attempts; see {@link DispatchTrackingOutbox.deadLetters}. */
@@ -229,6 +232,18 @@ export interface FailedOutboxDelivery {
 }
 
 /**
+ * One postponement of a record, as a dispatcher reports it with
+ * {@link DispatchTrackingOutbox.postpone}.
+ */
+export interface OutboxPostponement {
+	/**
+	 * How long the outbox holds back the record, in milliseconds: a finite
+	 * number of at least `0`. With `0`, the next poll can return the record.
+	 */
+	readonly redeliveryDelayMs: number;
+}
+
+/**
  * Optional extension of {@link Outbox} for dispatchers that track
  * delivery failures. Without failure tracking, a poison message (an
  * event whose delivery always throws) is redelivered forever: it comes
@@ -239,10 +254,12 @@ export interface FailedOutboxDelivery {
  * attempt ceiling to a dead-letter set that `getPending` no longer
  * returns, and {@link deadLetters} exposes them for alerting and manual
  * inspection. Below the ceiling, the implementation holds back a failed
- * record for the redelivery delay of the report. After the fix,
- * {@link requeueDeadLetters} returns a record to automatic dispatch. A
- * delivery by hand followed by `markDispatched` also clears a dead-lettered
- * record.
+ * record for the redelivery delay of the report. A dispatcher that must
+ * not count a failure against the ceiling reports it via {@link postpone}:
+ * the implementation holds back the record and counts no attempt. After
+ * the fix, {@link requeueDeadLetters} returns a record to automatic
+ * dispatch. A delivery by hand followed by `markDispatched` also clears a
+ * dead-lettered record.
  *
  * See the outbox guide's dispatcher recipe for the retry-then-dead-letter
  * loop this port shape supports.
@@ -253,7 +270,7 @@ export interface DispatchTrackingOutbox<
 > extends Outbox<Evt, TCtx> {
 	/**
 	 * The poll of {@link Outbox.getPending}. Each record that it returns has
-	 * its attempt count.
+	 * its attempt count and its postponement count.
 	 */
 	getPending: (
 		limit?: number,
@@ -316,6 +333,43 @@ export interface DispatchTrackingOutbox<
 	) => Promise<DeadLetterRecord<Evt> | undefined>;
 
 	/**
+	 * Postpones the delivery of a pending record: the outbox holds back the
+	 * record for `postponement.redeliveryDelayMs`. The call counts one
+	 * postponement (surfaced as {@link TrackedOutboxRecord.postponements})
+	 * and no attempt, so it never dead-letters a record. {@link markFailed}
+	 * keeps the postponement count. A no-op for unknown, dispatched, and
+	 * dead-lettered ids.
+	 *
+	 * The rules of the redelivery delay of {@link markFailed} apply. The
+	 * outbox measures the delay with its own clock. A poll must not return
+	 * the record before the delay ends, and it must return the record after
+	 * that. The poll holds back the later records of that source too, and it
+	 * holds back no record of another source. A later failure report or
+	 * postponement replaces the delay. The adapter must reject a postponement
+	 * whose `redeliveryDelayMs` is not a finite number of at least `0`, and
+	 * it must count nothing for that call.
+	 *
+	 * Without this method, a dispatcher has two bad answers to a failure
+	 * that is not the fault of the record, such as a broker that is not
+	 * available. A failure report spends the attempt budget of a record that
+	 * is not poison. A record without a report returns at each poll, and
+	 * the dispatcher must stop the records of every source to pace it.
+	 *
+	 * Pass the record that `getPending` returned. An adapter that claims
+	 * accepts the postponement only with the `claimToken` of the newest
+	 * claim of the record, and it can reject a postponement without a token.
+	 * A postponement for a claim that a later claim or a requeue replaced is
+	 * a no-op. An accepted postponement ends the claim of the record: the
+	 * record returns after the delay, not after the claim. The bundled
+	 * dispatcher always supplies `context`.
+	 */
+	postpone: (
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		postponement: OutboxPostponement,
+		context?: ExecutionContext,
+	) => Promise<void>;
+
+	/**
 	 * Records that exhausted their delivery attempts. They no longer
 	 * come back from `getPending`; wire this to durable alerting and
 	 * reconciliation so poison messages surface even if the poller stops
@@ -328,8 +382,8 @@ export interface DispatchTrackingOutbox<
 	 * its `dispatchId`, event, source, and commit position, and gets a fresh
 	 * attempt budget. `getPending` returns it at its position again, so before
 	 * the records of its source that committed after it. The requeue ends the
-	 * redelivery delay of the record. In an adapter that claims, the requeue
-	 * ends each claim of the record.
+	 * redelivery delay of the record and sets its postponement count to `0`.
+	 * In an adapter that claims, the requeue ends each claim of the record.
 	 *
 	 * A no-op for an id that is not dead-lettered: unknown, pending, or
 	 * dispatched. A repeated call therefore does not reset an attempt budget.
@@ -355,8 +409,10 @@ export interface DispatchTrackingOutbox<
  * tracking protocol and then be fed `(record, failure)` arguments it never
  * asked for. The check leaves out `requeueDeadLetters`, which the dispatcher
  * does not call: an adapter without it must not lose its bounded retries. The
- * contract suite names that gap. Internal plumbing, not exported from the
- * package entries.
+ * contract suite names that gap. The check leaves out `postpone` too: a
+ * tracking adapter without it must not read as a plain outbox and lose its
+ * bounded retries without an error. The dispatcher rejects that adapter at
+ * construction. Internal plumbing, not exported from the package entries.
  */
 export function isDispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx>(
 	outbox: Outbox<Evt, TCtx> | DispatchTrackingOutbox<Evt, TCtx>,

@@ -347,6 +347,20 @@ immutable. Run one kit version per process during a cutover.
   failure. When a tracking outbox returns a record without a valid `attempts`
   count, the dispatcher reports a `TypeError` through `onDispatchError` and
   counts no attempt.
+- `DispatchTrackingOutbox` has the new required method
+  `postpone(record, { redeliveryDelayMs }, context?)`, and
+  `TrackedOutboxRecord` has the new required count `postponements`. A
+  postponement holds back a pending record for `redeliveryDelayMs`, as a
+  failure report does. It counts one postponement and no attempt, so it never
+  moves a record to the dead letters. `markFailed` keeps the postponement
+  count, and a requeue sets it to `0`. An adapter that claims accepts a
+  postponement only with the `claimToken` of the newest claim, and an
+  accepted postponement ends that claim. The new type `OutboxPostponement`
+  describes the call. The port states these rules, and the outbox contract
+  suite has a test for each rule. Before, the port had no call for a failure
+  that must not count against the attempt ceiling: a dispatcher was able to
+  pace such a record only with a stop of the records of every source.
+  `InMemoryOutbox` implements the method.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only
