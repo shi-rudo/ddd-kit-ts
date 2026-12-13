@@ -765,10 +765,14 @@ states `retryable: false`, the classifier reads its cause. Such an error
 takes its marker from its cause, so its `false` adds no fact to the cause.
 One lost connection thus gets the same kind with the wrapper and without it.
 The transaction did not commit, so a later delivery cannot apply its writes
-two times. The costs: the classifier knows two error codes of the unit of
-work. For such an error, the classifier and a caller that reads `retryable`
-decide differently. The marker stays `false`, because an adapter sets the
-marker, and the kit reads no error code of a driver for it.
+two times.
+
+The costs: the classifier knows two error codes of the unit of work. For
+such an error, the classifier and a caller that reads `retryable` decide
+differently. A record whose work makes the connection close each time never
+reaches the dead letters, as with the bare connection error. The marker
+stays `false`, because an adapter sets the marker, and the kit reads no
+error code of a driver for it.
 
 The classifier reads no marker of a client library, for example `$retryable`
 of the AWS SDK or `retriable` of KafkaJS. Such a marker states the retry

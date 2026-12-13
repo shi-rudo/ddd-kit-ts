@@ -270,9 +270,8 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * attempt. An unknown failure counts an attempt, and the record
 	 * dead-letters at the attempt ceiling. A permanent failure counts an
 	 * attempt and moves the record to the dead letters, whatever its attempt
-	 * count. The default is `classifyDeliveryFailure`: the nearest marker in
-	 * the cause chain decides between transient and unknown, and unmapped
-	 * errors are unknown. Only a custom classifier answers permanent. A
+	 * count. The default is `classifyDeliveryFailure`, which answers
+	 * transient or unknown. Only a custom classifier answers permanent. A
 	 * throwing or invalid custom classifier becomes unknown and is exposed
 	 * through the observer assessment without replacing the original
 	 * delivery error.
