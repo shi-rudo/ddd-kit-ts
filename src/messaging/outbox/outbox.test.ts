@@ -1383,6 +1383,26 @@ describe("InMemoryOutbox", () => {
 			expect(pending[0]?.attempts).toBe(1);
 		});
 
+		it("markFailed rejects a failure report without a string dispatchId", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const idInPlaceOfTheRecord = e.eventId as unknown as {
+				dispatchId: string;
+			};
+
+			const report = outbox.markFailed(
+				idInPlaceOfTheRecord,
+				new Error("broker down"),
+			);
+
+			await expect(report).rejects.toThrow(
+				new TypeError(
+					"InMemoryOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
+				),
+			);
+		});
+
 		it("keeps insertion order across failures (a failed record does not move)", async () => {
 			const outbox = new InMemoryOutbox<OrderCreated>();
 			const e1 = createDomainEvent("OrderCreated", { orderId: "o-1" });

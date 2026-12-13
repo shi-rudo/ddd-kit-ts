@@ -1951,7 +1951,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   cause of these two errors.
 - `DispatchTrackingOutbox.markFailed` takes the record that `getPending`
   returned, in place of its `dispatchId`. The compiler reports each old call
-  and each old adapter. Pass the record: `markFailed(record, error)`. An
+  and each old adapter. Pass the record: `markFailed(record, error)`. In a
+  call that the compiler does not check, the id in place of the record throws
+  a `TypeError` in `InMemoryOutbox`. Add the same check to a custom adapter.
+  Without the check, the adapter finds no record for that report and counts
+  no attempt. An
   adapter reads `record.dispatchId`. `OutboxRecord` has the new optional field
   `claimToken`. A custom adapter whose `getPending` claims must set a new
   token for each claim of a record. Its `markFailed` must ignore a report

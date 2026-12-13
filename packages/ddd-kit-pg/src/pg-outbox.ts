@@ -382,6 +382,13 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		error?: unknown,
 		context?: ExecutionContext,
 	): Promise<DeadLetterRecord<Evt> | undefined> {
+		// An unknown id is a legal no-op, so a report without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"PgOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
 		// Without the token, the report of a replaced claim would count.
 		if (this.leaseMs !== undefined && claimToken === undefined) {
 			throw new TypeError(

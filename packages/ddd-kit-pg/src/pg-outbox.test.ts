@@ -245,6 +245,26 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("rejects a failure report without a string dispatchId", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const idInPlaceOfTheRecord = "event-1" as unknown as {
+			dispatchId: string;
+		};
+
+		const report = outbox.markFailed(
+			idInPlaceOfTheRecord,
+			new Error("the broker is down"),
+		);
+
+		await expect(report).rejects.toThrow(
+			new TypeError(
+				"PgOutbox: the failure report has no string dispatchId. Pass the record that getPending returned.",
+			),
+		);
+		await teardown();
+	});
+
 	it("rejects a limit that is not an integer", async () => {
 		const { outbox, teardown } = await openOutbox();
 

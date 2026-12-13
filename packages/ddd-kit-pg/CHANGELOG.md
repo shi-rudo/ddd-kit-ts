@@ -62,8 +62,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   claim that a later claim replaced. So a dispatcher whose delivery outlasted
   its lease cannot dead-letter a record that another dispatcher holds. A
   requeue ends the claim of a record, so a late failure report does not count
-  against the fresh attempts. With
-  `claim`, a failure report without a token throws a `TypeError`.
+  against the fresh attempts. With `claim`, a failure report without a token
+  throws a `TypeError`. A failure report without a string `dispatchId` throws
+  a `TypeError` too.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

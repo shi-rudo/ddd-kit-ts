@@ -191,8 +191,9 @@ Each claim gives its record a new `claimToken`. `markFailed` counts a failure
 only for the newest claim of a record. So a dispatcher whose delivery outlasted
 its lease cannot dead-letter a record that another dispatcher holds. A requeue
 ends the claim of a record, so a late failure report does not count against the
-fresh attempts. With `claim`, pass `markFailed` the record that `getPending`
-returned: a report without a `claimToken` throws a `TypeError`.
+fresh attempts. Pass `markFailed` the record that `getPending` returned. A
+report without a string `dispatchId` throws a `TypeError`. With `claim`, a
+report without a `claimToken` throws a `TypeError` too.
 
 The claims of all dispatchers run one after another, each in a short
 transaction at READ COMMITTED. A dispatcher deadline cancels a poll in the

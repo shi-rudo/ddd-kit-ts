@@ -293,6 +293,9 @@ immutable. Run one kit version per process during a cutover.
   not the token of the newest claim. Before, a dispatcher whose delivery
   outlasted its claim dead-lettered a record that another dispatcher held.
   The outbox contract suite has a test for this rule.
+  `InMemoryOutbox.markFailed` throws a `TypeError` for a report without a
+  string `dispatchId`. Without this check, a call with the id in place of the
+  record finds no record and counts no attempt.
 - An adapter whose `getPending` claims must end each claim of a record at a
   requeue. Its `markFailed` ignores a report with a token from before the
   requeue. The port states the rule, and the outbox contract suite has a test
