@@ -1,5 +1,8 @@
 import { findInCauseChain } from "@shirudo/base-error";
-import type { KitErrorCode } from "../errors/kit-errors";
+import {
+	isInfrastructureErrorLike,
+	type KitErrorCode,
+} from "../errors/kit-errors";
 
 /** Operational classification applied to one failed background delivery. */
 export type DeliveryFailureKind = "transient" | "permanent" | "unknown";
@@ -113,10 +116,9 @@ function isDecisiveFailure(node: unknown): boolean {
 	);
 }
 
-function isUnitOfWorkErrorWithoutCommit({
-	code,
-	commitOutcome,
-}: FailureMarkers): boolean {
+function isUnitOfWorkErrorWithoutCommit(node: object): boolean {
+	if (!isInfrastructureErrorLike(node)) return false;
+	const { code, commitOutcome } = node as FailureMarkers;
 	return (
 		code === ("ROLLBACK_FAILED" satisfies KitErrorCode) ||
 		(code === ("COMMIT_FAILED" satisfies KitErrorCode) &&

@@ -25,6 +25,7 @@ function failure(
 	markers: {
 		readonly retryable?: boolean;
 		readonly code?: unknown;
+		readonly category?: unknown;
 		readonly commitOutcome?: unknown;
 		readonly cause?: unknown;
 	} = {},
@@ -127,9 +128,16 @@ describe("classifyDeliveryFailure", () => {
 	const unitOfWorkErrorsThatDidNotCommit = [
 		[
 			"a commit error with the outcome not-committed",
-			{ code: "COMMIT_FAILED", commitOutcome: "not-committed" },
+			{
+				category: "INFRASTRUCTURE",
+				code: "COMMIT_FAILED",
+				commitOutcome: "not-committed",
+			},
 		],
-		["a rollback error", { code: "ROLLBACK_FAILED" }],
+		[
+			"a rollback error",
+			{ category: "INFRASTRUCTURE", code: "ROLLBACK_FAILED" },
+		],
 	] as const;
 
 	it.each(unitOfWorkErrorsThatDidNotCommit)(
@@ -200,8 +208,23 @@ describe("classifyDeliveryFailure", () => {
 		},
 	);
 
+	it.each(unitOfWorkErrorsThatDidNotCommit)(
+		"lets retryable false win on an error with the code of %s that is not an infrastructure error of the kit",
+		(_case, markers) => {
+			const error = failure("the application rejected the work", {
+				...markers,
+				category: undefined,
+				retryable: false,
+				cause: failure("read ECONNRESET", { code: "ECONNRESET" }),
+			});
+
+			expect(classifyDeliveryFailure(error)).toBe("unknown");
+		},
+	);
+
 	it("treats a commit error with the outcome unknown as unknown, also when its cause has a connection code", () => {
 		const error = failure("the unit of work failed", {
+			category: "INFRASTRUCTURE",
 			code: "COMMIT_FAILED",
 			commitOutcome: "unknown",
 			retryable: false,
@@ -213,6 +236,7 @@ describe("classifyDeliveryFailure", () => {
 
 	it("lets retryable false win on an error with the outcome not-committed that has a different code", () => {
 		const error = failure("the write failed", {
+			category: "INFRASTRUCTURE",
 			code: "WRITE_FAILED",
 			commitOutcome: "not-committed",
 			retryable: false,
