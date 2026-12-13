@@ -773,8 +773,10 @@ class RateLimitedError extends Error {
 
 // The header holds a count of seconds or an HTTP date.
 function retryAfterMs(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  if (/^\d+$/.test(header)) return Number(header) * 1000;
+  if (header === null || header.trim() === "") return undefined;
+  // `Date.parse` reads some numbers as a date, so the count comes first.
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return seconds < 0 ? undefined : seconds * 1000;
   const date = Date.parse(header);
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
 }
@@ -808,6 +810,9 @@ computes, and it adds no jitter. These rules apply:
   classifier stays, and the computed delay applies. `onDispatchError` gets
   the `classifierError` in its assessment.
 - A permanent failure has no next delivery, so the delay has no effect there.
+- An outbox without dispatch tracking cannot store a delay. So the delay of
+  the classifier has no effect there, and the failure backoff of the
+  dispatcher applies.
 - The assessment that `onDispatchError` gets has the delay of the classifier
   in `redeliveryDelayMs`, before the ceiling.
 

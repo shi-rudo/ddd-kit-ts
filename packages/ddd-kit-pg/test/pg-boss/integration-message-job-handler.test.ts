@@ -316,6 +316,32 @@ describe("integrationMessageJobHandler", () => {
 		]);
 	});
 
+	it("keeps the answer deadletter for a job whose classifier returns an invalid redelivery delay, and gives the error of the classifier in the output", async () => {
+		const message = noteWritten("first");
+		const failure = new DigestClosedError();
+		const handle = integrationMessageJobHandler(
+			async () => {
+				throw failure;
+			},
+			() => ({ kind: "permanent", redeliveryDelayMs: Number.NaN }),
+		);
+
+		const results = await handle([jobOf(message)]);
+
+		expect(results).toEqual([
+			{
+				id: message.messageId,
+				status: "deadletter",
+				output: {
+					failure,
+					classifierError: new TypeError(
+						"Delivery failure classifier returned invalid redeliveryDelayMs: NaN",
+					),
+				},
+			},
+		]);
+	});
+
 	it("moves a job that holds no valid integration message to the dead letter queue, and does not run the use case", async () => {
 		let attempts = 0;
 		await startWorker(async () => {

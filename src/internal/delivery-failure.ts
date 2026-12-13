@@ -14,7 +14,9 @@ export interface DeliveryFailureClassification {
 	 * the worker adds no jitter to it. A value above the
 	 * `maxRedeliveryDelayMs` of the worker becomes that ceiling. A permanent
 	 * failure has no next delivery, so the value has no effect there.
-	 * `undefined` is the same as no property.
+	 * `undefined` is the same as no property. If the value is not valid, the
+	 * kind stays, and the worker computes the delay. The assessment then
+	 * holds a `classifierError`.
 	 */
 	readonly redeliveryDelayMs?: number | undefined;
 }

@@ -146,12 +146,7 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * replacing the original handler error.
 	 *
 	 * A classifier can answer a `DeliveryFailureClassification` in place of
-	 * the kind. Its `redeliveryDelayMs` replaces the delay that the
-	 * processor computes, for example with the time of a `Retry-After`
-	 * header. The processor adds no jitter to it. A value above
-	 * `maxRedeliveryDelayMs` becomes that ceiling. If the value is not a
-	 * finite number of at least `0`, the kind stays, and the computed delay
-	 * applies. The observer assessment then holds a `classifierError`.
+	 * the kind, and give the redelivery delay with it.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 

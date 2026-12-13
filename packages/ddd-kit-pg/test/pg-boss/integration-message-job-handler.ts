@@ -25,7 +25,9 @@ import type { IntegrationMessageJob } from "./pg-boss-sink";
  * The handler reads only the kind of a classification, because the retry
  * options of the queue own the delay.
  * If `classifyFailure` throws or returns an invalid kind, the job answers
- * `failed`, and its output holds the failure and the error of the classifier.
+ * `failed`. An invalid redelivery delay does not change the answer. In each
+ * of these cases, the output holds the failure and the error of the
+ * classifier.
  *
  * pg-boss can deliver a job more than one time. So `react` must commit its
  * writes one time for each message, for example with `withIdempotentCommit`

@@ -847,6 +847,8 @@ immutable. Run one kit version per process during a cutover.
   `maxRedeliveryDelayMs` becomes that ceiling, after a transient failure
   too. If the value is not a finite number of at least `0`, the kind stays,
   the computed delay applies, and the observer gets a `classifierError`.
+  An outbox without dispatch tracking cannot store the delay, so the delay
+  has no effect there.
   `DeliveryFailureAssessment` has the delay of the classifier in
   `redeliveryDelayMs`. See
   [Dispatch Tracking And Dead Letters](docs/guide/outbox.md#dispatch-tracking-and-dead-letters).

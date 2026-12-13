@@ -278,12 +278,9 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * delivery error.
 	 *
 	 * A classifier can answer a `DeliveryFailureClassification` in place of
-	 * the kind. Its `redeliveryDelayMs` replaces the delay that the
-	 * dispatcher computes, for example with the time of a `Retry-After`
-	 * header. The dispatcher adds no jitter to it. A value above
-	 * `maxRedeliveryDelayMs` becomes that ceiling. If the value is not a
-	 * finite number of at least `0`, the kind stays, and the computed delay
-	 * applies. The observer assessment then holds a `classifierError`.
+	 * the kind, and give the redelivery delay with it. Without a tracking
+	 * outbox, that delay has no effect: the outbox cannot store it, and the
+	 * failure backoff of the dispatcher applies.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }

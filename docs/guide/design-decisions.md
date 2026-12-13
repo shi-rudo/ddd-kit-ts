@@ -737,7 +737,9 @@ each kind of failure. So a wrong value cannot hold back work for more than
 one hour with the default. An invalid delay keeps the kind, and only the
 delay comes from the rule of the worker. The cost: a
 `DeliveryFailureClassifier` returns a kind or an object. So code that calls
-a classifier uses `assessDeliveryFailure`, which reads the two forms.
+a classifier uses `assessDeliveryFailure`, which reads the two forms. A
+second cost: deliveries that got the same delay from one peer come back at
+the same time.
 
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,

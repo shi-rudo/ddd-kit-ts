@@ -293,8 +293,9 @@ Test file:
   letter queue, and makes no further attempt. Each other failure answers
   `failed`, and pg-boss delivers the job again. The handler calls the
   classifier through `assessDeliveryFailure`, which never throws. If the
-  classifier throws or returns an invalid kind, the job answers `failed`,
-  and its output holds the failure and the error of the classifier. A
+  classifier throws or returns an invalid kind, the job answers `failed`.
+  An invalid redelivery delay does not change the answer. In each of these
+  cases, the output holds the failure and the error of the classifier. A
   classifier can return an object with the kind and a redelivery delay. The
   handler reads only the kind, because pg-boss owns the retry delay.
 - **The default rule never answers permanent.** `classifyDeliveryFailure`
