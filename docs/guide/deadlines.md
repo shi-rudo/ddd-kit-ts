@@ -149,6 +149,36 @@ classifier cannot break the worker: the original handler error is preserved,
 the assessment falls back to unknown, and `onDeliveryError` receives the
 classifier failure in its optional third argument.
 
+A classifier can also give the redelivery delay. It then returns an object
+with the kind and `redeliveryDelayMs`:
+
+```ts
+const processor = new DeadlineProcessor({
+  store: deadlines,
+  handler,
+  classifyFailure: (error) => {
+    if (error instanceof RateLimitedError) {
+      return {
+        kind: "transient",
+        redeliveryDelayMs: retryAfterMs(error.retryAfter),
+      };
+    }
+    return classifyDeliveryFailure(error);
+  },
+});
+```
+
+`RateLimitedError` holds the `Retry-After` header of an HTTP response, and
+`retryAfterMs` reads it. The
+[outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) shows the two.
+The processor postpones the deadline for the delay of the classifier in place
+of the delay that it computes, and it adds no jitter. A value above
+`maxRedeliveryDelayMs` becomes that ceiling. If the value is not a finite
+number of at least `0`, the kind of the classifier stays, and the computed
+delay applies. `onDeliveryError` then gets the `classifierError` in its
+assessment. A permanent failure has no next delivery, so the delay has no
+effect there.
+
 A transient failure consumes no attempt. So a deadline that fails as transient
 each time stays pending and never reaches the dead letters. If a failure can
 stay with one deadline for good, let `classifyFailure` report it as

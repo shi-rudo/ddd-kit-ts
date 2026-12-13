@@ -293,7 +293,9 @@ Test file:
   letter queue, and makes no further attempt. Each other failure answers
   `failed`, and pg-boss delivers the job again. If the classifier throws,
   the job answers `failed`, and its output holds the failure and the error
-  of the classifier.
+  of the classifier. A classifier can return an object with the kind and a
+  redelivery delay. The handler reads only the kind, because pg-boss owns
+  the retry delay.
 - **The default rule never answers permanent.** `classifyDeliveryFailure`
   reads `retryable: false` as unknown. So pass a classifier that names the
   failures that no retry can repair, and let it give each other error to

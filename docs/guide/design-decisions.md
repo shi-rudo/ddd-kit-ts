@@ -727,6 +727,18 @@ no retry can repair, and it names them in `classifyFailure`. The cost: with
 the default classifier, a failure that no retry can repair gets each attempt
 up to the ceiling.
 
+**The classifier can give the redelivery delay.** An error can state the
+time of the next attempt, for example with the `Retry-After` header of an
+HTTP response. The classifier reads the error for the kind, so it returns
+the delay together with the kind. A second option for the delay must repeat
+the decision of the classifier on the same error. The worker adds no jitter,
+because the peer named the time. `maxRedeliveryDelayMs` is the ceiling after
+each kind of failure. So a wrong value cannot hold back work for more than
+one hour with the default. An invalid delay keeps the kind, and only the
+delay comes from the rule of the worker. The cost: a
+`DeliveryFailureClassifier` returns a kind or an object, so code that calls
+a classifier must read the two forms.
+
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,
 `EHOSTUNREACH`, or `ENETUNREACH` is transient and counts no attempt. The
