@@ -1135,7 +1135,7 @@ describe("OutboxDispatcher", () => {
 		expect(outcome).toBe("stopped");
 	});
 
-	it("skips the later records of a source after its failed delivery, for the rest of the pass", async () => {
+	it("skips the later records of a source in the batch after its failed delivery", async () => {
 		const outbox = new InMemoryOutbox<TestEvent>();
 		await outbox.add([
 			makeCommitted(1),
@@ -1149,11 +1149,83 @@ describe("OutboxDispatcher", () => {
 				if (record.event.payload.n === 1) throw new Error("poison");
 			},
 		};
-		const dispatcher = fastDispatcher({ outbox, sink });
+		const dispatcher = fastDispatcher({ outbox, sink, redeliveryDelayMs: 100 });
 
 		await dispatcher.drainOnce();
 
 		expect(attempted).toEqual([1, 3]);
+	});
+
+	it("delivers a failed record in the pass in which its redelivery delay ends", async () => {
+		let now = 0;
+		const outbox = new InMemoryOutbox<TestEvent>({
+			clock: () => new Date(now),
+		});
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1 && failures > 0) {
+					failures--;
+					throw connectionReset();
+				}
+				now += 10;
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink,
+			batchSize: 1,
+			redeliveryDelayMs: 5,
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2, 1, 3]);
+	});
+
+	it("delivers a failed record again in the next batch of the pass when no redelivery delay holds it back", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		let failures = 1;
+		const delivered: number[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1 && failures > 0) {
+					failures--;
+					throw connectionReset();
+				}
+				delivered.push(record.event.payload.n);
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink, redeliveryDelayMs: 0 });
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2, 1]);
+	});
+
+	it("delivers the later record of a source in the batch in which the outbox dead-letters its failed record", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1), makeLaterCommitted(2, 1)]);
+		const poll = vi.spyOn(outbox, "getPending");
+		const delivered: { n: number; poll: number }[] = [];
+		const sink: OutboxSink<TestEvent> = {
+			publish: async (record) => {
+				if (record.event.payload.n === 1) throw new Error("poison");
+				delivered.push({
+					n: record.event.payload.n,
+					poll: poll.mock.calls.length,
+				});
+			},
+		};
+		const dispatcher = fastDispatcher({ outbox, sink });
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([{ n: 2, poll: 1 }]);
 	});
 
 	it("continues the pass after a failed delivery when a delivery succeeds before the next failed delivery", async () => {
@@ -1232,7 +1304,7 @@ describe("OutboxDispatcher", () => {
 		expect(delivered).toEqual([1]);
 	});
 
-	it("paces a failed record with the failure backoff when no redelivery delay holds it back", async () => {
+	it("waits for the failure backoff after a record without a redelivery delay fails two times in a row", async () => {
 		vi.useFakeTimers();
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 100 });
 		await outbox.add([makeCommitted(1)]);
@@ -1256,7 +1328,7 @@ describe("OutboxDispatcher", () => {
 		try {
 			await vi.advanceTimersByTimeAsync(500);
 
-			expect(attempts).toBe(1);
+			expect(attempts).toBe(2);
 		} finally {
 			stop.abort();
 			await loop;
@@ -1752,7 +1824,6 @@ describe("OutboxDispatcher", () => {
 			maxRedeliveryDelayMs: 0,
 		});
 
-		await dispatcher.drainOnce();
 		await dispatcher.drainOnce();
 
 		expect(

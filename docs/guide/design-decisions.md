@@ -680,16 +680,25 @@ of the outage. The cost is one delivery attempt for each postponed record
 each 30 seconds while the outage continues.
 
 **A failed delivery holds back only its source.** The pass skips the later
-records of that source, because a delivery past a failed record breaks the
-order of its source. It delivers the records of the other sources. One
-failed delivery is evidence against one record. A second failed delivery
-with no delivery between the two is evidence against the sink, so the pass
-ends there. An outage then costs two failed deliveries for each pass. A stop
-at the first failed delivery makes one record stop every source. A pass
-that never stops is expensive in an outage that the classifier does not
-read as transient. Each pass then spends one attempt of each pending
-source. The cost of the rule: two poison records at the head of a batch end
-the pass, and the records behind them wait for the next pass.
+records of that source in the batch, because a delivery past a failed record
+breaks the order of its source. It delivers the records of the other
+sources. After the batch, the redelivery delay in the outbox holds back the
+source, so the pass keeps no list of failed sources. A list for the full
+pass holds back a source after the end of its delay too. With an outbox that
+claims its records, each later poll then claims records that the pass does
+not deliver. These records wait for the end of their lease. A record that
+the outbox dead-letters does not hold back its source, because it is not
+pending.
+
+**The pass ends at the second failed delivery in a row.** One failed
+delivery is evidence against one record. A second failed delivery with no
+delivery between the two is evidence against the sink, so the pass ends
+there. An outage then costs two failed deliveries for each pass. A stop at
+the first failed delivery makes one record stop every source. A pass that
+never stops is expensive in an outage that the classifier does not read as
+transient. Each pass then spends one attempt of each pending source. The
+cost of the rule: two poison records at the head of a batch end the pass,
+and the records behind them wait for the next pass.
 
 **The defaults give an outage 511 seconds.** The attempt ceiling is 10, and
 the nine delays go from 1 second to 256 seconds. A restart or a failover of a

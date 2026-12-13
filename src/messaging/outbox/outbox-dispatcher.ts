@@ -285,23 +285,24 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  * - **Sequential, in the order of each source.** Records dispatch one at
  *   a time in the order of `getPending`. With a tracking outbox, a failed
  *   delivery holds back only its source. The pass skips the later records
- *   of that source, because a delivery past a failed event breaks the
- *   per-aggregate causal order that `withCommit` promises subscribers. The
- *   records of the other sources flow. The pass ends at the second failed
- *   delivery in a row, so an outage of the sink costs two failed
- *   deliveries for each pass. With a plain {@link Outbox}, the first failed delivery
- *   ends the pass, and the failed record blocks the queue until its
- *   delivery succeeds.
+ *   of that source in the batch, because a delivery past a failed event
+ *   breaks the per-aggregate causal order that `withCommit` promises
+ *   subscribers. After the batch, the outbox holds back the source for
+ *   the redelivery delay, and the pass delivers each record that a later
+ *   poll returns. The records of the other sources flow. The pass ends at
+ *   the second failed delivery in a row, so an outage of the sink costs
+ *   two failed deliveries for each pass. With a plain {@link Outbox}, the
+ *   first failed delivery ends the pass, and the failed record blocks the
+ *   queue until its delivery succeeds.
  * - **Never rejects, always backs off.** Storage errors from
  *   `getPending` and `markDispatched` are reported to the observers and
  *   absorbed; every failed cycle grows the backoff of the poll loop
  *   toward `maxDelayMs`, so a persistent fault degrades to a slow,
  *   observable retry cadence instead of a hot loop or a dead loop. A
  *   cycle fails when the store fails, when two deliveries fail in a row,
- *   when a delivery fails with a plain `Outbox`, or when a failed record
- *   is pending again in the same pass. One failed delivery whose record
- *   waits in a tracking outbox for its redelivery delay is not a failed
- *   cycle: the delay is the pace of that record.
+ *   or when a delivery fails with a plain `Outbox`. One failed delivery
+ *   whose record waits in a tracking outbox for its redelivery delay is
+ *   not a failed cycle: the delay is the pace of that record.
  * - **Bounded retries only with tracking.** With a
  *   {@link DispatchTrackingOutbox}, permanent and unknown delivery failures
  *   are reported via `markFailed`. A transient failure is reported via
@@ -423,12 +424,14 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * `"drained"` only when the backlog is empty and no delivery failed in
 	 * the pass. A failed record stays pending, or the tracking outbox
 	 * dead-letters it. A tracking outbox returns the record when its
-	 * redelivery delay ends. A plain outbox returns it at the next cycle.
+	 * redelivery delay ends, and the pass delivers it when that occurs
+	 * before the end of the pass. A plain outbox returns it at the next
+	 * cycle.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const pass: DispatchPass = {
 			acknowledged: new Set(),
-			failedSources: new Set(),
+			deliveryFailed: false,
 			failuresInARow: 0,
 		};
 		while (!signal?.aborted) {
@@ -451,7 +454,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				// backoff at attempt 1 instead of inheriting an old streak
 				// (e.g. after the store dead-lettered a poison record).
 				this.consecutiveFailures = 0;
-				return pass.failedSources.size === 0 ? "drained" : "stopped";
+				return pass.deliveryFailed ? "stopped" : "drained";
 			}
 			const repeated = batch.find((record) =>
 				pass.acknowledged.has(record.dispatchId),
@@ -463,12 +466,6 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						new AcknowledgedRecordPendingError(repeated.dispatchId),
 					),
 				);
-				return "stopped";
-			}
-			// No redelivery delay holds back these records, so the failure
-			// backoff of the poll loop is their pace.
-			if (batch.every((record) => failedInThisPass(pass, record))) {
-				this.consecutiveFailures += 1;
 				return "stopped";
 			}
 			const completed = await this.dispatchBatch(batch, pass, signal);
@@ -489,6 +486,9 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		signal?: AbortSignal,
 	): Promise<boolean> {
 		let delivered: OutboxRecord<Evt>[] = [];
+		// The outbox holds back a failed source only from the next poll. The
+		// later records of the source in this batch are already here.
+		const failedSources = new Set<string>();
 		// An abort mid-batch leaves records unpublished; not a failure, but
 		// not a completed batch either.
 		let interrupted = false;
@@ -498,7 +498,12 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				break;
 			}
 			// A delivery past a failed record breaks the order of its source.
-			if (failedInThisPass(pass, record)) continue;
+			if (
+				failedSources.size > 0 &&
+				failedSources.has(encodeAggregateIdentity(record.source))
+			) {
+				continue;
+			}
 			let boundedContext: ExecutionContext | undefined;
 			let failed:
 				| { readonly error: unknown; readonly ownBudgetExpired: boolean }
@@ -528,13 +533,13 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				continue;
 			}
 
-			pass.failedSources.add(encodeAggregateIdentity(record.source));
+			pass.deliveryFailed = true;
 			pass.failuresInARow += 1;
 			// Ack before the failure report, so that the delivered records do
 			// not redeliver when the report fails.
 			const acked = await this.acknowledge(delivered, pass, signal);
 			delivered = [];
-			const reported = await this.reportFailedDelivery(
+			const failedRecord = await this.reportFailedDelivery(
 				record,
 				failed.error,
 				failed.ownBudgetExpired,
@@ -542,7 +547,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			);
 			if (
 				!acked ||
-				!reported ||
+				failedRecord === "unreported" ||
 				this.trackingOutbox === undefined ||
 				pass.failuresInARow >= FAILURES_IN_A_ROW_THAT_END_A_PASS
 			) {
@@ -551,6 +556,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				// exponential step per cycle as documented.
 				this.consecutiveFailures += 1;
 				return false;
+			}
+			// A dead letter does not hold back its source.
+			if (failedRecord === "pending") {
+				failedSources.add(encodeAggregateIdentity(record.source));
 			}
 		}
 
@@ -610,20 +619,21 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	/**
 	 * Reports one failed delivery to the observers and to a tracking outbox:
 	 * a transient failure as a postponement, each other failure as a failure
-	 * report. Returns `false` when the outbox did not store the report.
+	 * report. Returns the state of the record after the report. The state is
+	 * `"unreported"` when the outbox did not store the report.
 	 */
 	private async reportFailedDelivery(
 		record: OutboxRecord<Evt>,
 		error: unknown,
 		ownBudgetExpired: boolean,
 		signal?: AbortSignal,
-	): Promise<boolean> {
+	): Promise<"pending" | "dead-lettered" | "unreported"> {
 		const assessment = assessDeliveryFailure(error, this.classifyFailure);
 		reportToObserver(() =>
 			this.observers.onDispatchError(error, record, assessment),
 		);
 		const tracking = this.trackingOutbox;
-		if (tracking === undefined) return true;
+		if (tracking === undefined) return "pending";
 		try {
 			// The expiry of the dispatcher's own delivery budget is evidence
 			// against this record, not a transient fault: without an attempt,
@@ -638,7 +648,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 					(context) =>
 						tracking.postpone(record, { redeliveryDelayMs }, context),
 				);
-				return true;
+				return "pending";
 			}
 			const redeliveryDelayMs = this.redeliveryDelayAfter(
 				countOf(record, "attempts"),
@@ -649,17 +659,16 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				(context) =>
 					tracking.markFailed(record, { error, redeliveryDelayMs }, context),
 			);
-			if (deadLetter !== undefined) {
-				reportToObserver(() => this.observers.onDeadLetter(deadLetter));
-			}
-			return true;
+			if (deadLetter === undefined) return "pending";
+			reportToObserver(() => this.observers.onDeadLetter(deadLetter));
+			return "dead-lettered";
 		} catch (reportError) {
 			if (!signal?.aborted) {
 				reportToObserver(() =>
 					this.observers.onDispatchError(reportError, record),
 				);
 			}
-			return false;
+			return "unreported";
 		}
 	}
 }
@@ -692,8 +701,8 @@ function trackingViewOf<Evt extends AnyDomainEvent>(
 interface DispatchPass {
 	/** The ids of the records that the pass acked. */
 	readonly acknowledged: Set<string>;
-	/** The encoded sources that had a failed delivery in the pass. */
-	readonly failedSources: Set<string>;
+	/** Whether a delivery failed in the pass. */
+	deliveryFailed: boolean;
 	/** The failed deliveries after the last delivery of the pass. */
 	failuresInARow: number;
 }
@@ -705,13 +714,6 @@ interface DispatchPass {
  * pass.
  */
 const FAILURES_IN_A_ROW_THAT_END_A_PASS = 2;
-
-function failedInThisPass<Evt extends AnyDomainEvent>(
-	pass: DispatchPass,
-	record: OutboxRecord<Evt>,
-): boolean {
-	return pass.failedSources.has(encodeAggregateIdentity(record.source));
-}
 
 /**
  * The count that grows a delay of the record. Throws when the outbox

@@ -2054,8 +2054,10 @@ The root entry no longer exports `capturePersistenceBaseline`,
     reports a `TypeError` through `onDispatchError` and counts no attempt.
 - With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
   only its source, and a transient failure postpones the record. The pass
-  skips the later records of the source and delivers the records of the
-  other sources. It ends at the second failed delivery in a row. With a
+  skips the later records of the source in the batch and delivers the
+  records of the other sources. After the batch, the outbox holds back the
+  source for the redelivery delay. The pass ends at the second failed
+  delivery in a row. With a
   plain `Outbox`, the first failed delivery ends the pass as before. Check
   these points:
   - After a transient failure, the dispatcher calls `postpone`. The record
@@ -2072,6 +2074,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
     failed delivery must change.
   - `drainOnce` returns `"stopped"` for each pass in which a delivery failed,
     also when the pass delivered every other record.
+  - With `redeliveryDelayMs: 0`, the next poll of the pass returns the failed
+    record, and the pass delivers it again. A record that fails each time
+    gets two attempts in a pass that has no other pending record.
   - After one failed delivery whose record waits for its redelivery delay,
     `run` polls again after `pollIntervalMs`. The failure backoff starts
     after two failed deliveries in a row, and after each failure of the

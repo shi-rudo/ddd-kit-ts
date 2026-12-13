@@ -499,10 +499,13 @@ The dispatcher has a narrow contract:
 - It dispatches sequentially in the order of `getPending`: the commit order
   within each event source.
 - With a tracking outbox, a failed delivery holds back only its source. The
-  pass skips the later records of that source and delivers the records of the
-  other sources. The pass ends at the second failed delivery in a row, so an
-  outage of the sink costs two failed deliveries for each pass. With a plain
-  `Outbox`, the first failed delivery ends the pass.
+  pass skips the later records of that source in the batch and delivers the
+  records of the other sources. After the batch, the outbox holds back the
+  source for the redelivery delay, and the pass delivers each record that a
+  later poll returns. A record that the outbox dead-letters does not hold
+  back its source. The pass ends at the second failed delivery in a row, so
+  an outage of the sink costs two failed deliveries for each pass. With a
+  plain `Outbox`, the first failed delivery ends the pass.
 - With a tracking outbox, it gives each failed delivery a redelivery delay.
   It reports a counted failure with `markFailed` and a transient failure with
   `postpone`. The outbox holds back the record and the later records of its
@@ -516,7 +519,10 @@ The dispatcher has a narrow contract:
   with a plain `Outbox`. One failed delivery whose record waits for its
   redelivery delay is not a failed cycle, and `run()` polls again after
   `pollIntervalMs`. With `redeliveryDelayMs: 0`, no delay holds back the
-  failed record, so the failure backoff is its pace.
+  failed record. The next poll of the pass returns the record, and the pass
+  delivers it again. If no other delivery succeeds between the two failed
+  deliveries, the pass ends, and the failure backoff is the pace of the
+  record.
 - It aborts each sink through its `ExecutionContext` after `deliveryTimeoutMs`
   (30 seconds by default). A sink that ignores the signal cannot keep the
   dispatcher pending, but its foreign I/O can continue as zombie work. With a

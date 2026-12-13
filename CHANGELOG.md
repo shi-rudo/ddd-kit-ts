@@ -361,8 +361,11 @@ immutable. Run one kit version per process during a cutover.
   pace such a record only with a stop of the records of every source.
   `InMemoryOutbox` implements the method.
 - With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
-  only its source. The pass skips the later records of that source and
-  delivers the records of the other sources. The pass ends at the second
+  only its source. The pass skips the later records of that source in the
+  batch and delivers the records of the other sources. After the batch, the
+  outbox holds back the source for the redelivery delay, and the pass
+  delivers each record that a later poll returns. A record that the outbox
+  dead-letters does not hold back its source. The pass ends at the second
   failed delivery in a row, so an outage of the sink costs two failed
   deliveries for each pass. After a transient failure, the dispatcher calls
   `postpone`. The delay of a postponement starts at `redeliveryDelayMs`. It
