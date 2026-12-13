@@ -2,8 +2,10 @@ import { createHash } from "node:crypto";
 import {
 	type AnyDomainEvent,
 	ConcurrencyConflictError,
+	classifyDeliveryFailure,
 	createDomainEvent,
 	createIntegrationMessage,
+	type DeliveryFailureClassifier,
 	DomainError,
 	encodeIntegrationMessage,
 	type IntegrationMessage,
@@ -98,11 +100,12 @@ describe("integrationMessageJobHandler", () => {
 
 	const startWorker = (
 		react: (message: IntegrationMessage, signal: AbortSignal) => Promise<void>,
+		classifyFailure?: DeliveryFailureClassifier,
 	) =>
 		running.boss.work<IntegrationMessageJob>(
 			"notes",
 			{ perJobResults: true, pollingIntervalSeconds: 0.5 },
-			integrationMessageJobHandler(react),
+			integrationMessageJobHandler(react, classifyFailure),
 		);
 
 	const send = (message: IntegrationMessage) =>
@@ -189,13 +192,37 @@ describe("integrationMessageJobHandler", () => {
 		expect(await deadLetters()).toEqual([]);
 	});
 
-	it("moves a job to the dead letter queue after a failure that is not retryable, and makes no further attempt", async () => {
+	it("delivers a job again after a failure that states retryable false and that no classifier calls permanent", async () => {
 		const message = noteWritten("first");
 		let attempts = 0;
-		await startWorker(async () => {
+		await startWorker(async (delivered, signal) => {
 			attempts += 1;
-			throw new DigestClosedError();
+			if (attempts === 1) throw new DigestClosedError();
+			await addToDigest(delivered, signal);
 		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(attempts).toBe(2);
+		expect(await deadLetters()).toEqual([]);
+	});
+
+	it("moves a job to the dead letter queue after a failure that the classifier calls permanent, and makes no further attempt", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(
+			async () => {
+				attempts += 1;
+				throw new DigestClosedError();
+			},
+			(error) =>
+				error instanceof DigestClosedError
+					? "permanent"
+					: classifyDeliveryFailure(error),
+		);
 
 		await send(message);
 
