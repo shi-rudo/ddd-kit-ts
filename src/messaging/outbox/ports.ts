@@ -27,8 +27,9 @@ export interface OutboxRecord<Evt extends AnyDomainEvent>
 	/**
 	 * The token of the claim that returned this record. An adapter whose
 	 * `getPending` claims sets it, with a new token for each claim of a record.
-	 * {@link DispatchTrackingOutbox.markFailed} and
-	 * {@link DispatchTrackingOutbox.postpone} read it.
+	 * {@link DispatchTrackingOutbox.markFailed},
+	 * {@link DispatchTrackingOutbox.postpone}, and
+	 * {@link DispatchTrackingOutbox.moveToDeadLetters} read it.
 	 */
 	claimToken?: string;
 }
@@ -45,7 +46,7 @@ export interface TrackedOutboxRecord<Evt extends AnyDomainEvent>
 	postponements: number;
 }
 
-/** A record that exhausted its delivery attempts; see {@link DispatchTrackingOutbox.deadLetters}. */
+/** A record of the dead-letter set; see {@link DispatchTrackingOutbox.deadLetters}. */
 export interface DeadLetterRecord<Evt extends AnyDomainEvent>
 	extends CommittedDomainEvent<Evt> {
 	dispatchId: string;
@@ -257,10 +258,12 @@ export interface OutboxPostponement {
  * inspection. Below the ceiling, the implementation holds back a failed
  * record for the redelivery delay of the report. A dispatcher that must
  * not count a failure against the ceiling reports it via {@link postpone}:
- * the implementation holds back the record and counts no attempt. After
- * the fix, {@link requeueDeadLetters} returns a record to automatic
- * dispatch. A delivery by hand followed by `markDispatched` also clears a
- * dead-lettered record.
+ * the implementation holds back the record and counts no attempt. A
+ * dispatcher reports a failure that a retry cannot repair via
+ * {@link moveToDeadLetters}: the implementation dead-letters the record
+ * below the ceiling. After the fix, {@link requeueDeadLetters} returns a
+ * record to automatic dispatch. A delivery by hand followed by
+ * `markDispatched` also clears a dead-lettered record.
  *
  * See the outbox guide's dispatcher recipe for the retry-then-dead-letter
  * loop this port shape supports.
@@ -371,10 +374,40 @@ export interface DispatchTrackingOutbox<
 	) => Promise<void>;
 
 	/**
-	 * Records that exhausted their delivery attempts. They no longer
-	 * come back from `getPending`; wire this to durable alerting and
-	 * reconciliation so poison messages surface even if the poller stops
-	 * between this store transition and its immediate observer callback.
+	 * Moves a pending record to the dead-letter set, whatever its attempt
+	 * count. The call counts the failed delivery as one attempt, records the
+	 * error as {@link markFailed} does, and returns the dead-letter record.
+	 * A no-op for unknown, dispatched, and dead-lettered ids: it returns
+	 * `undefined`.
+	 *
+	 * Without this method, a dispatcher has one answer to a failure that a
+	 * retry cannot repair, such as a payload that the receiver rejects. Then
+	 * the record waits for a redelivery delay after each failure report, and
+	 * it holds back its source until the attempt ceiling.
+	 *
+	 * Pass the record that `getPending` returned. The claim rules of
+	 * {@link markFailed} apply. An adapter that claims accepts the call only
+	 * with the `claimToken` of the newest claim of the record, and it can
+	 * reject a call without a token. A call for a claim that a later claim or
+	 * a requeue replaced is a no-op. The end of a claim does not replace it.
+	 *
+	 * A dead letter of this call is a dead letter of {@link markFailed}:
+	 * {@link deadLetters} returns it, {@link requeueDeadLetters} returns it
+	 * to pending with a fresh attempt budget, and `markDispatched` clears
+	 * it. The bundled dispatcher always supplies `context`.
+	 */
+	moveToDeadLetters: (
+		record: Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">,
+		failure: Pick<FailedOutboxDelivery, "error">,
+		context?: ExecutionContext,
+	) => Promise<DeadLetterRecord<Evt> | undefined>;
+
+	/**
+	 * The records that exhausted their delivery attempts, and the records
+	 * that {@link moveToDeadLetters} moved. They no longer come back from
+	 * `getPending`; wire this to durable alerting and reconciliation so
+	 * poison messages surface even if the poller stops between this store
+	 * transition and its immediate observer callback.
 	 */
 	deadLetters: () => Promise<ReadonlyArray<DeadLetterRecord<Evt>>>;
 
@@ -410,10 +443,11 @@ export interface DispatchTrackingOutbox<
  * tracking protocol and then be fed `(record, failure)` arguments it never
  * asked for. The check leaves out `requeueDeadLetters`, which the dispatcher
  * does not call: an adapter without it must not lose its bounded retries. The
- * contract suite names that gap. The check leaves out `postpone` too: a
- * tracking adapter without it must not read as a plain outbox and lose its
- * bounded retries without an error. The dispatcher rejects that adapter at
- * construction. Internal plumbing, not exported from the package entries.
+ * contract suite names that gap. The check leaves out `postpone` and
+ * `moveToDeadLetters` too: a tracking adapter without one of them must not
+ * read as a plain outbox and lose its bounded retries without an error. The
+ * dispatcher rejects that adapter at construction. Internal plumbing, not
+ * exported from the package entries.
  */
 export function isDispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx>(
 	outbox: Outbox<Evt, TCtx> | DispatchTrackingOutbox<Evt, TCtx>,

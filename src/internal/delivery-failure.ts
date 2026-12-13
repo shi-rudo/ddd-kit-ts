@@ -44,20 +44,26 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<unknown> = new Set([
 /**
  * Default delivery classification. The nearest error in the cause chain that
  * carries a `retryable` marker, a connection code of the platform, or the
- * name of a native `TimeoutError` decides. So a wrapper that marks a failure
- * permanent wins over a retryable cause. `retryable: false` is permanent,
- * also on an error with a connection code. `retryable: true`, a
+ * name of a native `TimeoutError` decides. `retryable: true`, a
  * `TimeoutError`, and the connection codes `ECONNREFUSED`, `ECONNRESET`,
  * `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`, `EHOSTUNREACH`, and `ENETUNREACH` are
- * transient. Unmapped errors stay unknown and use the shell's safe accounting
- * default.
+ * transient. `retryable: false` is unknown, also on an error with a
+ * connection code. So a wrapper with `retryable: false` wins over a
+ * retryable cause, and the failure counts an attempt. Unmapped errors are
+ * unknown too.
+ *
+ * The rule never answers permanent. `retryable: false` states that the error
+ * knows no safe retry. It does not state that each later attempt fails. Only
+ * a custom classifier knows the failures that no retry can repair.
  */
-export function classifyDeliveryFailure(error: unknown): DeliveryFailureKind {
+export function classifyDeliveryFailure(
+	error: unknown,
+): Exclude<DeliveryFailureKind, "permanent"> {
 	const decisive = findInCauseChain(error, isDecisiveFailure) as
 		| FailureMarkers
 		| undefined;
-	if (decisive === undefined) return "unknown";
-	return decisive.retryable === false ? "permanent" : "transient";
+	if (decisive === undefined || decisive.retryable === false) return "unknown";
+	return "transient";
 }
 
 function isDecisiveFailure(node: unknown): boolean {

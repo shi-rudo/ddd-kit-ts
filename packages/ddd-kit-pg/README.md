@@ -200,14 +200,19 @@ keeps the count of the postponements of a record. With `claim`, a
 postponement also ends the claim of the record. A record whose dispatcher
 stops before the report or the postponement waits for the end of its lease.
 
+`moveToDeadLetters` moves a pending record to the dead letters, whatever its
+attempt count, and counts one attempt. The dispatcher calls it after a
+permanent failure.
+
 Each claim gives its record a new `claimToken`. `markFailed` counts a failure
 only for the newest claim of a record. So a dispatcher whose delivery outlasted
 its lease cannot dead-letter a record that another dispatcher holds. A requeue
 ends the claim of a record, so a late failure report does not count against the
 fresh attempts. A requeue also ends the redelivery delay. `postpone` follows
-the same rules for the claim and for its arguments. Pass `markFailed` the
-record that `getPending` returned. A report without a string `dispatchId`
-throws a `TypeError`. With `claim`, a report without a `claimToken` throws a
+the same rules for the claim and for its arguments. `moveToDeadLetters`
+follows the same rules for the claim and for the `dispatchId`. Pass
+`markFailed` the record that `getPending` returned. A report without a string
+`dispatchId` throws a `TypeError`. With `claim`, a report without a `claimToken` throws a
 `TypeError` too. A report whose `redeliveryDelayMs` is not a finite number of at least `0`
 throws a `RangeError`. A rejected report counts no attempt.
 

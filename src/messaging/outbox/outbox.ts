@@ -155,10 +155,12 @@ type DispatchedEventReceipt = {
  * exposed by `deadLetters()`. Below the ceiling, `getPending` holds back the
  * record and the later records of its source until the redelivery delay of
  * the report ends. `postpone` holds back a record in the same way and
- * counts a postponement, not an attempt. `requeueDeadLetters` returns a
- * record to its commit-order place with a fresh attempts budget (the
- * operator-facing inverse of `deadLetters()`); `markDispatched` acks
- * pending AND dead-lettered records (manual redelivery then ack).
+ * counts a postponement, not an attempt. `moveToDeadLetters` counts an
+ * attempt and moves the record to the dead-letter set below the ceiling.
+ * `requeueDeadLetters` returns a record to its commit-order place with a
+ * fresh attempts budget (the operator-facing inverse of `deadLetters()`);
+ * `markDispatched` acks pending AND dead-lettered records (manual
+ * redelivery then ack).
  * To link future eventful commits, the implementation also retains one
  * source cursor per qualified aggregate after dispatch. `endEventSources`
  * marks the cursor of a removed aggregate as ended, and a new event of that
@@ -868,18 +870,39 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		// no attempt.
 		const deliverableAt =
 			redeliveryDelayMs === 0 ? undefined : this.now() + redeliveryDelayMs;
-		const { error } = failure;
-		record.attempts += 1;
-		record.lastError =
-			error instanceof Error ? error.message : String(error ?? "unknown");
+		countFailedDelivery(record, failure.error);
 		if (record.attempts >= this.maxDeliveryAttempts) {
-			this.pending.delete(dispatchId);
-			this.forgetCommittedVersion(dispatchId);
-			this.dead.set(dispatchId, record);
-			return deadLetterRecord(record);
+			return this.deadLetter(record);
 		}
 		record.deliverableAt = deliverableAt;
 		return undefined;
+	}
+
+	async moveToDeadLetters(
+		{ dispatchId }: Pick<OutboxRecord<Evt>, "dispatchId">,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<Evt> | undefined> {
+		// An unknown id is a legal no-op, so a call without an id must not
+		// pass as one.
+		if (typeof dispatchId !== "string") {
+			throw new TypeError(
+				"InMemoryOutbox: the move to the dead letters has no string dispatchId. Pass the record that getPending returned.",
+			);
+		}
+		const record = this.pending.get(dispatchId);
+		if (!record) return undefined;
+		// A caller without types can pass no failure at all.
+		const error = (failure as Pick<FailedOutboxDelivery, "error"> | undefined)
+			?.error;
+		countFailedDelivery(record, error);
+		return this.deadLetter(record);
+	}
+
+	private deadLetter(record: TrackedRecord<Evt>): DeadLetterRecord<Evt> {
+		this.pending.delete(record.dispatchId);
+		this.forgetCommittedVersion(record.dispatchId);
+		this.dead.set(record.dispatchId, record);
+		return deadLetterRecord(record);
 	}
 
 	async postpone(
@@ -946,6 +969,15 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 			),
 		);
 	}
+}
+
+function countFailedDelivery<Evt extends AnyDomainEvent>(
+	record: TrackedRecord<Evt>,
+	error: unknown,
+): void {
+	record.attempts += 1;
+	record.lastError =
+		error instanceof Error ? error.message : String(error ?? "unknown");
 }
 
 /** The public view of a dead letter, without the bookkeeping of the adapter. */

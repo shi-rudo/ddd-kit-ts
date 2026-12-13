@@ -13,8 +13,8 @@ input. The store never runs your code. Firing a deadline means handing you a
 record, nothing more.
 
 This page shows the wiring. The port itself is small: `schedule` and `cancel`
-on the write side, `due`, `markDelivered`, `markFailed`, `postpone`, and
-`deadLetters` on the poll side.
+on the write side, `due`, `markDelivered`, `markFailed`, `postpone`,
+`moveToDeadLetters`, and `deadLetters` on the poll side.
 
 ## Scheduling belongs in the write transaction
 
@@ -133,11 +133,14 @@ Worker shutdown is different: it aborts a never-settling handler, leaves the
 deadline pending, and does not consume the poison-message ceiling.
 
 `classifyFailure` uses the same policy as the outbox dispatcher. Return
-`"transient"`, `"permanent"`, or `"unknown"`; permanent and unknown failures
-consume attempts. Without a custom classifier, the nearest marker in the
+`"transient"`, `"permanent"`, or `"unknown"`. An unknown failure consumes one
+attempt. After a permanent failure, the processor calls `moveToDeadLetters`,
+and the deadline is a dead letter at once, whatever its attempt count.
+Without a custom classifier, the nearest marker in the
 cause chain decides: native `TimeoutError`, `retryable: true`, and a
-connection code of the platform such as `ECONNREFUSED` are transient,
-`retryable: false` is permanent, and unmapped errors are unknown. The
+connection code of the platform such as `ECONNREFUSED` are transient.
+`retryable: false` and unmapped errors are unknown. The default rule never
+answers `"permanent"`. The
 [outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) lists the
 connection codes, and it shows how to classify the errors of a client library.
 `classifyDeliveryFailure` is this default rule. A custom classifier calls it
@@ -149,19 +152,22 @@ classifier failure in its optional third argument.
 A transient failure consumes no attempt. So a deadline that fails as transient
 each time stays pending and never reaches the dead letters. If a failure can
 stay with one deadline for good, let `classifyFailure` report it as
-`"permanent"` or `"unknown"`.
+`"permanent"` or `"unknown"`. Return `"permanent"` only for a failure that no
+retry can repair, because the deadline gets no second attempt.
 
 The processor postpones a deadline after a transient failure too. So after a
 long outage, a deadline waits for the end of its postponement, which is at
 most `maxRedeliveryDelayMs`.
 
 The default `storageTimeoutMs` is also 30 seconds. `due`, `markDelivered`,
-`markFailed`, and `postpone` receive an `ExecutionContext`; adapters must honor
+`markFailed`, `postpone`, and `moveToDeadLetters` receive an
+`ExecutionContext`; adapters must honor
 its signal or a native deadline. A timeout only bounds the processor's wait, so
 the outcome of a store write is unknown. `markDelivered` must remain idempotent
 when a late completion arrives. A late `markFailed` may count its original
 handler attempt; it must no-op if the incarnation was delivered or replaced in
-the meantime. The same holds for a late `postpone`.
+the meantime. The same holds for a late `postpone` and a late
+`moveToDeadLetters`.
 The processor never resubmits the same timed-out store call.
 
 For cron triggers and serverless runtimes, call `processor.drainOnce()` per
@@ -181,7 +187,9 @@ Deadlines carry no ordering obligation between addresses, so a handler that
 throws does not stop the pass. The processor reports a failure that counts via
 `markFailed` (bounded retries, then the dead-letter set). If the deadline
 stays pending, the processor then calls `postpone`: `due` does not return the
-deadline again before the redelivery delay passes. The neighbors keep flowing
+deadline again before the redelivery delay passes. It reports a permanent
+failure via `moveToDeadLetters`, and no redelivery follows. The neighbors
+keep flowing
 in the same pass, acknowledged together in one `markDelivered` call. So a
 deadline that keeps failing delays only itself, also when a full batch of such
 deadlines is due. A pass delivers each deadline at most one time.
@@ -218,13 +226,14 @@ seconds. With the defaults, a healthy deadline waits up to 5 minutes during
 the first hour, and less than 30 seconds after that. To shorten the first
 phase, lower `deliveryTimeoutMs`, which is the upper limit of `T`. Let
 `classifyFailure` report a failure that cannot heal as `"permanent"`, so that
-the deadline reaches the dead-letter set.
+the deadline moves to the dead-letter set at its first failed delivery.
 
 A failure that counts needs two store writes. If the process stops between
 them, the attempt is counted and the deadline is due again at once.
 
-A store write failure is different. A failed `markDelivered`, `markFailed`, or
-`postpone` signals the store's write path, not a poison record. It ends the
+A store write failure is different. A failed `markDelivered`, `markFailed`,
+`postpone`, or `moveToDeadLetters` signals the store's write path, not a
+poison record. It ends the
 pass instead of re-running every remaining handler against a dead write path,
 and the handled-but-unacked deadlines redeliver later as the documented
 duplicates.
@@ -261,7 +270,8 @@ already covers it.
 `deadLetters()` is the set to wire into durable alerting. A growing dead-letter
 set means processes that stopped waking up. The required `onDeadLetter`
 observer gives an immediate signal from the exact ceiling-crossing
-`markFailed` call, but it is best-effort: the poller can stop after the store
+`markFailed` call and from each `moveToDeadLetters` call that returns a dead
+letter. The signal is best-effort: the poller can stop after the store
 commits the transition and before the callback runs. Reconcile by polling the
 store; observer throws and rejected promises are neutralized so monitoring
 cannot change delivery state.
@@ -269,8 +279,8 @@ cannot change delivery state.
 Run one logical processor per store unless your adapter's `due` claims
 records for competing pollers; the same rule as the outbox dispatcher. And
 the port stays open: if your runtime already has a delivery loop, poll
-`due`/`markDelivered`/`markFailed`/`postpone` yourself; the processor is convenience,
-not a requirement.
+`due`/`markDelivered`/`markFailed`/`postpone`/`moveToDeadLetters` yourself;
+the processor is convenience, not a requirement.
 
 ## What this deliberately is not
 

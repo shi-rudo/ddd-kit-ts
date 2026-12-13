@@ -57,10 +57,11 @@ interface StoredDeadline<TPayload> {
  * the transaction rescheduled or cancelled, it returns the committed
  * deadline as it was at the first write of the transaction. A failure report
  * against that deadline counts its attempts. At the ceiling, `due` stops
- * returning it until the transaction ends. A rollback also undoes an
- * acknowledgement, a failure report, or a postponement that a processor made
- * while the transaction was open. The processor then delivers that deadline
- * again. For production, prove the transactional half
+ * returning it until the transaction ends. A move to the dead letters has
+ * that effect below the ceiling. A rollback also undoes an acknowledgement,
+ * a failure report, a postponement, or a move to the dead letters that a
+ * processor made while the transaction was open. The processor then
+ * delivers that deadline again. For production, prove the transactional half
  * of the contract with `createDeadlineStoreContractTests` and its rollback
  * capability.
  *
@@ -262,37 +263,54 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		deliveryId: string,
 		error?: unknown,
 	): Promise<DeadLetterDeadline<TPayload> | undefined> {
-		for (const [key, deadline] of this.pending) {
-			if (deadline.deliveryId !== deliveryId) continue;
-			deadline.attempts += 1;
-			// An errorless report must not erase an earlier recorded reason.
-			if (error !== undefined) deadline.lastError = String(error);
-			if (deadline.attempts >= this.maxDeliveryAttempts) {
-				this.pending.delete(key);
-				this.dead.set(deadline.deliveryId, deadline);
-				return toDeadLetter(deadline);
-			}
+		const deadline = this.countFailedDelivery(deliveryId, error);
+		if (deadline === undefined) return undefined;
+		if (deadline.attempts < this.maxDeliveryAttempts) return undefined;
+		return this.deadLetter(deadline);
+	}
+
+	async moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<TPayload> | undefined> {
+		const deadline = this.countFailedDelivery(deliveryId, error);
+		return deadline === undefined ? undefined : this.deadLetter(deadline);
+	}
+
+	/**
+	 * Counts one attempt for the pending deadline with this delivery id, or
+	 * for the committed deadline that the open transaction wrote over.
+	 * Returns `undefined` for an unknown, delivered, replaced, or
+	 * dead-lettered id: a late call must not resurrect or advance anything.
+	 */
+	private countFailedDelivery(
+		deliveryId: string,
+		error: unknown,
+	): StoredDeadline<TPayload> | undefined {
+		const deadline =
+			this.pendingByDeliveryId(deliveryId) ??
+			this.committedVersionByDeliveryId(deliveryId);
+		if (deadline === undefined) return undefined;
+		deadline.attempts += 1;
+		// A call without an error must not erase an earlier recorded reason.
+		if (error !== undefined) deadline.lastError = String(error);
+		return deadline;
+	}
+
+	private deadLetter(
+		deadline: StoredDeadline<TPayload>,
+	): DeadLetterDeadline<TPayload> | undefined {
+		const deadlineAddress = address(deadline.processName, deadline.key);
+		if (this.pending.get(deadlineAddress) !== deadline) {
+			// The open transaction wrote over this deadline, and it decides
+			// whether the deadline still exists. So `due` only stops returning
+			// the deadline until the transaction ends.
+			this.committedVersions?.set(deadlineAddress, undefined);
 			return undefined;
 		}
-		const committedAddress = this.committedVersionAddress(deliveryId);
-		const committed =
-			committedAddress === undefined
-				? undefined
-				: this.committedVersions?.get(committedAddress);
-		if (committedAddress !== undefined && committed !== undefined) {
-			// The open transaction decides whether this deadline still exists,
-			// so the report only counts. At the ceiling, `due` stops returning
-			// it until the transaction ends.
-			committed.attempts += 1;
-			if (error !== undefined) committed.lastError = String(error);
-			if (committed.attempts >= this.maxDeliveryAttempts) {
-				this.committedVersions?.set(committedAddress, undefined);
-			}
-			return undefined;
-		}
-		// Unknown, delivered, replaced, or already dead-lettered: a late
-		// report must not resurrect or advance anything.
-		return undefined;
+		this.pending.delete(deadlineAddress);
+		this.dead.set(deadline.deliveryId, deadline);
+		return toDeadLetter(deadline);
 	}
 
 	async postpone(deliveryId: string, until: Date): Promise<void> {

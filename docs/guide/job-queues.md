@@ -35,7 +35,7 @@ needs one thing from your transaction handle: a method
 | The order of the events of one aggregate | The kit: the outbox and `OutboxDispatcher` |
 | The envelope of a message and its codec | The kit: `IntegrationMessage` |
 | One commit for each message | The kit: `withIdempotentCommit` and `IdempotentUnitOfWork` |
-| The decision between a retry and a dead letter | The kit: `classifyDeliveryFailure` |
+| The decision between a retry and a dead letter | The kit: `DeliveryFailureClassifier` |
 | The deadlines of a process | The kit: `DeadlineStore` and `DeadlineProcessor` |
 
 The two meet at six joints:
@@ -255,7 +255,8 @@ job, runs the use case, and tells pg-boss the result:
 <<< ../../packages/ddd-kit-pg/test/pg-boss/integration-message-job-handler.ts#integration-message-job-handler{ts}
 
 The queue has a dead letter queue, and the worker has the option
-`perJobResults: true`:
+`perJobResults: true`. The classifier names `DigestClosedError`, a failure of
+the use case that no retry can repair:
 
 ```ts
 await boss.createQueue("notes-dead");
@@ -264,7 +265,11 @@ await boss.createQueue("notes", { deadLetter: "notes-dead", retryLimit: 2 });
 await boss.work<IntegrationMessageJob>(
   "notes",
   { perJobResults: true },
-  integrationMessageJobHandler(addToDigest),
+  integrationMessageJobHandler(addToDigest, (error) =>
+    error instanceof DigestClosedError
+      ? "permanent"
+      : classifyDeliveryFailure(error),
+  ),
 );
 ```
 
@@ -282,11 +287,18 @@ Test file:
   The fingerprint is a hash of the payload. A use case that works with
   repositories uses `IdempotentUnitOfWork` with the same key and fingerprint;
   see [With a unit of work](./idempotency.md#with-a-unit-of-work).
-- **`classifyDeliveryFailure` decides the answer.** A permanent failure
-  answers `deadletter`: pg-boss fails the job, copies it to the dead letter
-  queue, and makes no further attempt. Each other failure answers `failed`,
-  and pg-boss delivers the job again. A job that holds no valid message fails
-  with the code `INVALID_INTEGRATION_MESSAGE`, which is permanent.
+- **A classifier decides the answer.** The handler takes a
+  `DeliveryFailureClassifier`, as `OutboxDispatcher` does. A permanent
+  failure answers `deadletter`: pg-boss fails the job, copies it to the dead
+  letter queue, and makes no further attempt. Each other failure answers
+  `failed`, and pg-boss delivers the job again. If the classifier throws,
+  the job answers `failed`, and its output holds the failure and the error
+  of the classifier.
+- **The default rule never answers permanent.** `classifyDeliveryFailure`
+  reads `retryable: false` as unknown. So pass a classifier that names the
+  failures that no retry can repair, and let it give each other error to
+  `classifyDeliveryFailure`. A job that holds no valid message always
+  answers `deadletter`, with the code `INVALID_INTEGRATION_MESSAGE`.
 - **The queue needs a dead letter queue.** Without one, the answer
   `deadletter` only fails the job.
 - **Each retry counts.** `OutboxDispatcher` does not count a transient failure

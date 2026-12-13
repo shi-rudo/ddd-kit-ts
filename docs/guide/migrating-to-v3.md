@@ -1661,7 +1661,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   your adapter if a slow sink reaches the dead letter too early.
 - The default delivery classifier takes the nearest `retryable` marker in the
   cause chain. An outer `retryable: false` over a retryable cause now counts
-  as permanent. In rc.15 the deeper `retryable: true` won.
+  an attempt. In rc.15 the deeper `retryable: true` won.
 - `routeEventsToCommandOutbox` drops an invalid `traceparent` or
   `tracestate` instead of throwing `InvalidCommandMessageError`. A kept
   `tracestate` is stored without empty list-members and their white space.
@@ -2034,6 +2034,22 @@ The root entry no longer exports `capturePersistenceBaseline`,
 
   The outbox contract suite has a test for each rule, and it names an adapter
   without `postpone`.
+- `DispatchTrackingOutbox` has the new required method
+  `moveToDeadLetters(record, { error }, context?)`. A custom tracking adapter
+  does not compile until it has the method. Make these changes:
+  - Move a pending record to the dead-letter set, whatever its attempt count.
+    Add 1 to the attempt count, record the error as `markFailed` does, and
+    return the dead-letter record. A SQL adapter can use the statement of
+    `markFailed` without the test of the attempt ceiling.
+  - For an id that is not pending, do nothing and return `undefined`.
+  - If the adapter claims its records, accept the call only with the
+    `claimToken` of the newest claim of the record, as `markFailed` does.
+  - Make sure that `deadLetters`, `requeueDeadLetters`, and `markDispatched`
+    make no difference between this dead letter and a dead letter of
+    `markFailed`.
+
+  The outbox contract suite has a test for each rule, and it names an adapter
+  without `moveToDeadLetters`.
 - `OutboxDispatcher` passes a redelivery delay with each failure report. The
   new option `redeliveryDelayMs` (default 1 second) is the delay after the
   first counted failure of a record. The delay doubles for each earlier
@@ -2088,6 +2104,17 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A tracking outbox must return `postponements` on each pending record.
     Without a valid count, the dispatcher reports a `TypeError` through
     `onDispatchError` and postpones nothing.
+- With a tracking outbox, `OutboxDispatcher` moves a record to the dead
+  letters at its first permanent failure. It calls `moveToDeadLetters`, and
+  the later records of the source flow in the same batch. Before, the record
+  got each attempt up to the attempt ceiling. Check these points:
+  - A failure is permanent only when `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it. Return
+    `"permanent"` only for a failure that no retry can repair.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `moveToDeadLetters`. Without it, the constructor throws a `TypeError`.
+  - A test that expects more than one delivery of a record with a permanent
+    failure must change.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. The compiler reports
   a custom tracking adapter whose `getPending` declares `OutboxRecord` as
@@ -2103,6 +2130,17 @@ The root entry no longer exports `capturePersistenceBaseline`,
     count 10, or set the option.
   - An alert on dead letters fires later than before. If you need the dead
     letter earlier, set `maxDeliveryAttempts` or the redelivery delay options.
+- `classifyDeliveryFailure`, the default of `classifyFailure`, returns
+  `"unknown"` for an error whose nearest marker in the cause chain is
+  `retryable: false`. Before, it returned `"permanent"`. The failure counts
+  one attempt as before. Check these points:
+  - An observer that reads the kind `"permanent"` from the default classifier
+    now gets `"unknown"`.
+  - The return type no longer has `"permanent"`. Code that compares the
+    result of `classifyDeliveryFailure` with `"permanent"` does not compile.
+    Name the failures that no retry can repair in that code.
+  - If a failure with `retryable: false` must move work to the dead letters
+    at once, return `"permanent"` for it in `classifyFailure`.
 - `classifyDeliveryFailure`, the default of `classifyFailure`, reads seven
   connection codes of the platform as transient: `ECONNREFUSED`,
   `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`, `EHOSTUNREACH`, and
@@ -2145,3 +2183,27 @@ The root entry no longer exports `capturePersistenceBaseline`,
   ends the pass at once, as a failed acknowledgement does. A deadline that
   fails as transient each time stays pending for good, so let
   `classifyFailure` report a failure that cannot heal as `"permanent"`.
+- `DeadlineStore` has the new required method
+  `moveToDeadLetters(deliveryId, error?, context?)`. A custom adapter does
+  not compile until it has the method. Make these changes:
+  - Move a pending incarnation to the dead-letter set, whatever its attempt
+    count. Add 1 to the attempt count, record the error as `markFailed` does,
+    keep the postponement count, and return the dead-letter record. A SQL
+    adapter can use the statement of `markFailed` without the test of the
+    attempt ceiling.
+  - For an unknown, delivered, replaced, or dead-lettered id, do nothing and
+    return `undefined`.
+
+  The deadline contract suite has a test for each rule.
+- `DeadlineProcessor` moves a deadline to the dead letters at its first
+  permanent failure. It calls `moveToDeadLetters`, and `onDeadLetter` gets
+  the dead letter. Before, the deadline got each attempt up to the attempt
+  ceiling. Check these points:
+  - A failure is permanent only when `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it. Return
+    `"permanent"` only for a failure that no retry can repair.
+  - The constructor throws a `TypeError` when the store lacks `due`,
+    `markDelivered`, `markFailed`, `postpone`, or `moveToDeadLetters`. Make
+    sure that each wrapper of a store forwards these methods.
+  - A test that expects more than one delivery of a deadline with a
+    permanent failure must change.

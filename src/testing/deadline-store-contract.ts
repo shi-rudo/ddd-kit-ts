@@ -605,6 +605,221 @@ export function createDeadlineStoreContractTests(
 				);
 			}),
 		},
+		{
+			name: "moveToDeadLetters dead-letters a deadline below the attempt ceiling, with one more attempt",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				const transition = await env.store.moveToDeadLetters(
+					polled.deliveryId,
+					new Error("rejected"),
+				);
+
+				assertEqual(
+					transition?.deliveryId,
+					polled.deliveryId,
+					"moveToDeadLetters must return the dead-letter record of a pending incarnation, whatever its attempt count",
+				);
+				assertEqual(
+					transition?.attempts,
+					1,
+					"moveToDeadLetters must count the failed delivery as one attempt",
+				);
+				assert(
+					!(await env.store.due(at(T2), 10)).some(
+						(d) => d.deliveryId === polled.deliveryId,
+					),
+					"a deadline that moveToDeadLetters dead-lettered must stop coming back",
+				);
+				const dead = await env.store.deadLetters();
+				assert(
+					dead.length === 1 &&
+						dead[0]?.deliveryId === polled.deliveryId &&
+						dead[0]?.attempts === 1,
+					"the deadline must appear in deadLetters() with its attempt count",
+				);
+				assert(
+					dead[0]?.lastError?.includes("rejected") === true,
+					`the dead letter must record the reason "rejected", got ${String(dead[0]?.lastError)}`,
+				);
+			}),
+		},
+		{
+			name: "moveToDeadLetters counts on top of the attempts of earlier failure reports",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.markFailed(polled.deliveryId, new Error("boom"));
+
+				const transition = await env.store.moveToDeadLetters(
+					polled.deliveryId,
+					new Error("rejected"),
+				);
+
+				assertEqual(
+					transition?.attempts,
+					2,
+					"moveToDeadLetters must add one attempt to the attempts that the store counted before",
+				);
+				assertEqual(
+					(await env.store.deadLetters())[0]?.attempts,
+					2,
+					"deadLetters() must return the same attempt count",
+				);
+			}),
+		},
+		{
+			name: "moveToDeadLetters without an error keeps the reason of an earlier failure report",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.markFailed(polled.deliveryId, new Error("broker down"));
+
+				await env.store.moveToDeadLetters(polled.deliveryId);
+
+				const [dead] = await env.store.deadLetters();
+				assert(
+					dead?.lastError?.includes("broker down") === true,
+					`a move without an error must not replace the recorded reason "broker down", got ${String(dead?.lastError)}`,
+				);
+			}),
+		},
+		{
+			name: "moveToDeadLetters of an unknown, delivered, or dead-lettered incarnation changes nothing",
+			run: inEnv(async (env) => {
+				await env.run(async () => {
+					await env.store.schedule({
+						processName: "s",
+						key: "delivered",
+						dueAt: at(T0),
+						payload: { kind: "delivered" },
+					});
+					await env.store.schedule({
+						processName: "s",
+						key: "dead",
+						dueAt: at(T0),
+						payload: { kind: "dead" },
+					});
+				});
+				const polled = await env.store.due(at(T0), 10);
+				const delivered = polled.find((d) => d.key === "delivered");
+				const dead = polled.find((d) => d.key === "dead");
+				assert(
+					delivered !== undefined && dead !== undefined,
+					"expected both deadlines to be due",
+				);
+				await env.store.markDelivered([delivered.deliveryId]);
+				await env.store.moveToDeadLetters(dead.deliveryId, new Error("boom"));
+
+				const ofUnknown = await env.store.moveToDeadLetters(
+					"no-such-id",
+					new Error("late"),
+				);
+				const ofDelivered = await env.store.moveToDeadLetters(
+					delivered.deliveryId,
+					new Error("late"),
+				);
+				const ofDeadLettered = await env.store.moveToDeadLetters(
+					dead.deliveryId,
+					new Error("late"),
+				);
+
+				assertEqual(
+					ofUnknown,
+					undefined,
+					"a move of an unknown incarnation must return undefined",
+				);
+				assertEqual(
+					ofDelivered,
+					undefined,
+					"a move of a delivered incarnation must return undefined",
+				);
+				assertEqual(
+					ofDeadLettered,
+					undefined,
+					"a second move must not repeat the dead-letter transition",
+				);
+				const deadLetters = await env.store.deadLetters();
+				assert(
+					deadLetters.length === 1 &&
+						deadLetters[0]?.deliveryId === dead.deliveryId &&
+						deadLetters[0]?.attempts === 1,
+					"a late move must change neither the dead-letter set nor an attempt count",
+				);
+			}),
+		},
+		gatedContractTest(claimExpiryGate, {
+			name: "moveToDeadLetters of a replaced incarnation does not dead-letter its successor",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "first", step: 1 },
+					}),
+				);
+				const [first] = await env.store.due(at(T0), 10);
+				assert(first !== undefined, "expected the first incarnation");
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "second", step: 2 },
+					}),
+				);
+
+				const transition = await env.store.moveToDeadLetters(
+					first.deliveryId,
+					new Error("rejected"),
+				);
+				await expireClaims(env);
+
+				assertEqual(
+					transition,
+					undefined,
+					"a move of a replaced incarnation must return undefined",
+				);
+				const [successor] = await env.store.due(at(T1), 10);
+				assert(
+					successor !== undefined &&
+						deepEqual(successor.payload, { kind: "second", step: 2 }) &&
+						successor.attempts === 0,
+					"a late move of a replaced incarnation must not change the successor",
+				);
+				assertEqual(
+					(await env.store.deadLetters()).length,
+					0,
+					"a late move of a replaced incarnation must not create a dead letter",
+				);
+			}),
+		}),
 		// Each postponement test polls a deadline and polls it again without
 		// an acknowledgement. A claiming adapter holds it back until the
 		// claim expires, so the tests end the claims before each re-poll.
@@ -758,6 +973,38 @@ export function createDeadlineStoreContractTests(
 				);
 			}),
 		}),
+		{
+			name: "moveToDeadLetters keeps the count of postponements in the dead letter",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T0), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.postpone(polled.deliveryId, at(T1));
+
+				const transition = await env.store.moveToDeadLetters(
+					polled.deliveryId,
+					new Error("rejected"),
+				);
+
+				assertEqual(
+					transition?.postponements,
+					1,
+					"the returned dead letter must keep the count of postponements",
+				);
+				assertEqual(
+					(await env.store.deadLetters())[0]?.postponements,
+					1,
+					"deadLetters() must return the same count of postponements",
+				);
+			}),
+		},
 		gatedContractTest(claimExpiryGate, {
 			name: "a postponed deadline rejoins behind a deadline that became due during the postponement",
 			run: inEnv(async (env) => {

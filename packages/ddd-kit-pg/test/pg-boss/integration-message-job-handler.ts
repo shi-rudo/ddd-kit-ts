@@ -1,5 +1,7 @@
 import {
 	classifyDeliveryFailure,
+	type DeliveryFailureClassifier,
+	type DeliveryFailureKind,
 	decodeIntegrationMessage,
 	type IntegrationMessage,
 } from "@shirudo/ddd-kit";
@@ -11,11 +13,17 @@ import type { IntegrationMessageJob } from "./pg-boss-sink";
  * A pg-boss handler that gives the integration message of each job to `react`.
  * Start the worker with the option `perJobResults: true`.
  *
- * A failure that `classifyDeliveryFailure` calls permanent answers
- * `deadletter`, and pg-boss makes no further attempt. A job that holds no valid
- * integration message fails in this way. Each other failure answers `failed`,
- * and pg-boss delivers the job again by the retry options of the queue. The
- * failure is the output of the job.
+ * A job that holds no valid integration message answers `deadletter`, because
+ * a retry does not change the job. A failure of `react` that `classifyFailure`
+ * calls permanent answers `deadletter` too, and pg-boss makes no further
+ * attempt. Each other failure answers `failed`, and pg-boss delivers the job
+ * again by the retry options of the queue. The failure is the output of the
+ * job.
+ *
+ * The default of `classifyFailure` never answers permanent. So pass a
+ * classifier that names the failures of `react` that no retry can repair.
+ * If `classifyFailure` throws, the job answers `failed`, and its output holds
+ * the failure and the error of the classifier.
  *
  * pg-boss can deliver a job more than one time. So `react` must commit its
  * writes one time for each message, for example with `withIdempotentCommit`
@@ -23,25 +31,53 @@ import type { IntegrationMessageJob } from "./pg-boss-sink";
  */
 export function integrationMessageJobHandler(
 	react: (message: IntegrationMessage, signal: AbortSignal) => Promise<void>,
+	classifyFailure: DeliveryFailureClassifier = classifyDeliveryFailure,
 ) {
+	const resultOf = async (
+		job: Job<IntegrationMessageJob>,
+	): Promise<JobResult> => {
+		let message: IntegrationMessage;
+		try {
+			message = decodeIntegrationMessage(job.data.body);
+		} catch (error) {
+			return { id: job.id, status: "deadletter", output: error };
+		}
+		try {
+			await react(message, job.signal);
+			return { id: job.id, status: "completed" };
+		} catch (error) {
+			return failedJob(job, error);
+		}
+	};
+
+	const failedJob = (
+		job: Job<IntegrationMessageJob>,
+		failure: unknown,
+	): JobResult => {
+		let kind: DeliveryFailureKind;
+		try {
+			kind = classifyFailure(failure);
+		} catch (classifierError) {
+			// A handler that rejects fails each job of the batch.
+			return {
+				id: job.id,
+				status: "failed",
+				output: { failure, classifierError },
+			};
+		}
+		return {
+			id: job.id,
+			status: kind === "permanent" ? "deadletter" : "failed",
+			output: failure,
+		};
+	};
+
 	return async (
 		jobs: ReadonlyArray<Job<IntegrationMessageJob>>,
 	): Promise<JobResult[]> => {
 		const results: JobResult[] = [];
 		for (const job of jobs) {
-			try {
-				await react(decodeIntegrationMessage(job.data.body), job.signal);
-				results.push({ id: job.id, status: "completed" });
-			} catch (error) {
-				results.push({
-					id: job.id,
-					status:
-						classifyDeliveryFailure(error) === "permanent"
-							? "deadletter"
-							: "failed",
-					output: error,
-				});
-			}
+			results.push(await resultOf(job));
 		}
 		return results;
 	};

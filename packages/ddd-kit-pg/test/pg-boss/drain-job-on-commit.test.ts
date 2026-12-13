@@ -407,6 +407,8 @@ describe("PgOutbox with a drain job on each commit, in the outbox contract suite
 					outbox.markFailed(record, failure, context),
 				postpone: (record, postponement, context) =>
 					outbox.postpone(record, postponement, context),
+				moveToDeadLetters: (record, failure, context) =>
+					outbox.moveToDeadLetters(record, failure, context),
 				deadLetters: () => outbox.deadLetters(),
 				requeueDeadLetters: (ids, context) =>
 					outbox.requeueDeadLetters(ids, context),

@@ -15,13 +15,19 @@ function failure(
 }
 
 describe("classifyDeliveryFailure", () => {
+	it("treats an error that states retryable false as unknown, so the failure counts and the attempt ceiling applies", () => {
+		const error = failure("rejected", { retryable: false });
+
+		expect(classifyDeliveryFailure(error)).toBe("unknown");
+	});
+
 	it("lets an outer retryable false win over a deeper retryable true", () => {
-		const error = failure("rejected for good", {
+		const error = failure("rejected", {
 			retryable: false,
 			cause: failure("connection reset", { retryable: true }),
 		});
 
-		expect(classifyDeliveryFailure(error)).toBe("permanent");
+		expect(classifyDeliveryFailure(error)).toBe("unknown");
 	});
 
 	it("lets an outer retryable true win over a deeper retryable false", () => {
@@ -87,7 +93,7 @@ describe("classifyDeliveryFailure", () => {
 			cause: failure("write EPIPE", { code: "EPIPE" }),
 		});
 
-		expect(classifyDeliveryFailure(error)).toBe("permanent");
+		expect(classifyDeliveryFailure(error)).toBe("unknown");
 	});
 
 	it("lets retryable false win over a connection code on the same error", () => {
@@ -96,7 +102,7 @@ describe("classifyDeliveryFailure", () => {
 			code: "ECONNRESET",
 		});
 
-		expect(classifyDeliveryFailure(error)).toBe("permanent");
+		expect(classifyDeliveryFailure(error)).toBe("unknown");
 	});
 
 	it("lets an outer connection code win over a deeper retryable false", () => {

@@ -54,6 +54,8 @@ describe("PgDeadlineStore contract suite", () => {
 						pollStore.markFailed(id, error, context),
 					postpone: (id, until, context) =>
 						pollStore.postpone(id, until, context),
+					moveToDeadLetters: (id, error, context) =>
+						pollStore.moveToDeadLetters(id, error, context),
 					deadLetters: () => pollStore.deadLetters(),
 				},
 				run: inTransaction,
@@ -156,6 +158,28 @@ describe("PgDeadlineStore", () => {
 		await database.teardown();
 	});
 
+	it("moves a deadline to the dead letters with an error whose message holds a NUL byte", async () => {
+		const { database, store } = await openStore();
+		await store.schedule({
+			processName: "saga",
+			key: "order-1",
+			dueAt: at,
+			payload: null,
+		});
+		const [due] = await store.due(at, 1);
+
+		const deadLetter = await store.moveToDeadLetters(
+			due?.deliveryId ?? "",
+			new Error("the handler said \u0000"),
+		);
+
+		expect(deadLetter).toMatchObject({
+			attempts: 1,
+			lastError: "Error: the handler said \uFFFD",
+		});
+		await database.teardown();
+	});
+
 	it("moves a deadline to the dead letters at the tenth failure report by default", async () => {
 		const { database, store } = await openStore();
 		await store.schedule({
@@ -244,6 +268,43 @@ describe("PgDeadlineStore", () => {
 		await processor.drainOnce();
 
 		expect(delivered).toEqual([{ kind: "timeout" }]);
+		expect(await store.due(at, 1)).toEqual([]);
+		await database.teardown();
+	});
+
+	it("moves a deadline to the dead letters through DeadlineProcessor at its first permanent failure", async () => {
+		const { database, store } = await openStore();
+		await store.schedule({
+			processName: "saga",
+			key: "order-1",
+			dueAt: at,
+			payload: { kind: "timeout" },
+		});
+		const deadLettered: unknown[] = [];
+		const processor = new DeadlineProcessor<unknown>({
+			store,
+			deliveryTimeoutMs: 5_000,
+			storageTimeoutMs: 5_000,
+			handler: async () => {
+				throw new Error("rejected");
+			},
+			classifyFailure: () => "permanent",
+			observers: {
+				onDeliveryError: () => {},
+				onPollError: () => {},
+				onDeadLetter: (deadline) => {
+					deadLettered.push(deadline);
+				},
+			},
+		});
+
+		await processor.drainOnce();
+
+		const expected = [
+			{ key: "order-1", attempts: 1, lastError: "Error: rejected" },
+		];
+		expect(deadLettered).toMatchObject(expected);
+		expect(await store.deadLetters()).toMatchObject(expected);
 		expect(await store.due(at, 1)).toEqual([]);
 		await database.teardown();
 	});

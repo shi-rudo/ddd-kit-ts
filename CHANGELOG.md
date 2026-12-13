@@ -360,6 +360,19 @@ immutable. Run one kit version per process during a cutover.
   that must not count against the attempt ceiling: a dispatcher was able to
   pace such a record only with a stop of the records of every source.
   `InMemoryOutbox` implements the method.
+- `DispatchTrackingOutbox` has the new required method
+  `moveToDeadLetters(record, { error }, context?)`. The call moves a pending
+  record to the dead-letter set, whatever its attempt count. It counts the
+  failed delivery as one attempt, and it returns the dead-letter record. For
+  an id that is not pending, the call changes nothing. An adapter that claims
+  accepts the call only with the `claimToken` of the newest claim.
+  `deadLetters`, `requeueDeadLetters`, and `markDispatched` make no
+  difference between this dead letter and a dead letter of `markFailed`. The
+  port states these rules, and the outbox contract suite has a test for each
+  rule. Before, the port had one answer to a failure that a retry cannot
+  repair: the record waited for a redelivery delay after each failure report,
+  and it held back its source until the attempt ceiling. `InMemoryOutbox`
+  implements the method.
 - With a tracking outbox, a failed delivery of `OutboxDispatcher` holds back
   only its source. The pass skips the later records of that source in the
   batch and delivers the records of the other sources. After the batch, the
@@ -394,6 +407,21 @@ immutable. Run one kit version per process during a cutover.
     a record.
 
   With a plain `Outbox`, the first failed delivery ends the pass as before.
+- With a tracking outbox, `OutboxDispatcher` moves a record to the dead
+  letters at its first permanent failure. It calls `moveToDeadLetters`, and
+  `onDeadLetter` gets the dead letter. The later records of the source flow
+  in the same batch. Before, a permanent failure was a failure report: with
+  the default ceiling, the dispatcher delivered the record 10 times, and the
+  record held back its source for 511 seconds of redelivery delays. More
+  points:
+  - A failure is permanent only when a custom `classifyFailure` returns
+    `"permanent"`. The default classifier never returns it.
+  - Two permanent failures in a row end the pass, as each two failed
+    deliveries in a row do. As a result, a sink that rejects each record
+    dead-letters two records for each cycle, not the backlog.
+  - The constructor throws a `TypeError` when the outbox has `markFailed`
+    and `deadLetters`, and no `moveToDeadLetters`.
+  - With a plain `Outbox`, nothing changes.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only
@@ -412,8 +440,18 @@ immutable. Run one kit version per process during a cutover.
   failure was unknown and counted against the attempt ceiling. Now it counts
   no attempt. So the work stays pending while the connection fails, and it
   does not become a dead letter. The nearest marker in the cause chain still
-  decides, and `retryable: false` on an error with a connection code is
-  permanent. Each other code stays unknown, also `ENOTFOUND`.
+  decides, and `retryable: false` on an error with a connection code counts
+  an attempt. Each other code stays unknown, also `ENOTFOUND`.
+- `classifyDeliveryFailure` returns `"unknown"` for an error whose nearest
+  marker in the cause chain is `retryable: false`. Before, it returned
+  `"permanent"`. Its return type no longer has `"permanent"`. The failure
+  counts one attempt as before, and the attempt ceiling applies. The marker
+  states that the error knows no safe retry. It does not state that each
+  later attempt fails. Each kit error states `retryable: false` by default,
+  also a `CommitError` or a `RollbackError` whose cause is a lost connection.
+  As a permanent failure, such an error moves work to the dead letters at its
+  first failed delivery. A custom `classifyFailure` names the failures that
+  no retry can repair.
 - `OutboxWriter` and `CommandOutboxWriter` receive the transaction:
   `add(candidates, tx)` and `endEventSources(sources, tx)`. Before, a writer had
   no way to reach the transaction that `withCommit` opened. A writer that ignores
@@ -876,7 +914,10 @@ immutable. Run one kit version per process during a cutover.
   take the processor less often after each failure. The loop keeps the poll
   interval also when a postponement ends while a pass runs. The failure
   backoff of the processor reacts to a failure of the store or of the clock,
-  not to a handler failure.
+  not to a handler failure. After a permanent failure, the processor moves the
+  deadline to the dead letters with `DeadlineStore.moveToDeadLetters`,
+  whatever its attempt count. The constructor of the processor throws a
+  `TypeError` when the store lacks a method that the processor calls.
 - `domainErrorToResult` turns the listed `DomainError` classes into `Err` and
   rethrows everything else.
 - `DUPLICATE_HANDLER_REGISTRATION` names a second handler for one message
@@ -983,7 +1024,7 @@ immutable. Run one kit version per process during a cutover.
 - The default delivery classifier of `OutboxDispatcher` and
   `DeadlineProcessor` takes the nearest `retryable` marker in the cause chain.
   Before, a deeper `retryable: true` won over an outer `retryable: false`, so
-  a wrapper that marked a failure permanent was retried instead.
+  the failure counted no attempt.
 - `OutboxDispatcher` counts the expiry of its own `deliveryTimeoutMs` as a
   failed attempt, as `DeadlineProcessor` already did. Before, the default
   classifier called the timeout transient. A record that made the sink hang

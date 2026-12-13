@@ -396,6 +396,11 @@ this rule by default. The two delivery workers also treat a native
 `TimeoutError` as transient. `RetryingTransactionScope` does not: a timeout
 at the commit leaves the commit outcome unknown.
 
+For the two delivery workers, `retryable: false` is not a permanent failure.
+The failure counts an attempt, and the worker delivers again below the
+attempt ceiling. Only a custom classifier answers permanent. See
+[Dispatch Tracking And Dead Letters](./outbox.md#dispatch-tracking-and-dead-letters).
+
 `CommitError` and `RollbackError` take their marker from their cause; see
 [The commit outcome](./unit-of-work.md#the-commit-outcome).
 

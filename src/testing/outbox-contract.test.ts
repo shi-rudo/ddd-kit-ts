@@ -122,12 +122,19 @@ class OutboxWithoutPostpone extends InMemoryOutbox<TestEvent> {
 		undefined as unknown as InMemoryOutbox<TestEvent>["postpone"];
 }
 
+/** An outbox without the moveToDeadLetters method: the suite must name the gap. */
+class OutboxWithoutMoveToDeadLetters extends InMemoryOutbox<TestEvent> {
+	override moveToDeadLetters =
+		undefined as unknown as InMemoryOutbox<TestEvent>["moveToDeadLetters"];
+}
+
 /**
  * A claiming reference: `getPending` hides each record that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends. It also hides
  * each later record of a source while a claim holds an earlier record. Each
- * claim has a new token, and `markFailed` and `postpone` accept only the
- * newest token of a record. An accepted postponement ends the claim.
+ * claim has a new token, and `markFailed`, `postpone`, and
+ * `moveToDeadLetters` accept only the newest token of a record. An accepted
+ * postponement ends the claim.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	private readonly claimed = new Set<string>();
@@ -166,6 +173,16 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) return;
 		await super.postpone(record, postponement);
 		this.endClaim(record.dispatchId);
+	}
+
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
+			return undefined;
+		}
+		return super.moveToDeadLetters(record, failure);
 	}
 
 	protected endClaim(dispatchId: string): void {
@@ -244,6 +261,48 @@ class OutboxCountingOnlyALiveClaim extends ClaimingInMemoryOutbox {
 	): Promise<DeadLetterRecord<TestEvent> | undefined> {
 		if (!this.isClaimed(record)) return undefined;
 		return super.markFailed(record, failure);
+	}
+}
+
+/** A claiming outbox that accepts the move to the dead letters of a replaced claim. */
+class OutboxAcceptingTheMoveOfAReplacedClaim extends ClaimingInMemoryOutbox {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		return super.moveToDeadLetters(
+			{ ...record, claimToken: this.newestClaimToken(record.dispatchId) },
+			failure,
+		);
+	}
+}
+
+/** A claiming outbox that counts an attempt for the move of a claim that is not the newest. */
+class OutboxCountingTheMoveOfAnOldClaim extends ClaimingInMemoryOutbox {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (this.newestClaimToken(record.dispatchId) !== record.claimToken) {
+			// The method of the reference: it counts for each token.
+			await InMemoryOutbox.prototype.markFailed.call(this, record, {
+				...failure,
+				redeliveryDelayMs: 0,
+			});
+			return undefined;
+		}
+		return super.moveToDeadLetters(record, failure);
+	}
+}
+
+/** A claiming outbox that drops a move to the dead letters after the end of its claim. */
+class OutboxMovingOnlyForALiveClaim extends ClaimingInMemoryOutbox {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		if (!this.isClaimed(record)) return undefined;
+		return super.moveToDeadLetters(record, failure);
 	}
 }
 
@@ -679,6 +738,74 @@ class OutboxRequeuingAtTheTail extends InMemoryOutbox<TestEvent> {
 	}
 }
 
+/** An outbox whose move to the dead letters is a failure report. */
+class OutboxMovingToTheDeadLettersAtTheCeiling extends InMemoryOutbox<TestEvent> {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		return super.markFailed(record, { ...failure, redeliveryDelayMs: 0 });
+	}
+}
+
+/** An outbox that counts no attempt for a move to the dead letters. */
+class OutboxMovingToTheDeadLettersWithoutACount extends InMemoryOutbox<TestEvent> {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		const deadLetter = await super.moveToDeadLetters(record, failure);
+		return deadLetter && { ...deadLetter, attempts: deadLetter.attempts - 1 };
+	}
+}
+
+/** An outbox whose move to the dead letters drops the attempts of the earlier failure reports. */
+class OutboxMovingToTheDeadLettersWithOneAttempt extends InMemoryOutbox<TestEvent> {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		const deadLetter = await super.moveToDeadLetters(record, failure);
+		return deadLetter && { ...deadLetter, attempts: 1 };
+	}
+}
+
+/** An outbox that returns the dead letter again for each later move. */
+class OutboxRepeatingTheMoveToTheDeadLetters extends InMemoryOutbox<TestEvent> {
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		const deadLetters = await this.deadLetters();
+		return (
+			deadLetters.find(
+				(deadLetter) => deadLetter.dispatchId === record.dispatchId,
+			) ?? super.moveToDeadLetters(record, failure)
+		);
+	}
+}
+
+/** An outbox whose requeue ignores a record that a move dead-lettered. */
+class OutboxNotRequeuingAMovedRecord extends InMemoryOutbox<TestEvent> {
+	private readonly movedIds = new Set<string>();
+
+	override async moveToDeadLetters(
+		record: ReportedRecord,
+		failure: Pick<FailedOutboxDelivery, "error">,
+	): Promise<DeadLetterRecord<TestEvent> | undefined> {
+		this.movedIds.add(record.dispatchId);
+		return super.moveToDeadLetters(record, failure);
+	}
+
+	override async requeueDeadLetters(
+		dispatchIds: ReadonlyArray<string>,
+	): Promise<void> {
+		return super.requeueDeadLetters(
+			dispatchIds.filter((id) => !this.movedIds.has(id)),
+		);
+	}
+}
+
 function createInMemoryHarness(
 	createOutbox = () =>
 		new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: MAX_ATTEMPTS }),
@@ -988,6 +1115,22 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(countTest?.run()).rejects.toThrow(/must implement postpone/);
 	});
 
+	it("names a tracking outbox without moveToDeadLetters", async () => {
+		const mutant = createInMemoryHarness(
+			() =>
+				new OutboxWithoutMoveToDeadLetters({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+		);
+		const moveTest = createOutboxContractTests(mutant).find((test) =>
+			test.name.startsWith("moveToDeadLetters dead-letters a pending record"),
+		);
+
+		await expect(moveTest?.run()).rejects.toThrow(
+			/must implement moveToDeadLetters/,
+		);
+	});
+
 	it("the order test accepts a port-legal adapter with short pages", async () => {
 		const shortPages = createInMemoryHarness(
 			() => new OutboxWithShortPages({ maxDeliveryAttempts: MAX_ATTEMPTS }),
@@ -999,10 +1142,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the twenty-five tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the twenty-nine tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 25);
+		expect(plainTests).toHaveLength(tests.length - 29);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 
@@ -1012,13 +1155,14 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const claimingTests = createOutboxContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
 		// Head stability, re-ack non-disturbance, attempts surfacing, the four
-		// tests of a redelivery delay, the failure report and the
-		// postponement for a replaced claim, seven tests of a postponement,
-		// and the requeue of a pending record all re-poll records an earlier
-		// poll returned without resolving them. The failure report after the
-		// end of a claim needs the end of the claim itself.
+		// tests of a redelivery delay, the failure report, the postponement,
+		// and the move to the dead letters for a replaced claim, seven tests
+		// of a postponement, and the requeue of a pending record all re-poll
+		// records an earlier poll returned without resolving them. The failure
+		// report and the move to the dead letters after the end of a claim
+		// need the end of the claim itself.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 18 }, () => "providesClaimExpiry"),
+			Array.from({ length: 20 }, () => "providesClaimExpiry"),
 		);
 	});
 
@@ -1036,10 +1180,11 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const immediateTests = createOutboxContractTests(immediate);
 		const skipped = immediateTests.filter((test) => test.skipped);
 		// A single markFailed dead-letters the record before any re-poll
-		// could observe its counts or its redelivery delay; the other
+		// could observe its counts or its redelivery delay, and before a
+		// move to the dead letters could add to its attempts. The other
 		// tracking tests run.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 7 }, () => "failuresToDeadLetter >= 2"),
+			Array.from({ length: 8 }, () => "failuresToDeadLetter >= 2"),
 		);
 	});
 
@@ -1700,6 +1845,184 @@ describe("the claim tests of a postponement of the outbox contract suite", () =>
 		expect(names).not.toContain(END_OF_CLAIM_TEST);
 		expect(names).not.toContain(REPLACED_CLAIM_TEST);
 		expect(names).not.toContain(REQUEUE_ENDED_CLAIM_TEST);
+	});
+});
+
+describe("the tests of a move to the dead letters of the outbox contract suite", () => {
+	const MOVE_TEST =
+		"moveToDeadLetters dead-letters a pending record below the attempt ceiling and unblocks getPending";
+	const contractTestAgainst = (
+		createOutbox: () => InMemoryOutbox<TestEvent>,
+		name: string,
+	) =>
+		createOutboxContractTests(createInMemoryHarness(createOutbox)).find(
+			(test) => test.name === name,
+		);
+
+	it("reject an outbox that waits for the attempt ceiling", async () => {
+		const moveTest = contractTestAgainst(
+			() =>
+				new OutboxMovingToTheDeadLettersAtTheCeiling({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			MOVE_TEST,
+		);
+
+		await expect(moveTest?.run()).rejects.toThrow(
+			/moveToDeadLetters must return the dead-letter record of a pending record, whatever its attempt count/,
+		);
+	});
+
+	it("reject an outbox that counts no attempt for the failed delivery", async () => {
+		const moveTest = contractTestAgainst(
+			() =>
+				new OutboxMovingToTheDeadLettersWithoutACount({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			MOVE_TEST,
+		);
+
+		await expect(moveTest?.run()).rejects.toThrow(
+			/moveToDeadLetters must count the failed delivery as one attempt/,
+		);
+	});
+
+	it("reject an outbox that drops the attempts of the earlier failure reports", async () => {
+		const countTest = contractTestAgainst(
+			() =>
+				new OutboxMovingToTheDeadLettersWithOneAttempt({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"moveToDeadLetters counts the failed delivery as one attempt on top of the earlier attempts",
+		);
+
+		await expect(countTest?.run()).rejects.toThrow(
+			/moveToDeadLetters must add one attempt to the attempts of the earlier failure reports/,
+		);
+	});
+
+	it("reject an outbox that repeats the dead-letter transition", async () => {
+		const noOpTest = contractTestAgainst(
+			() =>
+				new OutboxRepeatingTheMoveToTheDeadLetters({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"moveToDeadLetters on unknown, dispatched, or dead-lettered ids changes nothing",
+		);
+
+		await expect(noOpTest?.run()).rejects.toThrow(
+			/moveToDeadLetters must not repeat the dead-letter transition/,
+		);
+	});
+
+	it("reject an outbox whose requeue ignores a record that a move dead-lettered", async () => {
+		const requeueTest = contractTestAgainst(
+			() =>
+				new OutboxNotRequeuingAMovedRecord({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			"requeueDeadLetters returns a record that moveToDeadLetters dead-lettered to pending with a fresh attempt budget",
+		);
+
+		await expect(requeueTest?.run()).rejects.toThrow(
+			/a requeued record must leave the dead-letter set/,
+		);
+	});
+});
+
+describe("the claim tests of a move to the dead letters of the outbox contract suite", () => {
+	const REPLACED_CLAIM_TEST =
+		"moveToDeadLetters ignores a call for a claim that a later claim replaced";
+	const REQUEUE_ENDED_CLAIM_TEST =
+		"moveToDeadLetters ignores a call for a claim that a requeue ended";
+	const ENDED_CLAIM_TEST =
+		"moveToDeadLetters dead-letters for the newest claim after the end of that claim";
+	const contractTestAgainst = (
+		createOutbox: () => ClaimingInMemoryOutbox,
+		name: string,
+	) =>
+		createOutboxContractTests(createClaimingInMemoryHarness(createOutbox)).find(
+			(test) => test.name === name,
+		);
+
+	it("reject a claiming outbox that accepts the move of a replaced claim", async () => {
+		const replacedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxAcceptingTheMoveOfAReplacedClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a call for a replaced claim must not dead-letter the record/,
+		);
+	});
+
+	it("reject a claiming outbox that counts an attempt for the move of a replaced claim", async () => {
+		const replacedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxCountingTheMoveOfAnOldClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REPLACED_CLAIM_TEST,
+		);
+
+		await expect(replacedClaimTest?.run()).rejects.toThrow(
+			/a call for a replaced claim must count no attempt/,
+		);
+	});
+
+	it("reject a claiming outbox that accepts a move for a claim that a requeue ended", async () => {
+		const requeueEndedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxKeepingAClaimThroughARequeue({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REQUEUE_ENDED_CLAIM_TEST,
+		);
+
+		await expect(requeueEndedClaimTest?.run()).rejects.toThrow(
+			/a call for a claim that a requeue ended must not dead-letter the record/,
+		);
+	});
+
+	it("reject a claiming outbox that counts an attempt for a move for a claim that a requeue ended", async () => {
+		const requeueEndedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxCountingTheMoveOfAnOldClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			REQUEUE_ENDED_CLAIM_TEST,
+		);
+
+		await expect(requeueEndedClaimTest?.run()).rejects.toThrow(
+			/a call for a claim that a requeue ended must count no attempt/,
+		);
+	});
+
+	it("reject a claiming outbox that drops a move after the end of its claim", async () => {
+		const endedClaimTest = contractTestAgainst(
+			() =>
+				new OutboxMovingOnlyForALiveClaim({
+					maxDeliveryAttempts: MAX_ATTEMPTS,
+				}),
+			ENDED_CLAIM_TEST,
+		);
+
+		await expect(endedClaimTest?.run()).rejects.toThrow(
+			/a call for the newest claim must dead-letter the record after the end of that claim/,
+		);
+	});
+
+	it("are left out for an outbox that does not claim", () => {
+		const names = createOutboxContractTests(createInMemoryHarness()).map(
+			(test) => test.name,
+		);
+
+		expect(names).not.toContain(REPLACED_CLAIM_TEST);
+		expect(names).not.toContain(REQUEUE_ENDED_CLAIM_TEST);
+		expect(names).not.toContain(ENDED_CLAIM_TEST);
 	});
 });
 

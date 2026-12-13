@@ -2,13 +2,16 @@ import { createHash } from "node:crypto";
 import {
 	type AnyDomainEvent,
 	ConcurrencyConflictError,
+	classifyDeliveryFailure,
 	createDomainEvent,
 	createIntegrationMessage,
+	type DeliveryFailureClassifier,
 	DomainError,
 	encodeIntegrationMessage,
 	type IntegrationMessage,
 	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
+import type { Job } from "pg-boss";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { PgIdempotencyStore } from "../../src/pg-idempotency-store";
 import { PgOutbox } from "../../src/pg-outbox";
@@ -98,11 +101,12 @@ describe("integrationMessageJobHandler", () => {
 
 	const startWorker = (
 		react: (message: IntegrationMessage, signal: AbortSignal) => Promise<void>,
+		classifyFailure?: DeliveryFailureClassifier,
 	) =>
 		running.boss.work<IntegrationMessageJob>(
 			"notes",
 			{ perJobResults: true, pollingIntervalSeconds: 0.5 },
-			integrationMessageJobHandler(react),
+			integrationMessageJobHandler(react, classifyFailure),
 		);
 
 	const send = (message: IntegrationMessage) =>
@@ -111,6 +115,14 @@ describe("integrationMessageJobHandler", () => {
 			{ body: encodeIntegrationMessage(message) },
 			{ id: message.messageId },
 		);
+
+	/** A job as pg-boss gives it to the handler, with the fields that the handler reads. */
+	const jobOf = (message: IntegrationMessage) =>
+		({
+			id: message.messageId,
+			data: { body: encodeIntegrationMessage(message) },
+			signal: new AbortController().signal,
+		}) as Job<IntegrationMessageJob>;
 
 	const jobWithId = (id: string) => running.boss.getJobById("notes", id);
 	const stateOfJob = async (id: string) => (await jobWithId(id))?.state;
@@ -189,13 +201,37 @@ describe("integrationMessageJobHandler", () => {
 		expect(await deadLetters()).toEqual([]);
 	});
 
-	it("moves a job to the dead letter queue after a failure that is not retryable, and makes no further attempt", async () => {
+	it("delivers a job again after a failure that states retryable false and that no classifier calls permanent", async () => {
 		const message = noteWritten("first");
 		let attempts = 0;
-		await startWorker(async () => {
+		await startWorker(async (delivered, signal) => {
 			attempts += 1;
-			throw new DigestClosedError();
+			if (attempts === 1) throw new DigestClosedError();
+			await addToDigest(delivered, signal);
 		});
+
+		await send(message);
+
+		await expect
+			.poll(() => stateOfJob(message.messageId), { timeout: 4_000 })
+			.toBe("completed");
+		expect(attempts).toBe(2);
+		expect(await deadLetters()).toEqual([]);
+	});
+
+	it("moves a job to the dead letter queue after a failure that the classifier calls permanent, and makes no further attempt", async () => {
+		const message = noteWritten("first");
+		let attempts = 0;
+		await startWorker(
+			async () => {
+				attempts += 1;
+				throw new DigestClosedError();
+			},
+			(error) =>
+				error instanceof DigestClosedError
+					? "permanent"
+					: classifyDeliveryFailure(error),
+		);
 
 		await send(message);
 
@@ -209,6 +245,32 @@ describe("integrationMessageJobHandler", () => {
 			output: { code: "DIGEST_CLOSED" },
 		});
 		expect(attempts).toBe(1);
+	});
+
+	it("answers failed for a job whose classifier throws, and keeps the result of each other job of the batch", async () => {
+		const first = noteWritten("first");
+		const second = noteWritten("second");
+		const failure = new DigestClosedError();
+		const classifierError = new Error("the classifier has a fault");
+		const handle = integrationMessageJobHandler(
+			async (message) => {
+				if (message.messageId === second.messageId) throw failure;
+			},
+			() => {
+				throw classifierError;
+			},
+		);
+
+		const results = await handle([jobOf(first), jobOf(second)]);
+
+		expect(results).toEqual([
+			{ id: first.messageId, status: "completed" },
+			{
+				id: second.messageId,
+				status: "failed",
+				output: { failure, classifierError },
+			},
+		]);
 	});
 
 	it("moves a job that holds no valid integration message to the dead letter queue, and does not run the use case", async () => {

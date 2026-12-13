@@ -118,6 +118,92 @@ class DeadlineStoreOrderingByDueTime extends InMemoryDeadlineStore<DeadlineStore
 	}
 }
 
+/** A store that dead-letters only at the attempt ceiling: the tests of the move must reject it. */
+class DeadlineStoreMovingOnlyAtTheCeiling extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<DeadlineStoreContractPayload> | undefined> {
+		return this.markFailed(deliveryId, error);
+	}
+}
+
+/** A store that returns the dead letter without the attempt of the move: the count tests must reject it. */
+class DeadlineStoreNotCountingTheMove extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override async moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<DeadlineStoreContractPayload> | undefined> {
+		const deadLetter = await super.moveToDeadLetters(deliveryId, error);
+		return deadLetter === undefined
+			? undefined
+			: { ...deadLetter, attempts: deadLetter.attempts - 1 };
+	}
+}
+
+/** A store whose move without an error erases the recorded reason: the reason test must reject it. */
+class DeadlineStoreErasingTheReason extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	override moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<DeadlineStoreContractPayload> | undefined> {
+		return super.moveToDeadLetters(deliveryId, error ?? "");
+	}
+}
+
+/** A store that returns the dead letter for each move of one incarnation: the test of the late moves must reject it. */
+class DeadlineStoreRepeatingTheTransition extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	private readonly moved = new Map<
+		string,
+		DeadLetterDeadline<DeadlineStoreContractPayload>
+	>();
+
+	override async moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<DeadlineStoreContractPayload> | undefined> {
+		const deadLetter = await super.moveToDeadLetters(deliveryId, error);
+		if (deadLetter !== undefined) this.moved.set(deliveryId, deadLetter);
+		return this.moved.get(deliveryId);
+	}
+}
+
+/** A store that moves the deadline of the address, not the incarnation: the replacement test must reject it. */
+class DeadlineStoreMovingByAddress extends InMemoryDeadlineStore<DeadlineStoreContractPayload> {
+	private readonly addressByDeliveryId = new Map<string, string>();
+
+	override async due(
+		now: Date,
+		limit: number,
+	): Promise<ReadonlyArray<DueDeadline<DeadlineStoreContractPayload>>> {
+		const page = await super.due(now, limit);
+		for (const deadline of page) {
+			this.addressByDeliveryId.set(
+				deadline.deliveryId,
+				`${deadline.processName}/${deadline.key}`,
+			);
+		}
+		return page;
+	}
+
+	override async moveToDeadLetters(
+		deliveryId: string,
+		error?: unknown,
+	): Promise<DeadLetterDeadline<DeadlineStoreContractPayload> | undefined> {
+		const deadLetter = await super.moveToDeadLetters(deliveryId, error);
+		if (deadLetter !== undefined) return deadLetter;
+		const address = this.addressByDeliveryId.get(deliveryId);
+		const pending = await super.due(new Date(8.64e15), Number.MAX_SAFE_INTEGER);
+		const successor = pending.find(
+			(deadline) => `${deadline.processName}/${deadline.key}` === address,
+		);
+		if (successor !== undefined) {
+			await super.moveToDeadLetters(successor.deliveryId, error);
+		}
+		return undefined;
+	}
+}
+
 /**
  * A claiming reference: `due` hides each deadline that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends.
@@ -230,6 +316,8 @@ function onOneConnection(
 					markFailed: (id, error) =>
 						exclusive(() => store.markFailed(id, error)),
 					postpone: (id, until) => exclusive(() => store.postpone(id, until)),
+					moveToDeadLetters: (id, error) =>
+						exclusive(() => store.moveToDeadLetters(id, error)),
 					deadLetters: () => exclusive(() => store.deadLetters()),
 				},
 				run: (work) => exclusive(() => environment.run(work)),
@@ -246,14 +334,30 @@ function onOneConnection(
 }
 
 /** Runs the postponement tests against the store and names those that reject it. */
-async function runPostponementTests(
+function runPostponementTests(
 	createStore: () => InMemoryDeadlineStore<DeadlineStoreContractPayload>,
 ): Promise<{ rejected: string[] }> {
-	const postponementTests = createDeadlineStoreContractTests(
+	return runTestsNamed(createStore, (name) => name.includes("postpone"));
+}
+
+/** Runs the tests of `moveToDeadLetters` against the store and names those that reject it. */
+function runMoveToDeadLettersTests(
+	createStore: () => InMemoryDeadlineStore<DeadlineStoreContractPayload>,
+): Promise<{ rejected: string[] }> {
+	return runTestsNamed(createStore, (name) =>
+		name.startsWith("moveToDeadLetters"),
+	);
+}
+
+async function runTestsNamed(
+	createStore: () => InMemoryDeadlineStore<DeadlineStoreContractPayload>,
+	selects: (name: string) => boolean,
+): Promise<{ rejected: string[] }> {
+	const selectedTests = createDeadlineStoreContractTests(
 		createInMemoryHarness(createStore),
-	).filter((test) => test.name.includes("postpone"));
+	).filter((test) => selects(test.name));
 	const rejected: string[] = [];
-	for (const test of postponementTests) {
+	for (const test of selectedTests) {
 		const violation = await test.run().then(
 			() => undefined,
 			(error: unknown) => error,
@@ -339,6 +443,7 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
 			"each postponement counts, and due returns the count",
 			"a failure report keeps the count of postponements, also in the dead letter",
+			"moveToDeadLetters keeps the count of postponements in the dead letter",
 			"a postponed deadline rejoins behind a deadline that became due during the postponement",
 			"a failure report keeps the postponement",
 		]);
@@ -368,6 +473,7 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 		expect(results.rejected).toEqual([
 			"each postponement counts, and due returns the count",
 			"a failure report keeps the count of postponements, also in the dead letter",
+			"moveToDeadLetters keeps the count of postponements in the dead letter",
 		]);
 	});
 
@@ -395,6 +501,68 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 		]);
 	});
 
+	it("the tests of moveToDeadLetters reject a store that dead-letters only at the attempt ceiling", async () => {
+		const results = await runMoveToDeadLettersTests(
+			() =>
+				new DeadlineStoreMovingOnlyAtTheCeiling({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"moveToDeadLetters dead-letters a deadline below the attempt ceiling, with one more attempt",
+			"moveToDeadLetters counts on top of the attempts of earlier failure reports",
+			"moveToDeadLetters without an error keeps the reason of an earlier failure report",
+			"moveToDeadLetters of an unknown, delivered, or dead-lettered incarnation changes nothing",
+			"moveToDeadLetters keeps the count of postponements in the dead letter",
+		]);
+	});
+
+	it("the tests of moveToDeadLetters reject a store that does not count the move as an attempt", async () => {
+		const results = await runMoveToDeadLettersTests(
+			() =>
+				new DeadlineStoreNotCountingTheMove({ maxDeliveryAttempts: CEILING }),
+		);
+
+		expect(results.rejected).toEqual([
+			"moveToDeadLetters dead-letters a deadline below the attempt ceiling, with one more attempt",
+			"moveToDeadLetters counts on top of the attempts of earlier failure reports",
+		]);
+	});
+
+	it("the tests of moveToDeadLetters reject a store whose move without an error erases the reason", async () => {
+		const results = await runMoveToDeadLettersTests(
+			() => new DeadlineStoreErasingTheReason({ maxDeliveryAttempts: CEILING }),
+		);
+
+		expect(results.rejected).toEqual([
+			"moveToDeadLetters without an error keeps the reason of an earlier failure report",
+		]);
+	});
+
+	it("the tests of moveToDeadLetters reject a store that repeats the dead-letter transition", async () => {
+		const results = await runMoveToDeadLettersTests(
+			() =>
+				new DeadlineStoreRepeatingTheTransition({
+					maxDeliveryAttempts: CEILING,
+				}),
+		);
+
+		expect(results.rejected).toEqual([
+			"moveToDeadLetters of an unknown, delivered, or dead-lettered incarnation changes nothing",
+		]);
+	});
+
+	it("the tests of moveToDeadLetters reject a store that moves the successor of a replaced incarnation", async () => {
+		const results = await runMoveToDeadLettersTests(
+			() => new DeadlineStoreMovingByAddress({ maxDeliveryAttempts: CEILING }),
+		);
+
+		expect(results.rejected).toEqual([
+			"moveToDeadLetters of a replaced incarnation does not dead-letter its successor",
+		]);
+	});
+
 	it("a claiming harness without claim expiry skips every un-acked re-poll test", () => {
 		const claiming = createInMemoryHarness();
 		claiming.claimsOnDue = true;
@@ -404,6 +572,7 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 		expect(skipped.map((test) => test.name)).toEqual([
 			"schedule on an occupied address replaces it, and a stale ack cannot consume the successor",
 			"attempts surface on redelivery, and a poison deadline does not block its neighbors",
+			"moveToDeadLetters of a replaced incarnation does not dead-letter its successor",
 			"a postponed deadline stays hidden until the postponement ends, and keeps its incarnation",
 			"each postponement counts, and due returns the count",
 			"a reschedule starts the count of postponements at 0",
