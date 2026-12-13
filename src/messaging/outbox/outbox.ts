@@ -891,7 +891,10 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		}
 		const record = this.pending.get(dispatchId);
 		if (!record) return undefined;
-		countFailedDelivery(record, failure.error);
+		// A caller without types can pass no failure at all.
+		const error = (failure as Pick<FailedOutboxDelivery, "error"> | undefined)
+			?.error;
+		countFailedDelivery(record, error);
 		return this.deadLetter(record);
 	}
 

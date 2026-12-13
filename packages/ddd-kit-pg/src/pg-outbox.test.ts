@@ -394,6 +394,24 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
+	it("moves a record to the dead letters when a caller without types passes no failure", async () => {
+		const { add, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		const noFailure = undefined as unknown as { error?: unknown };
+
+		const deadLetter = await outbox.moveToDeadLetters(
+			{ dispatchId: "event-1" },
+			noFailure,
+		);
+
+		expect(deadLetter).toMatchObject({
+			dispatchId: "event-1",
+			attempts: 1,
+			lastError: "unknown",
+		});
+		await teardown();
+	});
+
 	it("rejects a move to the dead letters without a string dispatchId", async () => {
 		const { add, outbox, teardown } = await openOutbox();
 		await add([candidate(eventNamed("event-1"))]);

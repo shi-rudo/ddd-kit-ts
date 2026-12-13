@@ -1627,6 +1627,24 @@ describe("InMemoryOutbox", () => {
 			);
 		});
 
+		it("moveToDeadLetters moves a record when a caller without types passes no failure", async () => {
+			const outbox = new InMemoryOutbox<OrderCreated>();
+			const e = createDomainEvent("OrderCreated", { orderId: "o-1" });
+			await outbox.add([candidate(e)]);
+			const noFailure = undefined as unknown as { error?: unknown };
+
+			const deadLetter = await outbox.moveToDeadLetters(
+				{ dispatchId: e.eventId },
+				noFailure,
+			);
+
+			expect(deadLetter).toMatchObject({
+				dispatchId: e.eventId,
+				attempts: 1,
+				lastError: "unknown",
+			});
+		});
+
 		it("keeps insertion order across failures (a failed record does not move)", async () => {
 			const outbox = new InMemoryOutbox<OrderCreated>();
 			const e1 = createDomainEvent("OrderCreated", { orderId: "o-1" });

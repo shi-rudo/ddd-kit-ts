@@ -686,7 +686,11 @@ type FailedDeliveryCall =
 	| "move to the dead letters";
 
 /** Returns the text that the table keeps as the last error of a record. */
-function lastErrorOf({ error }: Pick<FailedOutboxDelivery, "error">): string {
+function lastErrorOf(
+	// A caller without types can pass no failure at all.
+	failure: Pick<FailedOutboxDelivery, "error"> | undefined,
+): string {
+	const error = failure?.error;
 	return replaceNulBytes(
 		error instanceof Error ? error.message : String(error ?? "unknown"),
 	);
