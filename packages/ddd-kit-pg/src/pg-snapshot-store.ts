@@ -9,8 +9,9 @@ import type { PgQueryExecutor } from "./pg-query-executor";
 
 /**
  * The latest snapshot of each aggregate. A snapshot is derived data, so the store
- * needs no transaction: use `fromPgPool`. Run `sql/snapshot.sql` to create the
- * table.
+ * needs no transaction: use `fromPgPool`. For `endSnapshots`, build a store on the
+ * executor of the removal, so that both commit together. Run `sql/snapshot.sql`
+ * to create the table.
  *
  * The table keeps JSON. `save` rejects a state that JSON does not keep exactly.
  * Map such a value in the `SnapshotModel`, which owns the snapshot DTO.
@@ -31,7 +32,7 @@ export class PgSnapshotStore<TState = unknown>
 		}>(
 			`SELECT state::text AS state, version::text AS version, snapshot_at, schema_version
 			FROM ddd_kit_snapshot
-			WHERE aggregate_type = $1 AND aggregate_id = $2`,
+			WHERE aggregate_type = $1 AND aggregate_id = $2 AND NOT ended`,
 			[identity.aggregateType, identity.aggregateId],
 		);
 		const row = rows[0];
@@ -62,7 +63,8 @@ export class PgSnapshotStore<TState = unknown>
 				state = EXCLUDED.state,
 				version = EXCLUDED.version,
 				snapshot_at = EXCLUDED.snapshot_at,
-				schema_version = EXCLUDED.schema_version`,
+				schema_version = EXCLUDED.schema_version
+			WHERE NOT ddd_kit_snapshot.ended`,
 			[
 				identity.aggregateType,
 				identity.aggregateId,
@@ -77,7 +79,25 @@ export class PgSnapshotStore<TState = unknown>
 	async delete(identity: AggregateIdentity): Promise<void> {
 		await this.executor.query(
 			`DELETE FROM ddd_kit_snapshot
-			WHERE aggregate_type = $1 AND aggregate_id = $2`,
+			WHERE aggregate_type = $1 AND aggregate_id = $2 AND NOT ended`,
+			[identity.aggregateType, identity.aggregateId],
+		);
+	}
+
+	/**
+	 * Holds the lock of the row until the transaction ends. A save that runs
+	 * meanwhile waits, and it stores nothing if the removal commits.
+	 */
+	async endSnapshots(identity: AggregateIdentity): Promise<void> {
+		await this.executor.query(
+			`INSERT INTO ddd_kit_snapshot (aggregate_type, aggregate_id, ended)
+			VALUES ($1, $2, true)
+			ON CONFLICT (aggregate_type, aggregate_id) DO UPDATE SET
+				ended = true,
+				state = NULL,
+				version = NULL,
+				snapshot_at = NULL,
+				schema_version = NULL`,
 			[identity.aggregateType, identity.aggregateId],
 		);
 	}

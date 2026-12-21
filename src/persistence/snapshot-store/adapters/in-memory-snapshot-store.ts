@@ -35,19 +35,24 @@ interface StoredSnapshot<TState> {
  * demos. Unlike event history, receipts, or checkpoints, snapshots are
  * rebuildable derived data, so `maxEntries` may evict the least recently used
  * entry and `ttlMs` may expire it safely. A load updates LRU recency but does
- * not extend TTL; only another save does.
+ * not extend TTL; only another save does. The marks of `endSnapshots` are not
+ * derived data: they stay for the lifetime of the store, and `maxEntries` and
+ * `ttlMs` do not apply to them.
  *
  * The port keeps snapshot writes out of the write transaction, so the store
  * does not roll back on its own. If you register it with an
  * `InMemoryTransactionScope`, a rollback restores the snapshots, their LRU
- * order, and their expiry from the start of the transaction. It also undoes
- * a save or a delete that code made outside the transaction meanwhile. This
- * is safe, because a snapshot is derived data.
+ * order, their expiry, and the marks of `endSnapshots` from the start of the
+ * transaction. It also undoes a save or a delete that code made outside the
+ * transaction meanwhile. This is safe, because a snapshot is derived data. It
+ * also undoes a call of `endSnapshots` outside the transaction, so call
+ * `endSnapshots` inside the transaction of the removal.
  */
 export class InMemorySnapshotStore<TState = unknown>
 	implements SnapshotStore<TState>, InMemoryTransactionParticipant
 {
 	private readonly snapshots = new Map<string, StoredSnapshot<TState>>();
+	private readonly endedKeys = new Set<string>();
 	private readonly maxEntries: number | undefined;
 	private readonly ttlMs: number | undefined;
 	private readonly clock: () => Date;
@@ -74,15 +79,18 @@ export class InMemorySnapshotStore<TState = unknown>
 
 	/**
 	 * Records the state that a rollback of an `InMemoryTransactionScope`
-	 * returns to: every snapshot in LRU order.
+	 * returns to: every snapshot in LRU order, and every ended identity.
 	 */
 	beginTransaction(): InMemoryTransaction {
 		const snapshots = [...this.snapshots];
+		const endedKeys = [...this.endedKeys];
 		return {
 			commit: () => {},
 			rollback: () => {
 				this.snapshots.clear();
 				for (const [key, stored] of snapshots) this.snapshots.set(key, stored);
+				this.endedKeys.clear();
+				for (const key of endedKeys) this.endedKeys.add(key);
 			},
 		};
 	}
@@ -115,6 +123,7 @@ export class InMemorySnapshotStore<TState = unknown>
 		// must not evict a valid entry.
 		const ownedSnapshot = structuredClone(snapshot);
 		const key = encodeAggregateIdentity(identity);
+		if (this.endedKeys.has(key)) return;
 		let expiresAtMs: number | undefined;
 		if (this.ttlMs !== undefined) {
 			const nowMs = this.readClock();
@@ -135,6 +144,12 @@ export class InMemorySnapshotStore<TState = unknown>
 
 	async delete(identity: AggregateIdentity): Promise<void> {
 		this.snapshots.delete(encodeAggregateIdentity(identity));
+	}
+
+	async endSnapshots(identity: AggregateIdentity): Promise<void> {
+		const key = encodeAggregateIdentity(identity);
+		this.endedKeys.add(key);
+		this.snapshots.delete(key);
 	}
 
 	private readClock(): number {

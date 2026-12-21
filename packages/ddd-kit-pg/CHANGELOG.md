@@ -95,7 +95,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   heads of the receipts apply the rules that `PgOutbox` applies to its events.
 - `PgDeadlineStore`, `PgProjectionCheckpointStore`, and `PgSnapshotStore`, with
   their tables in `sql/`, and `fromPgPool` for the statements that need no
-  transaction. The checkpoint locks name their table, like the other locks. One
+  transaction. `PgSnapshotStore.endSnapshots` marks the row of a removed aggregate as
+  ended, and a save that lands later stores nothing. The checkpoint locks name their table, like the other locks. One
   statement takes the checkpoint locks of a batch, in an order that cannot
   deadlock. A deadline failure whose message holds a NUL byte still counts as
   an attempt. A deadline failure report without an error keeps the reason of an

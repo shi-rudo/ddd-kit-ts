@@ -13,6 +13,7 @@ import {
 	type RepositoryTracking,
 	readStreamPages,
 	reconstituteAggregateFromStreamPages,
+	toVersion,
 	UnitOfWork,
 	type UnstampedDomainEventOf,
 	versionAtLoad,
@@ -21,8 +22,10 @@ import { InMemoryProjectionCheckpointStore } from "@shirudo/ddd-kit/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { PgEventStore } from "../src/pg-event-store";
 import { PgOutbox } from "../src/pg-outbox";
+import { fromPgPool } from "../src/pg-pool-executor";
 import type { PgQueryExecutor } from "../src/pg-query-executor";
 import { fromPg } from "../src/pg-query-executor";
+import { PgSnapshotStore } from "../src/pg-snapshot-store";
 import { PgTransactionScope } from "../src/pg-transaction-scope";
 import { openIsolatedSchema } from "./isolated-schema";
 
@@ -121,10 +124,11 @@ class PgCustomerReadAdapter {
 }
 
 describe("the erasure of an event-sourced aggregate on PostgreSQL", () => {
-	it("deletes the stream and every outbox record of the aggregate, and a projector receives the erasure event without a gap", async () => {
+	it("deletes the stream, the snapshot, and every outbox record of the aggregate, and a projector receives the erasure event without a gap", async () => {
 		const database = await openIsolatedSchema();
 		await database.applySql("event-stream.sql");
 		await database.applySql("outbox.sql");
+		await database.applySql("snapshot.sql");
 		const outbox = new PgOutbox<CustomerEvent>({ pool: database.pool });
 		const projected: string[] = [];
 		const projector = new Projector<CustomerEvent, undefined>({
@@ -154,18 +158,22 @@ describe("the erasure of an event-sourced aggregate on PostgreSQL", () => {
 								new PgEventStore<CustomerEvent>(executor),
 								tracking,
 							),
-						flush: (executor: PgQueryExecutor, write) => {
+						flush: async (executor: PgQueryExecutor, write) => {
 							const store = new PgEventStore<CustomerEvent>(executor);
 							const expectedVersion = write.expectedVersion ?? 0;
-							return write.intent === "remove"
-								? store.removeStream(write.aggregateIdentity, {
-										expectedVersion,
-									})
-								: store.append(
-										write.aggregateIdentity,
-										write.events as ReadonlyArray<CustomerEvent>,
-										{ expectedVersion },
-									);
+							if (write.intent === "remove") {
+								await new PgSnapshotStore(executor).endSnapshots(
+									write.aggregateIdentity,
+								);
+								return store.removeStream(write.aggregateIdentity, {
+									expectedVersion,
+								});
+							}
+							return store.append(
+								write.aggregateIdentity,
+								write.events as ReadonlyArray<CustomerEvent>,
+								{ expectedVersion },
+							);
 						},
 						mapError: (error) =>
 							error instanceof InfrastructureError
@@ -178,6 +186,16 @@ describe("the erasure of an event-sourced aggregate on PostgreSQL", () => {
 		await unitOfWork().run(async ({ repositories }) => {
 			repositories.customers.add(Customer.register(id, "Ada"));
 		});
+		const snapshots = new PgSnapshotStore<CustomerState>(
+			fromPgPool(database.pool),
+		);
+		const saveSnapshot = () =>
+			snapshots.save(customerStream(id), {
+				state: { name: "Ada" },
+				version: toVersion(1),
+				snapshotAt: new Date("2026-01-05T10:20:30.456Z"),
+			});
+		await saveSnapshot();
 		const registered = await outbox.getPending(10);
 		await projector.project(registered);
 		await outbox.markDispatched(registered.map((record) => record.dispatchId));
@@ -189,6 +207,7 @@ describe("the erasure of an event-sourced aggregate on PostgreSQL", () => {
 				expectedVersion: versionAtLoad,
 			});
 		});
+		await saveSnapshot();
 		const erased = await outbox.getPending(10);
 		await projector.project(erased);
 		await outbox.markDispatched(erased.map((record) => record.dispatchId));
@@ -204,9 +223,15 @@ describe("the erasure of an event-sourced aggregate on PostgreSQL", () => {
 			`SELECT
 				(SELECT count(*)::int FROM ddd_kit_event_stream) AS events,
 				(SELECT count(*)::int FROM ddd_kit_outbox) AS records,
+				(SELECT count(state)::int FROM ddd_kit_snapshot) AS snapshots,
 				(SELECT bool_and(ended) FROM ddd_kit_outbox_source_head) AS ended`,
 		);
-		expect(stored.rows[0]).toEqual({ events: 0, records: 0, ended: true });
+		expect(stored.rows[0]).toEqual({
+			events: 0,
+			records: 0,
+			snapshots: 0,
+			ended: true,
+		});
 		await database.teardown();
 	});
 });

@@ -1148,8 +1148,18 @@ nothing.
 This is the standard way to erase personal data from an event-sourced aggregate,
 when the application needs no history of it. The event-store port has no delete
 method, so the flush of the definition deletes the stream in the adapter. The
-stream goes, but other copies stay. Purge them too: a snapshot (delete it first),
-outbox records and dead letters, projections, and idempotency outcomes. A message
+stream goes, but other copies stay. Purge them too: a snapshot, outbox records
+and dead letters, projections, and idempotency outcomes.
+
+For the snapshot, call `SnapshotStore.endSnapshots(identity)`, not `delete`. An
+application saves a snapshot after the commit, so a save can land after the
+removal. After `delete`, that save stores the personal data again, and no later
+load discards it. After `endSnapshots`, it stores nothing. Run `endSnapshots` in the
+transaction of the removal. If the snapshots are in another database, call
+`endSnapshots` before the removal. The store keeps the identity as a mark, so keep
+personal data out of aggregate ids.
+
+A message
 that already left the process cannot come back, so its consumers must react to
 the erasure event. Ask your data protection officer whether this meets your
 legal duties.

@@ -16,6 +16,8 @@ import type { AggregateIdentity } from "../../domain/aggregate/aggregate-identit
  *   transaction: write it after the commit, out of band, on whatever
  *   cadence your policy picks. A lost save costs replay time, not
  *   correctness; a stale snapshot is caught up by the event tail.
+ *   The exception is `endSnapshots`, which belongs to the removal of the
+ *   aggregate.
  * - **Latest only.** One snapshot per `(aggregateType, aggregateId)`;
  *   `save` replaces the previous one. Snapshot history has no reader
  *   in this load path.
@@ -48,7 +50,8 @@ export interface SnapshotStore<TState = unknown> {
 	 * Persists `snapshot` as the new latest for the aggregate,
 	 * replacing any previous one. Called AFTER the write transaction
 	 * committed (see the port docs); a single-row upsert is the
-	 * standard implementation.
+	 * standard implementation. For an identity that
+	 * `endSnapshots` ended, the call resolves and stores nothing.
 	 */
 	save(
 		identity: AggregateIdentity,
@@ -56,15 +59,28 @@ export interface SnapshotStore<TState = unknown> {
 	): Promise<void>;
 
 	/**
-	 * Removes the aggregate's snapshot; a no-op when none exists. The
-	 * two callers: the schema-migration fallback (a
-	 * `SnapshotSchemaMismatchError` or corrupt snapshot during adapter
-	 * reconstitution discards the snapshot and refolds from the full stream)
-	 * and erasure (a snapshot duplicates aggregate state and follows
-	 * the same retention rules). When erasing, delete the snapshot
-	 * BEFORE the event stream: the reverse order has a crash window in
-	 * which a stale snapshot resurrects the erased aggregate on the
-	 * snapshot load path; snapshot-first degrades to a full replay.
+	 * Discards the aggregate's snapshot; a no-op when none exists. The load
+	 * path calls it for a snapshot that it cannot use, for example after a
+	 * `SnapshotSchemaMismatchError`, and refolds from the full stream. A
+	 * later `save` stores a snapshot again, so `delete` is not enough when
+	 * the aggregate is removed: use `endSnapshots`. An identity that
+	 * `endSnapshots` ended stays ended.
 	 */
 	delete(identity: AggregateIdentity): Promise<void>;
+
+	/**
+	 * Removes the snapshot of a removed aggregate and ends its identity:
+	 * every later `save` for it stores nothing. A save runs after its commit,
+	 * out of band, so it can land after the removal and would otherwise bring
+	 * back the removed state. The store keeps the identity as the mark, and no
+	 * state. A repeated call is a no-op.
+	 *
+	 * If the store shares the database of the event stream, run
+	 * `endSnapshots` in the transaction of the removal. A rolled-back removal then leaves the
+	 * identity open. If it does not, call `endSnapshots` BEFORE the removal: the
+	 * reverse order has a crash window in which a stale snapshot resurrects
+	 * the removed aggregate. If the removal then fails, the aggregate stays
+	 * loadable through a full replay, without snapshots.
+	 */
+	endSnapshots(identity: AggregateIdentity): Promise<void>;
 }

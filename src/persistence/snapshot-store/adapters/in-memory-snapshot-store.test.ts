@@ -140,6 +140,23 @@ describe("InMemorySnapshotStore retention", () => {
 describe("InMemorySnapshotStore in an InMemoryTransactionScope", () => {
 	const order = { aggregateType: "Order", aggregateId: id("o-1") };
 
+	it("accepts a save after a rolled-back removal", async () => {
+		const store = new InMemorySnapshotStore<TestState>();
+		const scope = new InMemoryTransactionScope([store]);
+		await store.save(order, snapshot("committed", 3));
+
+		await expect(
+			scope.transactional(async () => {
+				await store.endSnapshots(order);
+				throw new Error("the removal failed");
+			}),
+		).rejects.toThrow("the removal failed");
+
+		await expect(store.load(order)).resolves.toMatchObject({ version: 3 });
+		await store.save(order, snapshot("next", 4));
+		await expect(store.load(order)).resolves.toMatchObject({ version: 4 });
+	});
+
 	it("keeps the earlier snapshot after a rolled-back save", async () => {
 		const store = new InMemorySnapshotStore<TestState>();
 		const scope = new InMemoryTransactionScope([store]);
