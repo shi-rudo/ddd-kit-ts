@@ -101,5 +101,8 @@ owns provider credentials, payment and refund decisions, reconciliation
 policy and alerts. The kit supplies reusable storage, test fixtures and
 observable failure outcomes.
 
-For the live recovery plan, run `bd show ddd-kit-ts-gliw`. To see work that
-can start immediately, run `bd ready --label postgres-reliability`.
+For the live recovery plan, run `bd show ddd-kit-ts-gliw`. To see recovery
+work that can start immediately, run `bd ready --label postgres-reliability`.
+The label covers the `gliw` tasks and the scope contract `t57i.1`. The other
+issues in the "Existing work" columns do not carry it. To read one of them,
+run `bd show` with its id.
