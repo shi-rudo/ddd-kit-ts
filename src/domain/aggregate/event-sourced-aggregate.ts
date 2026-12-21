@@ -7,6 +7,7 @@ import {
 	foldReturnedNoStateError,
 	isDomainErrorLike,
 	missingFoldError,
+	reentrantApplyError,
 } from "../../errors/kit-errors";
 import {
 	assertStateHasNoOwnProtoKey,
@@ -111,6 +112,8 @@ export abstract class EventSourcedAggregate<
 	extends BaseAggregate<TState, TId, TEvent>
 	implements ReplayableAggregate<TId, TEvent>
 {
+	#evaluatingNewEvent = false;
+
 	/**
 	 * Validates a NEW event before `apply()` records it. Default is
 	 * no-op. Subclasses override to throw a concrete `DomainError`
@@ -159,6 +162,8 @@ export abstract class EventSourcedAggregate<
 	 * Throws `MISATTRIBUTED_EVENT` (wiring) when the event carries an
 	 * `aggregateId` or `aggregateType` naming a different aggregate;
 	 * missing aggregate identity fields are stamped from the aggregate instead.
+	 * Throws `REENTRANT_APPLY` (wiring) when `validateEvent`, the fold, or
+	 * `validateState` calls `apply()` on the same aggregate.
 	 *
 	 * State is not mutated if any step throws: the fold is invoked into
 	 * a local and only stored once all checks pass.
@@ -177,6 +182,12 @@ export abstract class EventSourcedAggregate<
 	protected apply<K extends TEvent["type"]>(
 		event: PendingDomainEvent<Extract<TEvent, { type: K }>>,
 	): void {
+		if (this.#evaluatingNewEvent) {
+			throw reentrantApplyError({
+				identity: this.aggregateIdentity,
+				eventType: event.type,
+			});
+		}
 		// New facts get their aggregate identity here, by construction: missing
 		// fields are stamped from the aggregate (the createEvent
 		// guarantee), a present-but-foreign aggregate identity throws
@@ -196,13 +207,19 @@ export abstract class EventSourcedAggregate<
 		// state, so a rejected result stays frozen. The hostile own-key
 		// guard runs on every new fact; replay runs it once on the final
 		// state. The event was stamped above, so it is appended as is.
-		this.validateEvent(stamped as UnstampedDomainEventOf<TEvent>);
-		const next = freezeEntityState(this, this.fold(stamped));
-		// A hostile row can reach the fold through the payload or its own
-		// construction; the guard runs at the same depth and on the same
-		// shapes as setState, on the state that is about to be stored.
-		assertStateHasNoOwnProtoKey(next, "Aggregate state");
-		assertStateInvariant(this, next);
+		let next: TState;
+		this.#evaluatingNewEvent = true;
+		try {
+			this.validateEvent(stamped as UnstampedDomainEventOf<TEvent>);
+			next = freezeEntityState(this, this.fold(stamped));
+			// A hostile row can reach the fold through the payload or its own
+			// construction; the guard runs at the same depth and on the same
+			// shapes as setState, on the state that is about to be stored.
+			assertStateHasNoOwnProtoKey(next, "Aggregate state");
+			assertStateInvariant(this, next);
+		} finally {
+			this.#evaluatingNewEvent = false;
+		}
 		// The version write is the last step that can throw (an override of
 		// setVersion). The store and the append run after it and cannot
 		// throw.

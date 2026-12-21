@@ -187,6 +187,7 @@ export type KitWiringErrorCode =
 	| "PENDING_EVENT_LIMIT_EXCEEDED"
 	| "PROTOTYPE_POLLUTION"
 	| "PUBLISH_DEPTH_EXCEEDED"
+	| "REENTRANT_APPLY"
 	| "REENTRANT_DOMAIN_STATE_MACHINE_EVALUATION"
 	| "REENTRANT_EVENT_RECORDING"
 	| "REPOSITORY_ERROR_MAPPING_FAILED"
@@ -993,6 +994,40 @@ export function handBuiltEventError(
 			"and defensively copy payload and metadata; a mutable event " +
 			"could diverge from the state change it records.",
 		details: { eventType },
+	});
+}
+
+/** Options of the `REENTRANT_APPLY` error. */
+export interface ReentrantApplyErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	/** The type of the event that the nested `apply()` call received. */
+	readonly eventType: string;
+}
+
+/**
+ * Thrown by `EventSourcedAggregate.apply` when `validateEvent`, a fold, or
+ * `validateState` calls `apply()` while the aggregate evaluates another
+ * event. The nested event would precede its cause in the stream, the outer
+ * fold result would overwrite its state change, and a fold that records a
+ * decision makes every later replay throw `UNREPLAYABLE_AGGREGATE`. A
+ * wiring error: a deterministic bug in the aggregate's own code. The remedy
+ * is a domain method that applies both events in sequence.
+ */
+export function reentrantApplyError(
+	options: ReentrantApplyErrorOptions,
+): KitWiringError<"REENTRANT_APPLY"> {
+	return new KitWiringError({
+		code: "REENTRANT_APPLY",
+		message:
+			`Aggregate ${describeAggregateIdentity(options.identity)} received ` +
+			`apply() for event type "${options.eventType}" while it evaluated ` +
+			"another event. validateEvent, a fold, and validateState must not " +
+			"call apply(). Apply both events in sequence in the domain method.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			eventType: options.eventType,
+		},
 	});
 }
 
@@ -2333,6 +2368,7 @@ export type KitErrorCode =
 	| "PROJECTION_ORDER_VIOLATION"
 	| "PROJECTION_RECEIPT_VIOLATION"
 	| "PUBLISH_DEPTH_EXCEEDED"
+	| "REENTRANT_APPLY"
 	| "REENTRANT_DOMAIN_STATE_MACHINE_EVALUATION"
 	| "REENTRANT_EVENT_RECORDING"
 	| "REPLAY_REJECTED"
