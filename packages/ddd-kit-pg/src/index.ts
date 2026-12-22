@@ -13,6 +13,7 @@ export {
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgConnectionLostError,
+	PgConnectionUnavailableError,
 	PgEventDecodeError,
 	PgEventStreamCorruptError,
 	PgRetryableTransactionFailureError,

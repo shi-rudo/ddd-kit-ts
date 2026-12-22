@@ -7,6 +7,7 @@ import {
 } from "@shirudo/ddd-kit";
 import type { PoolClient, QueryResult } from "pg";
 import {
+	classifyConnectFailure,
 	classifyTransactionFailure,
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
@@ -54,6 +55,10 @@ export interface PgTransactionScopeOptions {
  * deadlock. A failed `ROLLBACK` reaches the caller as a
  * `PgRollbackFailedError`, which names both failures. `UnitOfWork` reports it as
  * a `RollbackError`.
+ *
+ * If PostgreSQL refuses the connection because it starts or shuts down, the
+ * scope rejects with a retryable `PgConnectionUnavailableError`, and the callback
+ * does not run.
  *
  * If a statement failed because the connection failed, and the callback rejects
  * with that failure, the scope rejects with a retryable `PgConnectionLostError`.
@@ -105,8 +110,16 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 		}
 	}
 
+	private async connect(): Promise<PoolClient> {
+		try {
+			return await this.pool.connect();
+		} catch (failure) {
+			throw classifyConnectFailure(failure);
+		}
+	}
+
 	async transactional<T>(fn: (ctx: PgQueryExecutor) => Promise<T>): Promise<T> {
-		const client = await this.pool.connect();
+		const client = await this.connect();
 		// A checked-out client has no pool listener, and an unhandled "error"
 		// event of a lost connection ends the process.
 		let connectionLoss: ConnectionLoss | undefined;
