@@ -12,6 +12,14 @@ const RETRYABLE_SQLSTATES: ReadonlySet<string> = new Set([
 	"40P01", // deadlock_detected
 ]);
 
+/** PostgreSQL refused a new connection for a reason that ends without a change. */
+const UNAVAILABLE_SQLSTATES: ReadonlySet<string> = new Set([
+	"53300", // too_many_connections
+	"57P01", // admin_shutdown
+	"57P02", // crash_shutdown
+	"57P03", // cannot_connect_now
+]);
+
 /**
  * PostgreSQL rolled back the transaction because of a serialization failure or
  * a deadlock. `RetryingTransactionScope` retries this error by default. The
@@ -71,6 +79,30 @@ export class PgCommitOutcomeUnknownError extends InfrastructureError<"PG_COMMIT_
 				"state first. The cause is the failure of the driver.",
 			cause: options.cause,
 		});
+	}
+}
+
+/**
+ * PostgreSQL accepts no new connection now, for example because it starts, shuts
+ * down, or has no free connection. The callback did not run, so nothing
+ * committed. `RetryingTransactionScope` retries this error by default. The
+ * driver error is the `cause`.
+ */
+export class PgConnectionUnavailableError extends InfrastructureError<"PG_CONNECTION_UNAVAILABLE"> {
+	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
+	readonly sqlState: string;
+
+	constructor(options: { readonly sqlState: string; readonly cause: unknown }) {
+		super({
+			code: "PG_CONNECTION_UNAVAILABLE",
+			message:
+				`PostgreSQL refused a new connection with SQLSTATE ` +
+				`${options.sqlState}, so the transaction did not start. Run the ` +
+				"work again later.",
+			cause: options.cause,
+			retryable: true,
+		});
+		this.sqlState = options.sqlState;
 	}
 }
 
@@ -238,6 +270,18 @@ export class PgUnsupportedIsolationLevelError extends InfrastructureError<"PG_UN
 		this.isolationLevel = options.isolationLevel;
 		this.identity = options.identity;
 	}
+}
+
+/**
+ * The retryable error for a connect that PostgreSQL refused only for now, and
+ * the same `error` otherwise. A failure without a code stays unchanged, because
+ * a defect such as a pool that already ended gives no code either.
+ */
+export function classifyConnectFailure(error: unknown): unknown {
+	const code = (error as { code?: unknown } | null | undefined)?.code;
+	return typeof code === "string" && UNAVAILABLE_SQLSTATES.has(code)
+		? new PgConnectionUnavailableError({ sqlState: code, cause: error })
+		: error;
 }
 
 function hasRetryableSqlState(error: unknown): error is { code: string } {

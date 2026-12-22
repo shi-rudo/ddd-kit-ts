@@ -1,3 +1,4 @@
+import { type AddressInfo, createServer } from "node:net";
 import {
 	classifyDeliveryFailure,
 	DomainError,
@@ -28,6 +29,7 @@ import {
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgConnectionLostError,
+	PgConnectionUnavailableError,
 	PgRetryableTransactionFailureError,
 	PgRollbackFailedError,
 } from "./pg-errors";
@@ -1286,6 +1288,133 @@ describe("PgTransactionScope", () => {
 			expect(failure).toBeInstanceOf(PgCommitOutcomeUnknownError);
 			expect(classifyDeliveryFailure(failure)).toBe("unknown");
 		});
+	});
+
+	describe("a connection that cannot open", () => {
+		const connectFailure = async (connectionString: string) => {
+			const pool = new Pool({ connectionString });
+			const work = vi.fn(async () => {});
+			const failure = await new PgTransactionScope(pool)
+				.transactional(work)
+				.catch((error: unknown) => error);
+			await pool.end();
+			expect(work).not.toHaveBeenCalled();
+			return failure;
+		};
+
+		/** Runs `use` against a server that answers each connection with `sqlState`. */
+		const withServerAnswering = async <T>(
+			sqlState: string,
+			use: (connectionString: string) => Promise<T>,
+		): Promise<T> => {
+			const fields = `SВАЖНО\0C${sqlState}\0Mno connection now\0\0`;
+			const body = Buffer.from(fields);
+			const length = Buffer.alloc(4);
+			length.writeInt32BE(body.length + 4);
+			const server = createServer((socket) => {
+				socket.on("error", () => {});
+				socket.once("data", () =>
+					socket.end(Buffer.concat([Buffer.from("E"), length, body])),
+				);
+			});
+			await new Promise<void>((resolve) =>
+				server.listen(0, "127.0.0.1", resolve),
+			);
+			const { port } = server.address() as AddressInfo;
+			try {
+				return await use(`postgres://user:secret@127.0.0.1:${port}/test`);
+			} finally {
+				await new Promise((resolve) => server.close(resolve));
+			}
+		};
+
+		it.each([
+			["starts or shuts down", "57P03"],
+			["ends the session during the connect", "57P01"],
+			["has no free connection", "53300"],
+		])(
+			"rejects with a retryable PgConnectionUnavailableError when the server %s",
+			async (_state, sqlState) => {
+				const failure = await withServerAnswering(sqlState, connectFailure);
+
+				expect(failure).toBeInstanceOf(PgConnectionUnavailableError);
+				expect(failure).toMatchObject({
+					code: "PG_CONNECTION_UNAVAILABLE",
+					retryable: true,
+					commitOutcome: "not-committed",
+					sqlState,
+					cause: { code: sqlState },
+				});
+				expect(classifyDeliveryFailure(failure)).toBe("transient");
+			},
+		);
+
+		it("recognizes the answer of PostgreSQL to a role without a free connection", async () => {
+			const role = `${database.name}_full`;
+			await database.pool.query(
+				`CREATE ROLE ${role} LOGIN PASSWORD 'secret' CONNECTION LIMIT 0`,
+			);
+			const url = new URL(inject("postgresUri"));
+			url.username = role;
+			url.password = "secret";
+
+			const failure = await connectFailure(url.href);
+			await database.pool.query(`DROP ROLE ${role}`);
+
+			expect(failure).toBeInstanceOf(PgConnectionUnavailableError);
+			expect(failure).toMatchObject({ sqlState: "53300" });
+		});
+
+		it("is transient through UnitOfWork", async () => {
+			const failure = await withServerAnswering("57P03", async (url) => {
+				const pool = new Pool({ connectionString: url });
+				const error = await new UnitOfWork({
+					scope: new PgTransactionScope(pool),
+					outbox: outboxWriterAcceptingEventLoss(),
+					repositories: {},
+				})
+					.run(async () => {})
+					.catch((reason: unknown) => reason);
+				await pool.end();
+				return error;
+			});
+
+			expect(classifyDeliveryFailure(failure)).toBe("transient");
+		});
+
+		it.each([
+			["database", (url: URL) => (url.pathname = "/no_such_database"), "3D000"],
+			["password", (url: URL) => (url.password = "wrong"), "28P01"],
+		])(
+			"passes on the failure of a wrong %s, which no retry corrects",
+			async (_setting, change, code) => {
+				const url = new URL(inject("postgresUri"));
+				change(url);
+
+				const failure = await connectFailure(url.href);
+
+				expect(failure).toMatchObject({ code });
+				expect(classifyDeliveryFailure(failure)).toBe("unknown");
+			},
+		);
+	});
+
+	it("passes on the timeout of a pool without a free client, because the work can hold the clients", async () => {
+		const pool = new Pool({
+			connectionString: inject("postgresUri"),
+			max: 1,
+			connectionTimeoutMillis: 50,
+		});
+		const heldClient = await pool.connect();
+
+		const failure = await new PgTransactionScope(pool)
+			.transactional(async () => {})
+			.catch((error: unknown) => error);
+		heldClient.release();
+		await pool.end();
+
+		expect(failure).not.toBeInstanceOf(PgConnectionUnavailableError);
+		expect(classifyDeliveryFailure(failure)).toBe("unknown");
 	});
 
 	describe("a failed ROLLBACK", () => {
