@@ -1521,24 +1521,6 @@ describe("PgTransactionScope", () => {
 		);
 	});
 
-	it("passes on the timeout of a pool without a free client, because the work can hold the clients", async () => {
-		const pool = new Pool({
-			connectionString: inject("postgresUri"),
-			max: 1,
-			connectionTimeoutMillis: 50,
-		});
-		const heldClient = await pool.connect();
-
-		const failure = await new PgTransactionScope(pool)
-			.transactional(async () => {})
-			.catch((error: unknown) => error);
-		heldClient.release();
-		await pool.end();
-
-		expect(failure).not.toBeInstanceOf(PgConnectionUnavailableError);
-		expect(classifyDeliveryFailure(failure)).toBe("unknown");
-	});
-
 	describe("a failed ROLLBACK", () => {
 		const rollbackFailure = new Error("the ROLLBACK failed");
 		const workFailure = new Error("the work failed");

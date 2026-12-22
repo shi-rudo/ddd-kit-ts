@@ -910,7 +910,11 @@ describe("PgOutbox", () => {
 			await holder.query("SELECT pg_advisory_xact_lock($1::bigint)", [
 				keys[0].key,
 			]);
-			const start = Date.now();
+			// The database sets the lease, and its clock can differ from the clock here.
+			const { rows: clock } = await holder.query(
+				"SELECT extract(epoch FROM clock_timestamp()) * 1000 AS now",
+			);
+			const start = Number(clock[0].now);
 			const claiming = outbox.getPending(10);
 			await new Promise((resolve) => setTimeout(resolve, 200));
 			await holder.query("COMMIT");
