@@ -87,7 +87,8 @@ export interface TransactionalOptions {
  * `retryable` marker in the cause chain decides: `retryable: true` states
  * that nothing committed, and every other rejection leaves the outcome
  * unknown. So mark a rejection as retryable only when the transaction did
- * not commit.
+ * not commit. `createTransactionScopeContractTests` from
+ * `@shirudo/ddd-kit/testing` proves these rules for an adapter.
  */
 export interface TransactionScope<TCtx> {
 	transactional<T>(

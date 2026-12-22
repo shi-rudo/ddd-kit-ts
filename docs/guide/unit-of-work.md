@@ -610,6 +610,46 @@ database cannot host the suites. See
 [Certification](/guide/repository#certification) for the requirement and the
 preflight that names it.
 
+### Prove your transaction scope
+
+Run `createTransactionScopeContractTests` against each `TransactionScope` that
+you write, for example one over the transaction function of your ORM:
+
+```ts
+import { createTransactionScopeContractTests } from "@shirudo/ddd-kit/testing";
+
+const tests = createTransactionScopeContractTests<DrizzleTx>({
+  createEnvironment: async () => ({
+    scope: new DrizzleScope(dbBehindProxy),
+    write: (tx, id) => insertProbe(tx, id),
+    isDurable: (id) => probeExists(otherConnection, id),
+    loseNextCommitReply: () => proxy.loseNextCommitReply(),
+    teardown: () => closeAll(),
+  }),
+  providesLostCommitReply: true,
+});
+
+for (const test of tests) {
+  (test.skipped ? it.skip : it)(test.name, test.run);
+}
+```
+
+The suite checks that the scope commits, rolls back, and keeps the failure of
+the callback. With `loseNextCommitReply`, it also checks a commit that is
+durable and whose reply is lost. The scope must not state that nothing
+committed, must not mark the rejection as retryable, and must not run the
+callback again. A scope that breaks this rule can run a command two times.
+
+The suite cannot cut the connection of your driver, so you supply the fault. A
+TCP proxy between the driver and the database can forward the commit, wait for
+the reply of the database, and then close the connection. Without
+`providesLostCommitReply`, these tests are skipped, and the rule stays unproven.
+
+If your scope wraps another scope, for example to retry, supply `wrap`, and let
+`createEnvironment` return the scope to wrap. The suite then runs each test
+against the wrapped scope, and it also checks that your scope passes the
+transactional options on unchanged.
+
 ## Deliberate limits
 
 `UnitOfWork` does not provide nested transaction joining, savepoints,

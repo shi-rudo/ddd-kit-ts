@@ -146,6 +146,8 @@ retryable only when the transaction did not commit:
 `RetryingTransactionScope` runs the callback again after a retryable
 rejection. `UnitOfWork.run` reports the outcome as
 [`CommitError.commitOutcome`](/guide/unit-of-work#the-commit-outcome).
+Prove these rules for your scope with `createTransactionScopeContractTests`, see
+[Contract tests](/guide/unit-of-work#contract-tests).
 
 `TCtx` is whatever your persistence layer exposes inside a transaction:
 Drizzle `tx`, Prisma `tx`, a Mongo session, or `undefined` for a fake test

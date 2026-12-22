@@ -853,6 +853,12 @@ immutable. Run one kit version per process during a cutover.
 
 #### Messaging and delivery
 
+- `createTransactionScopeContractTests` proves a `TransactionScope` adapter:
+  commit, rollback, and the failure of the callback in the cause chain. With
+  the optional fixture `loseNextCommitReply`, it fails a scope that marks a
+  commit without a reply as retryable, states that nothing committed, or runs
+  the callback again. With `wrap`, it checks that a wrapping scope passes the
+  transactional options on.
 - `OutboxDispatcher` delivers the outbox to an `OutboxSink` at least once,
   with bounded retries, dead letters, required observers, and a shared
   `classifyFailure` policy. `eventBusSink` delivers to the in-process bus.
