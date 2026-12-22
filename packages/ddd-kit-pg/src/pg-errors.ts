@@ -2,6 +2,7 @@ import { findInCauseChain } from "@shirudo/base-error";
 import {
 	type AggregateIdentity,
 	type CommitOutcome,
+	classifyDeliveryFailure,
 	InfrastructureError,
 	isWiringErrorLike,
 } from "@shirudo/ddd-kit";
@@ -87,20 +88,26 @@ export class PgCommitOutcomeUnknownError extends InfrastructureError<"PG_COMMIT_
 
 /**
  * PostgreSQL accepts no new connection now, for example because it starts or
- * shuts down. The callback did not run, so nothing committed. `RetryingTransactionScope` retries this error by default. The
- * driver error is the `cause`.
+ * shuts down, or because no server listens during a restart. The callback did
+ * not run, so nothing committed. `RetryingTransactionScope` retries this error
+ * by default. The driver error is the `cause`.
  */
 export class PgConnectionUnavailableError extends InfrastructureError<"PG_CONNECTION_UNAVAILABLE"> {
 	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
-	readonly sqlState: string;
+	/** The answer of PostgreSQL. `undefined` if the connect got no answer. */
+	readonly sqlState: string | undefined;
 
-	constructor(options: { readonly sqlState: string; readonly cause: unknown }) {
+	constructor(options: {
+		readonly sqlState?: string | undefined;
+		readonly cause: unknown;
+	}) {
 		super({
 			code: "PG_CONNECTION_UNAVAILABLE",
 			message:
-				`PostgreSQL refused a new connection with SQLSTATE ` +
-				`${options.sqlState}, so the transaction did not start. Run the ` +
-				"work again later.",
+				(options.sqlState === undefined
+					? "The connection to PostgreSQL failed before it opened"
+					: `PostgreSQL refused a new connection with SQLSTATE ${options.sqlState}`) +
+				", so the transaction did not start. Run the work again later.",
 			cause: options.cause,
 			retryable: true,
 		});
@@ -275,14 +282,21 @@ export class PgUnsupportedIsolationLevelError extends InfrastructureError<"PG_UN
 }
 
 /**
- * The retryable error for a connect that PostgreSQL refused only for now, and
- * the same `error` otherwise. A failure without a code stays unchanged, because
- * a defect such as a pool that already ended gives no code either.
+ * The retryable error for a connect that fails only for now, and the same
+ * `error` otherwise. Only the code of `error` itself decides. A code in its
+ * cause chain can come from another service, for example from the lookup of the
+ * password. A timeout of the pool has no such code: the work itself can hold the
+ * connections. A defect such as a pool that already ended has none either.
  */
 export function classifyConnectFailure(error: unknown): unknown {
 	const code = (error as { code?: unknown } | null | undefined)?.code;
-	return typeof code === "string" && UNAVAILABLE_SQLSTATES.has(code)
-		? new PgConnectionUnavailableError({ sqlState: code, cause: error })
+	if (typeof code !== "string") return error;
+	if (UNAVAILABLE_SQLSTATES.has(code)) {
+		return new PgConnectionUnavailableError({ sqlState: code, cause: error });
+	}
+	// The default rule of the kit owns the list of the connection codes.
+	return classifyDeliveryFailure({ code }) === "transient"
+		? new PgConnectionUnavailableError({ cause: error })
 		: error;
 }
 

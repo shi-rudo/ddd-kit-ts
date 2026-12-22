@@ -15,8 +15,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgCommitRolledBackError`, a `COMMIT` without an answer as a
   `PgCommitOutcomeUnknownError`, and a failed `ROLLBACK` as a
   `PgRollbackFailedError` that keeps both failures. A connection that PostgreSQL
-  refuses because it starts or shuts down gives a retryable `PgConnectionUnavailableError`. A connection that fails
-  before the `COMMIT` goes out gives a retryable `PgConnectionLostError`, so
+  refuses because it starts or shuts down, and a connect that fails with a
+  connection code such as `ECONNREFUSED`, give a retryable
+  `PgConnectionUnavailableError`. A connection that fails before the `COMMIT`
+  goes out gives a retryable `PgConnectionLostError`, so
   `RetryingTransactionScope` runs the work again, and the default rule of the
   dispatchers counts no attempt. A failure with a kit wiring
   error in its cause chain leaves the scope unchanged, also when a serialization

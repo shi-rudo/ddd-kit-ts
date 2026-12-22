@@ -69,12 +69,16 @@ without an error. If your callback catches that failure and resolves, the scope
 rejects with `PgCommitRolledBackError`. Rethrow the failure, or run the statement
 in a savepoint.
 
-If PostgreSQL starts or shuts down, it refuses a new connection. The scope then rejects with a `PgConnectionUnavailableError`, and
-your callback does not run. The error is retryable, so a delivery that fails with
-it counts no attempt. A wrong password or a wrong database name is a defect, and
+If PostgreSQL starts or shuts down, it refuses a new connection. During a restart,
+no server listens, and the connect fails with a code such as `ECONNREFUSED`. In
+both cases the scope rejects with a `PgConnectionUnavailableError`, and your
+callback does not run. The error is retryable, so `RetryingTransactionScope`
+connects again, and a delivery that fails with it counts no attempt. A wrong port
+gives `ECONNREFUSED` too, so its failure comes after the last retry. A wrong password or a wrong database name is a defect, and
 the driver error reaches you unchanged. The same applies if PostgreSQL has no free
 connection (`53300`), and to a timeout of the pool (`connectionTimeoutMillis`):
 your work can hold the connections itself. A delivery then counts an attempt.
+A failed lookup of the password also reaches you unchanged, whatever its cause is.
 
 If the connection fails before the scope sends the `COMMIT`, nothing committed.
 The scope then rejects with a `PgConnectionLostError`, for example after a
@@ -121,17 +125,9 @@ Four rules make each effect durable one time:
   pg-boss gives the job to a worker again only after `expireInSeconds`. The
   default is 15 minutes.
 
-While no server listens, a connect fails with `ECONNREFUSED`. The poll loops of
-the kit count no attempt for it. `RetryingTransactionScope` does not retry it by
-default. Let the caller send the command again, or add the code to `isRetryable`.
-Your `isRetryable` replaces the default rule, so keep that rule in it:
-
-```ts
-isRetryable: (error) =>
-  nearestRetryableMarker(error) === true || hasCode(error, "ECONNREFUSED"),
-```
-
-Here `hasCode` is a function of yours that looks for the code in the cause chain.
+`RetryingTransactionScope` makes three attempts in less than one second by
+default. A restart can take longer, so set `maxAttempts` and `maxDelayMs` for
+your server, or let the caller send the command again.
 
 ### With Drizzle
 
