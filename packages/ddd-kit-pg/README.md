@@ -116,13 +116,22 @@ Four rules make each effect durable one time:
   the event of a lost connection ends the process.
 - Set `connectionTimeoutMillis` on each pool. A host that does not answer can
   otherwise hold a caller for a long time.
-- Set `expireInSeconds` on each pg-boss queue. If the restart hits the
-  acknowledgement of a job, pg-boss gives the job to a worker again only after
-  this time. The default is 15 minutes.
+- Set `expireInSeconds` on each pg-boss queue. pg-boss tries a lost
+  acknowledgement again for about one second. If the restart takes longer,
+  pg-boss gives the job to a worker again only after `expireInSeconds`. The
+  default is 15 minutes.
 
 While no server listens, a connect fails with `ECONNREFUSED`. The poll loops of
 the kit count no attempt for it. `RetryingTransactionScope` does not retry it by
-default. Name the code in `isRetryable`, or let the caller send the command again.
+default. Let the caller send the command again, or add the code to `isRetryable`.
+Your `isRetryable` replaces the default rule, so keep that rule in it:
+
+```ts
+isRetryable: (error) =>
+  nearestRetryableMarker(error) === true || hasCode(error, "ECONNREFUSED"),
+```
+
+Here `hasCode` is a function of yours that looks for the code in the cause chain.
 
 ### With Drizzle
 

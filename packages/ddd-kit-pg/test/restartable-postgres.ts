@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { createServer } from "node:net";
 import {
 	PostgreSqlContainer,
@@ -11,7 +12,7 @@ export interface RestartablePostgres {
 	kill(): Promise<void>;
 	/** Starts PostgreSQL on the same port, with the data of the killed one. */
 	start(): Promise<void>;
-	/** The last lines that PostgreSQL wrote. */
+	/** The last lines that PostgreSQL wrote, or why they are not available. */
 	logTail(): Promise<string[]>;
 	stop(): Promise<void>;
 }
@@ -46,12 +47,16 @@ export async function startRestartablePostgres(): Promise<RestartablePostgres> {
 				await handle.start();
 			}),
 		logTail: async () => {
-			const lines: Buffer = await handle.logs({
-				stdout: true,
-				stderr: true,
-				tail: 40,
-			});
-			return textOfLogFrames(lines);
+			try {
+				const lines: Buffer = await handle.logs({
+					stdout: true,
+					stderr: true,
+					tail: 40,
+				});
+				return textOfLogFrames(lines);
+			} catch (error) {
+				return [`The log is not available: ${String(error)}`];
+			}
 		},
 		stop: async () => {
 			await container.stop();
@@ -77,19 +82,23 @@ function textOfLogFrames(frames: Buffer): string[] {
 	return texts;
 }
 
-function freePort(): Promise<number> {
-	return new Promise((resolve, reject) => {
+/**
+ * Systems give ports from 32768 to a socket that names none. A port below that
+ * range stays free while PostgreSQL is down.
+ */
+async function freePort(): Promise<number> {
+	for (let attempt = 0; attempt < 20; attempt++) {
+		const port = randomInt(20_000, 32_000);
+		if (await isFree(port)) return port;
+	}
+	throw new Error("no free port from 20000 to 32000 after 20 attempts");
+}
+
+function isFree(port: number): Promise<boolean> {
+	return new Promise((resolve) => {
 		const server = createServer();
-		server.once("error", reject);
-		server.listen(0, () => {
-			const address = server.address();
-			const port = typeof address === "object" ? address?.port : undefined;
-			server.close(() =>
-				port === undefined
-					? reject(new Error("the server has no port"))
-					: resolve(port),
-			);
-		});
+		server.once("error", () => resolve(false));
+		server.listen(port, () => server.close(() => resolve(true)));
 	});
 }
 

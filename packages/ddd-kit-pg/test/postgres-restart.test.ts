@@ -1,3 +1,4 @@
+import type { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import {
 	createDomainEvent,
@@ -9,7 +10,7 @@ import {
 	type TransactionScope,
 	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { PgBoss } from "pg-boss";
 import {
 	afterAll,
@@ -38,13 +39,20 @@ import {
 type NoteWritten = DomainEvent<"NoteWritten", { text: string }>;
 
 const POOL_SIZE = 4;
-const DOWNTIME_MS = 1_000;
+/**
+ * pg-boss tries a lost acknowledgement again after 0.25 s and after 1 s more.
+ * A longer downtime makes sure that the acknowledgement is lost.
+ */
+const DOWNTIME_MS = 3_000;
 const TEST_TIMEOUT_MS = 90_000;
 
 describe("an abrupt restart of PostgreSQL", () => {
 	let postgres: RestartablePostgres;
 	let pool: Pool;
 	let diagnostics: RecoveryDiagnostics;
+	let interruption: Interruption;
+	/** The clients of `pool` that did not see the end of their connection. */
+	let connectedClients: Set<PoolClient>;
 
 	beforeAll(async () => {
 		postgres = await startRestartablePostgres();
@@ -64,7 +72,16 @@ describe("an abrupt restart of PostgreSQL", () => {
 
 	beforeEach(async () => {
 		diagnostics = new RecoveryDiagnostics();
+		interruption = new Interruption();
+		connectedClients = new Set();
 		pool = openPool(postgres.uri);
+		pool.on("connect", (client) => {
+			connectedClients.add(client);
+			// `@types/pg` declares only some events of the driver.
+			(client as EventEmitter).once("end", () =>
+				connectedClients.delete(client),
+			);
+		});
 		await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public");
 		for (const file of ["idempotency.sql", "outbox.sql", "deadline.sql"]) {
 			const url = new URL(`../sql/${file}`, import.meta.url);
@@ -77,7 +94,8 @@ describe("an abrupt restart of PostgreSQL", () => {
 	});
 
 	afterEach(async ({ task }) => {
-		await pool.end();
+		// A write that waits keeps its connection, and the pool cannot end.
+		interruption.end();
 		const errors = task.result?.errors?.map(({ name, message }) => ({
 			name,
 			message,
@@ -88,6 +106,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 				? { state: "passed" }
 				: { state: "failed", errors, postgresLog: await postgres.logTail() },
 		);
+		await pool.end();
 	});
 
 	const effects = async (): Promise<string[]> =>
@@ -114,10 +133,18 @@ describe("an abrupt restart of PostgreSQL", () => {
 			},
 		);
 
-	async function restart(whileDown: () => void) {
+	/** Kills PostgreSQL during the held work, then starts it again. */
+	async function restart() {
 		await postgres.kill();
 		diagnostics.mark("PostgreSQL killed");
-		whileDown();
+		// A statement on a client that still seems connected can be the cause of
+		// the loss, so the scope would not call the failure retryable.
+		await diagnostics.waitFor(
+			"each client saw the end of its connection",
+			async () => connectedClients.size,
+			(connected) => connected === 0,
+		);
+		interruption.end();
 		await new Promise((resolve) => setTimeout(resolve, DOWNTIME_MS));
 		await postgres.start();
 		diagnostics.mark("PostgreSQL started");
@@ -128,14 +155,22 @@ describe("an abrupt restart of PostgreSQL", () => {
 
 	/** Each place of the pool gives a connection that works. */
 	async function assertPoolIsHealthy() {
-		const clients = await Promise.all(
-			Array.from({ length: POOL_SIZE }, () => pool.connect()),
+		const checkouts = await Promise.allSettled(
+			Array.from({ length: POOL_SIZE }, async () => {
+				const client = await pool.connect();
+				return { client, answer: await answerOf(client) };
+			}),
 		);
-		try {
-			for (const client of clients) await client.query("SELECT 1");
-		} finally {
-			for (const client of clients) client.release();
+		for (const checkout of checkouts) {
+			if (checkout.status === "fulfilled") checkout.value.client.release();
 		}
+		expect(
+			checkouts.map((checkout) =>
+				checkout.status === "fulfilled"
+					? checkout.value.answer
+					: checkout.reason,
+			),
+		).toEqual(Array.from({ length: POOL_SIZE }, () => "answered"));
 		const health = {
 			total: pool.totalCount,
 			idle: pool.idleCount,
@@ -150,7 +185,6 @@ describe("an abrupt restart of PostgreSQL", () => {
 		async () => {
 			const proxy = await openPostgresFaultProxy(postgres.uri);
 			const poolBehindProxy = openPool(proxy.uri);
-			const interruption = new Interruption();
 			await addEffectOnce("committed");
 			const cut = proxy.loseNextReply("COMMIT", "reset");
 			await expect(
@@ -170,7 +204,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 				Boolean,
 			);
 
-			await restart(() => interruption.end());
+			await restart();
 
 			const failure = await inFlight;
 			diagnostics.sawError("write in flight", failure);
@@ -216,7 +250,6 @@ describe("an abrupt restart of PostgreSQL", () => {
 			);
 			const nameOf = (note: { aggregateId: string; version: number }) =>
 				`${note.aggregateId}${note.version}`;
-			const interruption = new Interruption();
 			const boss = new PgBoss({
 				connectionString: postgres.uri,
 				connectionTimeoutMillis: 2_000,
@@ -332,7 +365,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 					Boolean,
 				);
 				diagnostics.measured("published before the kill", published - 1);
-				await restart(() => interruption.end());
+				await restart();
 
 				const expected = [...notes.map(nameOf), "reminder"].sort();
 				await diagnostics.waitFor(
@@ -393,6 +426,13 @@ describe("an abrupt restart of PostgreSQL", () => {
 		TEST_TIMEOUT_MS,
 	);
 });
+
+/** A statement that fails is a value, so the caller can release the client. */
+const answerOf = (client: PoolClient): Promise<unknown> =>
+	client.query("SELECT 1").then(
+		() => "answered",
+		(error: unknown) => error,
+	);
 
 /** Holds the first work of each name until the restart interrupted it. */
 class Interruption {
