@@ -91,6 +91,10 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<unknown> = new Set([
  * `COMMIT_FAILED` error with the outcome `"unknown"` decides as each other
  * error does, because its writes can be durable.
  *
+ * An `AggregateError` without such a marker is transient only if it has
+ * members and the rule reads each of them as transient. So one unknown
+ * member counts an attempt for the whole failure.
+ *
  * The rule never answers permanent. `retryable: false` states that the error
  * knows no safe retry. It does not state that each later attempt fails. Only
  * a custom classifier knows the failures that no retry can repair.
@@ -98,11 +102,30 @@ const CONNECTION_FAILURE_CODES: ReadonlySet<unknown> = new Set([
 export function classifyDeliveryFailure(
 	error: unknown,
 ): Exclude<DeliveryFailureKind, "permanent"> {
-	const decisive = findInCauseChain(error, isDecisiveFailure) as
-		| FailureMarkers
-		| undefined;
-	if (decisive === undefined || decisive.retryable === false) return "unknown";
-	return "transient";
+	return isTransient(error, []) ? "transient" : "unknown";
+}
+
+function isTransient(
+	error: unknown,
+	enclosing: ReadonlyArray<AggregateError>,
+): boolean {
+	const decisive = findInCauseChain(
+		error,
+		(node) => isDecisiveFailure(node) || node instanceof AggregateError,
+	);
+	if (decisive === undefined) return false;
+	if (isDecisiveFailure(decisive)) {
+		return (decisive as FailureMarkers).retryable !== false;
+	}
+	const aggregate = decisive as AggregateError;
+	// An aggregate that contains itself has no end.
+	if (enclosing.includes(aggregate)) return false;
+	return (
+		aggregate.errors.length > 0 &&
+		aggregate.errors.every((member) =>
+			isTransient(member, [...enclosing, aggregate]),
+		)
+	);
 }
 
 function isDecisiveFailure(node: unknown): boolean {

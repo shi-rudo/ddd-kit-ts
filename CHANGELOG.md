@@ -449,6 +449,12 @@ immutable. Run one kit version per process during a cutover.
   unknown and counted an attempt. Now it is transient, as the same
   connection error is without the wrapper. A `CommitError` with the outcome
   `"unknown"` still counts an attempt.
+- `classifyDeliveryFailure` reads the members of an `AggregateError` that has
+  no marker of its own. It is transient if each member is transient, and
+  unknown if one member is not. Before, it was always unknown. So two handlers
+  of an `eventBusSink` that failed during a database outage counted an attempt,
+  and one failed handler did not. An `AggregateError` with one unknown member
+  still counts an attempt.
 - `classifyDeliveryFailure` returns `"unknown"` for an error whose nearest
   marker in the cause chain is `retryable: false`. Before, it returned
   `"permanent"`. Its return type no longer has `"permanent"`. The failure

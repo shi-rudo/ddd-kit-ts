@@ -2667,4 +2667,47 @@ describe("eventBusSink", () => {
 			),
 		).rejects.toThrow("handler failed");
 	});
+
+	it.each([
+		["one handler fails", 1],
+		["two handlers fail", 2],
+	])(
+		"counts no attempt for a transient failure when %s",
+		async (_count, handlers) => {
+			const bus = new InProcessEventBus<TestEvent>();
+			for (let handler = 0; handler < handlers; handler += 1) {
+				bus.subscribe("ThingHappened", () => {
+					throw connectionReset();
+				});
+			}
+			const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+			await outbox.add([makeCommitted(1)]);
+
+			await fastDispatcher({
+				outbox,
+				sink: eventBusSink<TestEvent>(bus),
+			}).drainOnce();
+
+			expect(await outbox.deadLetters()).toEqual([]);
+		},
+	);
+
+	it("counts an attempt when one of two failing handlers fails without a transient marker", async () => {
+		const bus = new InProcessEventBus<TestEvent>();
+		bus.subscribe("ThingHappened", () => {
+			throw connectionReset();
+		});
+		bus.subscribe("ThingHappened", () => {
+			throw new Error("poison");
+		});
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1)]);
+
+		await fastDispatcher({
+			outbox,
+			sink: eventBusSink<TestEvent>(bus),
+		}).drainOnce();
+
+		expect(await outbox.deadLetters()).toHaveLength(1);
+	});
 });

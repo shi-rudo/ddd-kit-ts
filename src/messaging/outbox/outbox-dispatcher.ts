@@ -133,6 +133,11 @@ export interface OutboxSink<Evt extends AnyDomainEvent> {
  * consumer groups (or per-subscriber checkpoints, see the read-model
  * guide) provide; this sink deliberately does not reimplement it.
  *
+ * **Several failed handlers give one classification.** The bus then
+ * rejects with an `AggregateError`. The default classifier reads it as
+ * transient only if each handler failed as transient. One unknown failure
+ * counts an attempt for the event.
+ *
  * **Subscribe first, then start the dispatcher.** Publishing to a bus
  * with ZERO subscribers for the event's type resolves as delivered
  * (pub/sub semantics: delivery to all current subscribers, even none),
