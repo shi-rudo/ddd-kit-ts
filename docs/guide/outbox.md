@@ -757,8 +757,8 @@ outcome `"unknown"` has `retryable: false`, and its writes can be durable.
 The default rule reads it as unknown, so the failure counts an attempt.
 
 If two or more handlers of an `eventBusSink` fail, the bus rejects with an
-`AggregateError`. The default rule reads an `AggregateError` without a marker
-of its own as transient only if each member is transient. If one member is
+`AggregateError`. If no marker in the cause chain decides, the default rule
+reads the members: the failure is transient only if each member is transient. If one member is
 unknown, the failure counts an attempt. So a handler with a defect reaches the
 attempt ceiling, also while a second handler waits for its database.
 

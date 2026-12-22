@@ -316,6 +316,22 @@ describe("classifyDeliveryFailure", () => {
 			expect(classifyDeliveryFailure(rejected)).toBe("unknown");
 		});
 
+		it.each([
+			[
+				"transient",
+				failure("reset", { code: "ECONNRESET" }),
+				failure("part 1"),
+			],
+			["unknown", failure("rejected", { retryable: false }), transient()],
+		])(
+			"is %s when the marker of its cause says so, whatever its members are",
+			(kind, cause, member) => {
+				const error = new AggregateError([member], "batch failed", { cause });
+
+				expect(classifyDeliveryFailure(error)).toBe(kind);
+			},
+		);
+
 		it("is transient when two handlers reject with the same error object", () => {
 			const shared = transient();
 
