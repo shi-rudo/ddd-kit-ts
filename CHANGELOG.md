@@ -1121,6 +1121,12 @@ immutable. Run one kit version per process during a cutover.
   `commitOutcome` is `"not-committed"` and the nearest `retryable` marker
   of its cause is `true`. A `RollbackError` is retryable when the nearest
   marker of the failure inside the transaction is `true`.
+- `EventSourcedAggregate.apply` throws `REENTRANT_APPLY` when
+  `validateEvent`, a fold, or `validateState` calls `apply()` on the same
+  aggregate. Before, a fold that applied a second event recorded that event
+  ahead of its cause and lost its state change. The commit succeeded, and
+  every later load threw `UNREPLAYABLE_AGGREGATE`. Apply both events in
+  sequence in the domain method.
 - An own `"__proto__"` key in an entity state, or in event metadata passed to
   `mergeMetadata` or `copyMetadata`, throws `PROTOTYPE_POLLUTION`. Before,
   the state copy replaced its prototype, and the key vanished.

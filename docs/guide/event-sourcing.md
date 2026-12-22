@@ -178,6 +178,21 @@ There is no `setState(...)` helper and no `addDomainEvent(...)` helper on
 transition together. `setState` throws `DIRECT_STATE_MUTATION`, and
 `addDomainEvent` throws `DIRECT_EVENT_RECORDING`.
 
+A fold is pure, so it must not record a decision. `validateEvent`, a fold,
+and `validateState` must not call `apply(...)` on the same aggregate. Such a
+call throws `REENTRANT_APPLY`, and the aggregate keeps its state, its version,
+and its pending events. If one decision causes two facts, apply both events in
+sequence in the domain method:
+
+```ts
+deposit(amount: number): void {
+  this.apply(this.createEvent("Deposited", { amount }));
+  if (amount >= 1000) {
+    this.apply(this.createEvent("BonusGranted", { amount: 10 }));
+  }
+}
+```
+
 A fold must derive state from `type` and `payload` only. A live `apply(...)`
 folds the event before the commit stamps it, so `eventId` and
 `occurredAt` do not exist yet. Replay folds stamped events through the
