@@ -12,9 +12,12 @@ const RETRYABLE_SQLSTATES: ReadonlySet<string> = new Set([
 	"40P01", // deadlock_detected
 ]);
 
-/** PostgreSQL refused a new connection for a reason that ends without a change. */
+/**
+ * PostgreSQL refused a new connection because of its own state.
+ * `53300` (too_many_connections) is not a member: the work itself can hold the
+ * connections, and so cause the refusal in each attempt.
+ */
 const UNAVAILABLE_SQLSTATES: ReadonlySet<string> = new Set([
-	"53300", // too_many_connections
 	"57P01", // admin_shutdown
 	"57P02", // crash_shutdown
 	"57P03", // cannot_connect_now
@@ -83,9 +86,8 @@ export class PgCommitOutcomeUnknownError extends InfrastructureError<"PG_COMMIT_
 }
 
 /**
- * PostgreSQL accepts no new connection now, for example because it starts, shuts
- * down, or has no free connection. The callback did not run, so nothing
- * committed. `RetryingTransactionScope` retries this error by default. The
+ * PostgreSQL accepts no new connection now, for example because it starts or
+ * shuts down. The callback did not run, so nothing committed. `RetryingTransactionScope` retries this error by default. The
  * driver error is the `cause`.
  */
 export class PgConnectionUnavailableError extends InfrastructureError<"PG_CONNECTION_UNAVAILABLE"> {

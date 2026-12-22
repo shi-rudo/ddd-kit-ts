@@ -1331,7 +1331,6 @@ describe("PgTransactionScope", () => {
 		it.each([
 			["starts or shuts down", "57P03"],
 			["ends the session during the connect", "57P01"],
-			["has no free connection", "53300"],
 		])(
 			"rejects with a retryable PgConnectionUnavailableError when the server %s",
 			async (_state, sqlState) => {
@@ -1349,7 +1348,7 @@ describe("PgTransactionScope", () => {
 			},
 		);
 
-		it("recognizes the answer of PostgreSQL to a role without a free connection", async () => {
+		it("passes on the refusal of a role without a free connection, because the work can hold the connections", async () => {
 			const role = `${database.name}_full`;
 			await database.pool.query(
 				`CREATE ROLE ${role} LOGIN PASSWORD 'secret' CONNECTION LIMIT 0`,
@@ -1361,8 +1360,8 @@ describe("PgTransactionScope", () => {
 			const failure = await connectFailure(url.href);
 			await database.pool.query(`DROP ROLE ${role}`);
 
-			expect(failure).toBeInstanceOf(PgConnectionUnavailableError);
-			expect(failure).toMatchObject({ sqlState: "53300" });
+			expect(failure).toMatchObject({ code: "53300" });
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
 		});
 
 		it("is transient through UnitOfWork", async () => {

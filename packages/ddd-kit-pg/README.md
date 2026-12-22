@@ -69,12 +69,12 @@ without an error. If your callback catches that failure and resolves, the scope
 rejects with `PgCommitRolledBackError`. Rethrow the failure, or run the statement
 in a savepoint.
 
-If PostgreSQL starts, shuts down, or has no free connection, it refuses a new
-connection. The scope then rejects with a `PgConnectionUnavailableError`, and
+If PostgreSQL starts or shuts down, it refuses a new connection. The scope then rejects with a `PgConnectionUnavailableError`, and
 your callback does not run. The error is retryable, so a delivery that fails with
 it counts no attempt. A wrong password or a wrong database name is a defect, and
-the driver error reaches you unchanged. The same applies to a timeout of the pool
-(`connectionTimeoutMillis`), which has no code, so a delivery counts an attempt.
+the driver error reaches you unchanged. The same applies if PostgreSQL has no free
+connection (`53300`), and to a timeout of the pool (`connectionTimeoutMillis`):
+your work can hold the connections itself. A delivery then counts an attempt.
 
 If the connection fails before the scope sends the `COMMIT`, nothing committed.
 The scope then rejects with a `PgConnectionLostError`, for example after a
