@@ -1,5 +1,6 @@
 import { type EventEmitter, errorMonitor } from "node:events";
 import {
+	classifyDeliveryFailure,
 	IdempotentUnitOfWork,
 	outboxWriterAcceptingEventLoss,
 	RetryingTransactionScope,
@@ -9,7 +10,7 @@ import {
 import { createTransactionScopeContractTests } from "@shirudo/ddd-kit/testing";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool, type PoolClient } from "pg";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
 import {
 	afterAll,
 	afterEach,
@@ -31,12 +32,15 @@ import {
 	openPostgresFaultProxy,
 	type SocketLoss,
 } from "../postgres-fault-proxy";
-import { DrizzleOnPgTransactionScope } from "./drizzle-on-pg-transaction-scope";
+import {
+	DrizzleOnPgTransactionScope,
+	type DrizzlePgTransaction,
+} from "./drizzle-on-pg-transaction-scope";
 import { DrizzleTransactionScope } from "./drizzle-transaction-scope";
 
 const losses: SocketLoss[] = ["closed", "reset"];
 
-async function openEnvironment() {
+async function openEnvironment(poolOptions: PoolConfig = {}) {
 	const database = await openIsolatedSchema();
 	await database.applySql("idempotency.sql");
 	await database.pool.query("CREATE TABLE probe (id text PRIMARY KEY)");
@@ -45,6 +49,7 @@ async function openEnvironment() {
 		connectionString: proxy.uri,
 		options: `-c search_path=${database.name}`,
 		max: 1,
+		...poolOptions,
 	});
 	const errorsWithoutListener: Error[] = [];
 	poolBehindProxy.on("error", (error) => errorsWithoutListener.push(error));
@@ -212,6 +217,66 @@ describe("DrizzleTransactionScope", () => {
 	});
 });
 
+describe("the connection of DrizzleTransactionScope", () => {
+	let env: Environment;
+
+	afterEach(() => env.teardown());
+
+	it("has an error listener when the pool opened it before the scope", async () => {
+		env = await openEnvironment();
+		await env.pool.query("SELECT 1");
+		const cut = env.proxy.loseNextReply("COMMIT", "closed");
+
+		await expect(
+			new DrizzleTransactionScope(env.pool).transactional((tx) =>
+				tx.execute(insertProbe("probe-1")),
+			),
+		).rejects.toThrow();
+
+		await cut;
+		expect(env.errorsWithoutListener).toEqual([]);
+	});
+
+	it("leaves the pool when the BEGIN gets no answer", async () => {
+		env = await openEnvironment({ connectionTimeoutMillis: 1_000 });
+		const scope = new DrizzleTransactionScope(env.pool);
+		void env.proxy.loseNextReply("BEGIN", "closed");
+		await expect(scope.transactional(async () => {})).rejects.toThrow();
+
+		await scope.transactional((tx) => tx.execute(insertProbe("probe-1")));
+
+		expect(await env.isDurable("probe-1")).toBe(true);
+	});
+
+	it("leaves the pool when the ROLLBACK gets no answer in time", async () => {
+		env = await openEnvironment({ query_timeout: 200 });
+		const scope = new DrizzleTransactionScope(env.pool);
+		await expect(
+			scope.transactional(async (tx) => {
+				await tx.execute(insertProbe("probe-1"));
+				await tx.execute(sql`SELECT pg_sleep(1)`);
+			}),
+		).rejects.toThrow();
+
+		await scope.transactional((tx) => tx.execute(insertProbe("probe-2")));
+
+		expect(await env.durableProbes()).toEqual(["probe-2"]);
+	});
+
+	it("stays in the pool when the callback rejects and the ROLLBACK succeeds", async () => {
+		env = await openEnvironment();
+		const rejection = new Error("the domain rejects");
+
+		await expect(
+			new DrizzleTransactionScope(env.pool).transactional(async () => {
+				throw rejection;
+			}),
+		).rejects.toBe(rejection);
+
+		expect(env.pool.idleCount).toBe(1);
+	});
+});
+
 describe("a serialization failure of a Drizzle statement", () => {
 	let env: Environment;
 
@@ -246,6 +311,80 @@ describe("a serialization failure of a Drizzle statement", () => {
 });
 
 describe("DrizzleOnPgTransactionScope", () => {
+	it.each(["db", "executor"] as const)(
+		"refuses a statement of the %s after the transaction ended",
+		async (handle) => {
+			const env = await openEnvironment();
+			const failure = new Error("the callback failed");
+			let late: Promise<unknown> | undefined;
+
+			await expect(
+				new DrizzleOnPgTransactionScope(env.pool).transactional(
+					async ({ db, executor }) => {
+						const insertTwo = async () => {
+							await db.execute(insertProbe("probe-1"));
+							await (handle === "db"
+								? db.execute(insertProbe("probe-2"))
+								: executor.query("INSERT INTO probe VALUES ('probe-2')"));
+						};
+						late = insertTwo().catch((error: unknown) => error);
+						throw failure;
+					},
+				),
+			).rejects.toBe(failure);
+
+			const refusal = (await late) as Error;
+			expect(refusal.cause ?? refusal).toMatchObject({
+				code: "TRANSACTION_CLOSED",
+			});
+			expect(await env.durableProbes()).toEqual([]);
+			await env.teardown();
+		},
+	);
+
+	it("gives a Drizzle write the row count of the driver", async () => {
+		const env = await openEnvironment();
+
+		const { rowCount } = await new DrizzleOnPgTransactionScope(
+			env.pool,
+		).transactional(({ db }) => db.execute(insertProbe("probe-1")));
+
+		expect(rowCount).toBe(1);
+		await env.teardown();
+	});
+
+	it.each([
+		["resolves", async () => {}],
+		[
+			"runs a statement of the executor",
+			async (executor: PgQueryExecutor) => {
+				await executor.query("SELECT 1");
+			},
+		],
+	] as const)(
+		"does not retry when the callback catches a lost Drizzle statement and %s",
+		async (_name, afterLoss) => {
+			const env = await openEnvironment();
+			const work = vi.fn(async ({ db, executor }: DrizzlePgTransaction) => {
+				await db.execute(insertProbe("probe-1"));
+				env.proxy.cutOpenConnections("closed");
+				await db.execute(insertProbe("probe-2")).catch(() => {});
+				await afterLoss(executor);
+			});
+
+			const failure = await new RetryingTransactionScope(
+				new DrizzleOnPgTransactionScope(env.pool),
+			)
+				.transactional(work)
+				.catch((error: unknown) => error);
+
+			expect(failure).toMatchObject({ code: "PG_ROLLBACK_FAILED" });
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+			expect(work).toHaveBeenCalledTimes(1);
+			await env.teardown();
+		},
+	);
+
 	it.each(losses)(
 		"rejects with PgRollbackFailedError when the socket is %s under a Drizzle statement",
 		async (loss) => {

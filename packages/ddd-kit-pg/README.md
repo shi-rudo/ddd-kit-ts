@@ -110,9 +110,15 @@ the caller unchanged, and its `commitOutcome` is `"unknown"`.
 this wiring if you write with Drizzle and with the stores of this package. The
 callback gets both a Drizzle database and the executor for the stores. The scope
 keeps the errors and the `commitOutcome` that this section describes, with one
-difference: it does not see the statements of Drizzle. If the connection fails
-under such a statement, the scope rejects with a `PgRollbackFailedError`, and a
-delivery counts an attempt.
+difference: `PgTransactionScope` does not see the statements of Drizzle. If the
+connection fails under such a statement, the scope rejects with a
+`PgRollbackFailedError`, also if the callback catches the failure. A delivery
+then counts an attempt.
+
+The statements of Drizzle and of the executor run one after another. A statement
+that starts after the transaction ended rejects with `TRANSACTION_CLOSED`. After a
+statement without an answer from PostgreSQL, each later statement rejects with
+the same failure.
 
 Do not call `transaction` on that Drizzle database. Its `commit` would end the
 transaction of the scope. Use a savepoint.

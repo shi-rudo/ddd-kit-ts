@@ -6,25 +6,44 @@ import type { Pool } from "pg";
 
 type DrizzleTx = Parameters<Parameters<NodePgDatabase["transaction"]>[0]>[0];
 
-/** A scope over the transaction of Drizzle. Create one for each pool. */
 export class DrizzleTransactionScope implements TransactionScope<DrizzleTx> {
-	private readonly db: NodePgDatabase;
+	constructor(private readonly pool: Pool) {}
 
-	constructor(pool: Pool) {
-		this.db = drizzle({ client: pool });
+	async transactional<T>(fn: (tx: DrizzleTx) => Promise<T>): Promise<T> {
+		const client = await this.pool.connect();
+		let connectionLost = false;
 		// An "error" event of a client without a listener ends the process.
-		// The statement that meets the lost connection reports the failure.
-		pool.on("connect", (client) => client.on("error", () => {}));
-	}
-
-	transactional<T>(fn: (tx: DrizzleTx) => Promise<T>): Promise<T> {
-		return this.db.transaction(async (tx) => {
-			const result = await fn(tx);
-			// If fn caught a failed statement, PostgreSQL answers the commit with
-			// a rollback, and Drizzle resolves. This statement fails instead.
-			await tx.execute(sql`select 1`);
+		const onConnectionError = () => {
+			connectionLost = true;
+		};
+		client.on("error", onConnectionError);
+		let work: { readonly failure: unknown } | undefined;
+		let transactionEnded = false;
+		try {
+			const result = await drizzle({ client }).transaction(async (tx) => {
+				try {
+					const value = await fn(tx);
+					// If fn caught a failed statement, PostgreSQL answers the commit
+					// with a rollback, and Drizzle resolves. This statement fails.
+					await tx.execute(sql`select 1`);
+					return value;
+				} catch (failure) {
+					work = { failure };
+					throw failure;
+				}
+			});
+			transactionEnded = true;
 			return result;
-		});
+		} catch (failure) {
+			// Drizzle rejects with the failure of the work only after its rollback
+			// succeeded.
+			transactionEnded = work !== undefined && work.failure === failure;
+			throw failure;
+		} finally {
+			client.off("error", onConnectionError);
+			// `true` destroys the connection. Its transaction can still be open.
+			client.release(!transactionEnded || connectionLost);
+		}
 	}
 }
 // #endregion drizzle-scope
