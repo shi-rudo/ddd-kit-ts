@@ -329,7 +329,7 @@ describe("IdempotentUnitOfWork on PostgreSQL", () => {
 		beforeEach(async () => {
 			proxy = await openPostgresFaultProxy(inject("postgresUri"));
 			pool = new Pool({
-				connectionString: proxy.uri,
+				...proxy.poolConfig,
 				options: `-c search_path=${database.name}`,
 				max: 1,
 			});

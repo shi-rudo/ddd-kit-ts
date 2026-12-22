@@ -47,7 +47,7 @@ async function openEnvironment(poolOptions: PoolConfig = {}) {
 	await database.pool.query("CREATE TABLE probe (id text PRIMARY KEY)");
 	const proxy = await openPostgresFaultProxy(inject("postgresUri"));
 	const poolBehindProxy = new Pool({
-		connectionString: proxy.uri,
+		...proxy.poolConfig,
 		options: `-c search_path=${database.name}`,
 		max: 1,
 		...poolOptions,
