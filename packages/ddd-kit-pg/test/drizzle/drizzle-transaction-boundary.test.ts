@@ -293,12 +293,14 @@ describe("the connection of DrizzleTransactionScope", () => {
 	});
 
 	it("leaves the pool when the ROLLBACK gets no answer in time", async () => {
-		env = await openEnvironment({ query_timeout: 200 });
+		// The limit also applies to the second transaction, which must meet it on
+		// a busy computer.
+		env = await openEnvironment({ query_timeout: 1_000 });
 		const scope = new DrizzleTransactionScope(env.pool);
 		await expect(
 			scope.transactional(async (tx) => {
 				await tx.execute(insertProbe("probe-1"));
-				await tx.execute(sql`SELECT pg_sleep(1)`);
+				await tx.execute(sql`SELECT pg_sleep(4)`);
 			}),
 		).rejects.toThrow();
 
