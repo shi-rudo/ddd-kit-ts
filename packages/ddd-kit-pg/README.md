@@ -80,6 +80,12 @@ retryable. The end of a session by `transaction_timeout` or
 the limit in each attempt. Such a failure is not retryable, and a delivery counts
 an attempt.
 
+A connection can also close while a statement runs, without an answer of
+PostgreSQL and without a connection code such as `ECONNRESET`. The statement can
+be the cause, for example if it crashes its backend. The client cannot tell this
+from a network failure, so the scope does not make the failure retryable, and a
+delivery counts an attempt.
+
 If no answer arrives for the `COMMIT`, for example because the connection
 fails, the scope rejects with `PgCommitOutcomeUnknownError` and destroys the
 connection. PostgreSQL possibly committed the transaction. Run the work again

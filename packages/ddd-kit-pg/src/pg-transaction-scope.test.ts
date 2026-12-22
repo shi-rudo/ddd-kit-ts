@@ -9,12 +9,13 @@ import {
 	type TransactionScope,
 	UnitOfWork,
 } from "@shirudo/ddd-kit";
-import type { PoolClient } from "pg";
+import { Pool, type PoolClient } from "pg";
 import {
 	afterEach,
 	beforeEach,
 	describe,
 	expect,
+	inject,
 	it,
 	vi,
 } from "vite-plus/test";
@@ -948,26 +949,93 @@ describe("PgTransactionScope", () => {
 			},
 		);
 
-		it("recognizes a socket that closes under a statement, without a code of the driver", async () => {
+		/** Runs a fast statement, then closes the socket under a slow one. */
+		const closeSocketUnderStatement = async (
+			reset: Error | undefined,
+			afterLoss: (
+				failure: unknown,
+				executor: PgQueryExecutor,
+			) => Promise<unknown>,
+		) => {
 			const client = await database.pool.connect();
 			const socket = (
 				client as unknown as {
-					connection: { stream: { destroy(): void } };
+					connection: { stream: { destroy(error?: Error): void } };
 				}
 			).connection.stream;
-
-			const failure = await rejectionOf(
+			return rejectionOf(
 				new PgTransactionScope({ connect: async () => client }).transactional(
 					async (executor) => {
 						await increment(executor, 1);
-						setTimeout(() => socket.destroy(), 50);
-						await executor.query("SELECT pg_sleep(2)");
+						setTimeout(() => socket.destroy(reset), 50);
+						const failure = await rejectionOf(
+							executor.query("SELECT pg_sleep(1)"),
+						);
+						return afterLoss(failure, executor);
 					},
 				),
 			);
+		};
+
+		it("recognizes a socket that closes under a statement with a connection code", async () => {
+			const reset = Object.assign(new Error("read ECONNRESET"), {
+				code: "ECONNRESET",
+			});
+
+			const failure = await closeSocketUnderStatement(reset, async (lost) => {
+				throw lost;
+			});
 
 			expect(failure).toBeInstanceOf(PgConnectionLostError);
 			expect(await counterValue(1)).toBe(0);
+		});
+
+		it.each<
+			[
+				string,
+				(failure: unknown, executor: PgQueryExecutor) => Promise<unknown>,
+			]
+		>([
+			[
+				"rejects with the failure",
+				async (failure) => {
+					throw failure;
+				},
+			],
+			[
+				"runs another statement",
+				(_failure, executor) => increment(executor, 1),
+			],
+			["resolves", async () => {}],
+		])(
+			"counts as an attempt when the socket closes under a statement without a code, and the callback %s",
+			async (_reaction, afterLoss) => {
+				const failure = await closeSocketUnderStatement(undefined, afterLoss);
+
+				expect(failure).toBeInstanceOf(InfrastructureError);
+				expect(classifyDeliveryFailure(failure)).toBe("unknown");
+			},
+		);
+
+		it("counts as an attempt when a pipelining client closes its socket after query_timeout", async () => {
+			const pool = new Pool({
+				connectionString: inject("postgresUri"),
+				max: 1,
+				query_timeout: 200,
+				...{ pipeline: true },
+			});
+			pool.on("error", () => {});
+
+			const failure = await rejectionOf(
+				new PgTransactionScope(pool).transactional(async (executor) => {
+					await executor.query("SELECT 1");
+					await executor.query("SELECT pg_sleep(1)");
+				}),
+			);
+			await pool.end();
+
+			expect(failure).toBeInstanceOf(PgRollbackFailedError);
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
 		});
 
 		it("keeps the failure of the work in the cause chain", async () => {

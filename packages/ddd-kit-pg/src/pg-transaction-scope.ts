@@ -1,5 +1,6 @@
 import { findInCauseChain } from "@shirudo/base-error";
 import {
+	classifyDeliveryFailure,
 	isWiringErrorLike,
 	KitWiringError,
 	type TransactionScope,
@@ -11,7 +12,6 @@ import {
 	PgCommitRolledBackError,
 	PgConnectionLostError,
 	PgRollbackFailedError,
-	PgTransactionNotOpenError,
 } from "./pg-errors";
 import type { PgQueryExecutor } from "./pg-query-executor";
 import {
@@ -61,7 +61,9 @@ export interface PgTransactionScopeOptions {
  * nothing committed. A callback that rejects for another reason, for example
  * with a domain rejection, does not become retryable. A session that PostgreSQL
  * ended because of `transaction_timeout` or
- * `idle_in_transaction_session_timeout` does not become retryable either.
+ * `idle_in_transaction_session_timeout` does not become retryable either. The
+ * same holds for a connection that closes under a statement without a code,
+ * because the statement can be the cause.
  *
  * A `COMMIT` without an answer reaches the caller as a
  * `PgCommitOutcomeUnknownError`: the transaction can be durable. `UnitOfWork`
@@ -112,7 +114,11 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 			connectionLoss ??= { failure };
 		};
 		client.on("error", onConnectionError);
-		const session = openSession(client, this.beginStatement);
+		const session = openSession(
+			client,
+			this.beginStatement,
+			() => connectionLoss !== undefined,
+		);
 		// No transaction is open on the connection, and its state is known.
 		let connectionClean = false;
 		try {
@@ -151,8 +157,8 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 					: begin.failure;
 			}
 			if (begin.status === "confirmed") {
-				const timedOut = isEndedByTimeLimit(session, connectionLoss);
-				if (connectionLoss !== undefined && !timedOut) {
+				const workIsSuspect = canWorkCauseLoss(session, connectionLoss);
+				if (connectionLoss !== undefined && !workIsSuspect) {
 					throw new PgConnectionLostError({ cause: connectionLoss.failure });
 				}
 				try {
@@ -168,7 +174,7 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 					if (
 						commitFailure instanceof PgCommitOutcomeUnknownError &&
 						isServerShutdown(lastStatementFailure) &&
-						!timedOut
+						!workIsSuspect
 					) {
 						throw new PgConnectionLostError({ cause: lastStatementFailure });
 					}
@@ -206,9 +212,7 @@ interface ConnectionLoss {
 /**
  * Tells if a statement of this transaction that met a lost connection caused
  * `failure`. A failure without an answer counts only if the client reported a
- * failed connection, because a value that the driver cannot serialize gives no
- * answer either. A wiring error states a defect, so it never counts. A
- * `PgTransactionNotOpenError` never counts either: its statement can be durable.
+ * failed connection. A wiring error states a defect, so it never counts.
  */
 function isCausedByLostConnection(
 	failure: unknown,
@@ -216,12 +220,8 @@ function isCausedByLostConnection(
 	connectionLoss: ConnectionLoss | undefined,
 ): boolean {
 	if (
-		isEndedByTimeLimit(session, connectionLoss) ||
-		findInCauseChain(
-			failure,
-			(node) =>
-				isWiringErrorLike(node) || node instanceof PgTransactionNotOpenError,
-		) !== undefined
+		canWorkCauseLoss(session, connectionLoss) ||
+		findInCauseChain(failure, isWiringErrorLike) !== undefined
 	) {
 		return false;
 	}
@@ -238,16 +238,21 @@ function isCausedByLostConnection(
 }
 
 /**
- * Tells if PostgreSQL ended the session because the transaction met a time
- * limit. The work can cause this in each attempt, so it is no lost connection.
+ * Tells if the work itself can be the cause of the loss, and so cause it again
+ * in each attempt. PostgreSQL ends a session that meets a time limit. A
+ * statement that crashes its backend, and one that the client gives up after
+ * `query_timeout`, fail without an answer and without a connection code.
  */
-function isEndedByTimeLimit(
+function canWorkCauseLoss(
 	session: TransactionSession,
 	connectionLoss: ConnectionLoss | undefined,
 ): boolean {
-	return [...session.statementFailures, connectionLoss?.failure].some(
-		(failure) =>
-			isErrorResponse(failure) && TIME_LIMIT_SQLSTATES.has(failure.code),
+	return (
+		session.hasUnexplainedFailure ||
+		[...session.statementFailures, connectionLoss?.failure].some(
+			(failure) =>
+				isErrorResponse(failure) && TIME_LIMIT_SQLSTATES.has(failure.code),
+		)
 	);
 }
 
@@ -304,6 +309,11 @@ interface TransactionSession {
 	/** The failure of the last statement, or `undefined` if it succeeded. */
 	readonly lastStatementFailure: unknown;
 	/**
+	 * A statement went out before the client reported a loss, and it failed
+	 * without an answer of PostgreSQL and without a connection code.
+	 */
+	readonly hasUnexplainedFailure: boolean;
+	/**
 	 * Waits for the statements that the callback started, then tells what became
 	 * of the `BEGIN`. No `BEGIN` goes to PostgreSQL without a statement.
 	 */
@@ -332,12 +342,14 @@ type Begin =
 function openSession(
 	client: PoolClient,
 	beginStatement: string,
+	isLossReported: () => boolean,
 ): TransactionSession {
 	let open = true;
 	let begin: Begin = { status: "not sent" };
 	let lastStatement: Promise<unknown> = Promise.resolve();
 	const statementFailures = new Set<unknown>();
 	let lastStatementFailure: unknown;
+	let hasUnexplainedFailure = false;
 
 	const inTurn = <R>(send: () => Promise<R>): Promise<R> => {
 		const statement = lastStatement.then(send);
@@ -398,15 +410,22 @@ function openSession(
 						details: { operation: "PgQueryExecutor.query" },
 					});
 				}
+				let sentAfterLoss = false;
 				try {
-					const { rows } = await inTurn(() =>
-						send(text, values && [...values]),
-					);
+					const { rows } = await inTurn(() => {
+						sentAfterLoss = isLossReported();
+						return send(text, values && [...values]);
+					});
 					lastStatementFailure = undefined;
 					return { rows };
 				} catch (failure) {
 					lastStatementFailure = failure;
 					statementFailures.add(failure);
+					// The default rule of the kit knows the connection codes.
+					hasUnexplainedFailure ||=
+						!sentAfterLoss &&
+						!isErrorResponse(failure) &&
+						classifyDeliveryFailure(failure) !== "transient";
 					throw failure;
 				}
 			},
@@ -414,6 +433,9 @@ function openSession(
 		statementFailures,
 		get lastStatementFailure() {
 			return lastStatementFailure;
+		},
+		get hasUnexplainedFailure() {
+			return hasUnexplainedFailure;
 		},
 		settledBegin: async () => {
 			await lastStatement;
