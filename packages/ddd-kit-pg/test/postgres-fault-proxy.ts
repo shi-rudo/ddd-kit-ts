@@ -1,4 +1,5 @@
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
+import type { PoolConfig } from "pg";
 
 /** `closed` gives the driver no code. `reset` gives it `ECONNRESET`. */
 export type SocketLoss = "closed" | "reset";
@@ -10,8 +11,15 @@ type Command = "BEGIN" | "UPDATE" | "COMMIT" | "ROLLBACK";
  * of the protocol. Each promise resolves when the cut occurs.
  */
 export interface PostgresFaultProxy {
-	/** The connection string of the database behind the proxy. */
-	readonly uri: string;
+	/**
+	 * Connects a pool to the database behind the proxy. TCP sends a reset one
+	 * time. If a busy computer loses it, the client waits on a connection without
+	 * a peer. The keepalive probe gets a new reset after one second.
+	 */
+	readonly poolConfig: Pick<
+		PoolConfig,
+		"connectionString" | "keepAlive" | "keepAliveInitialDelayMillis"
+	>;
 	/** Cuts the connection in place of the next `command`: PostgreSQL never gets it. */
 	loseNextRequest(command: Command, loss: SocketLoss): Promise<void>;
 	/** Cuts the connection after PostgreSQL ran the next `command`: the client never gets the answer. */
@@ -138,7 +146,11 @@ export async function openPostgresFaultProxy(
 		for (const cut of [...connections]) cut(loss);
 	};
 	return {
-		uri: uri.href,
+		poolConfig: {
+			connectionString: uri.href,
+			keepAlive: true,
+			keepAliveInitialDelayMillis: 1_000,
+		},
 		loseNextRequest: (command, loss) => arm("request", command, loss),
 		loseNextReply: (command, loss) => arm("reply", command, loss),
 		cutOpenConnections,

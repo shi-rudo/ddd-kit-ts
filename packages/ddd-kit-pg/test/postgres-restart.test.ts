@@ -10,7 +10,7 @@ import {
 	type TransactionScope,
 	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
-import { Pool, type PoolClient } from "pg";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
 import { PgBoss } from "pg-boss";
 import {
 	afterAll,
@@ -60,9 +60,9 @@ describe("an abrupt restart of PostgreSQL", () => {
 
 	afterAll(() => postgres?.stop());
 
-	const openPool = (connectionString: string) => {
+	const openPool = (config: PoolConfig) => {
 		const opened = new Pool({
-			connectionString,
+			...config,
 			max: POOL_SIZE,
 			connectionTimeoutMillis: 2_000,
 		});
@@ -74,7 +74,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 		diagnostics = new RecoveryDiagnostics();
 		interruption = new Interruption();
 		connectedClients = new Set();
-		pool = openPool(postgres.uri);
+		pool = openPool({ connectionString: postgres.uri });
 		pool.on("connect", (client) => {
 			connectedClients.add(client);
 			// `@types/pg` declares only some events of the driver.
@@ -184,7 +184,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 		"keeps committed writes, drops the write in flight, and gives one effect for each replayed key",
 		async () => {
 			const proxy = await openPostgresFaultProxy(postgres.uri);
-			const poolBehindProxy = openPool(proxy.uri);
+			const poolBehindProxy = openPool(proxy.poolConfig);
 			await addEffectOnce("committed");
 			const cut = proxy.loseNextReply("COMMIT", "reset");
 			await expect(

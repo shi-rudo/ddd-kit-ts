@@ -49,7 +49,7 @@ describe("PgTransactionScope when the socket fails", () => {
 		await database.pool.query("INSERT INTO counter VALUES (1, 0)");
 		proxy = await openPostgresFaultProxy(inject("postgresUri"));
 		pool = new Pool({
-			connectionString: proxy.uri,
+			...proxy.poolConfig,
 			options: `-c search_path=${database.name}`,
 			max: 1,
 		});
