@@ -646,6 +646,30 @@ describe("OutboxDispatcher", () => {
 		expect(String(pollErrors[0])).toContain("evt-1");
 	});
 
+	it("counts an attempt when the timer of the sink ends at the delivery deadline before the timer of the dispatcher", async () => {
+		vi.useFakeTimers();
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1)]);
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async (_record, context) => {
+					vi.setSystemTime(context.deadlineAt);
+					expect(context.signal.aborted).toBe(false);
+					throw new DOMException("publish timed out", "TimeoutError");
+				},
+			},
+		});
+
+		try {
+			await dispatcher.drainOnce();
+
+			expect(await outbox.deadLetters()).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("dead-letters a record whose delivery keeps running past the delivery budget", async () => {
 		vi.useFakeTimers();
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });

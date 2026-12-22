@@ -1,6 +1,7 @@
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
+	isExecutionTimeOver,
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
@@ -337,7 +338,9 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					// context.signal never reaches the dead letter and every
 					// redelivery spawns another zombie execution.
 					const ownBudgetExpired =
-						!signal?.aborted && boundedContext?.signal.aborted === true;
+						!signal?.aborted &&
+						boundedContext !== undefined &&
+						isExecutionTimeOver(boundedContext);
 					try {
 						if (assessment.kind === "permanent") {
 							await this.moveToDeadLetters(deadline, error, signal);

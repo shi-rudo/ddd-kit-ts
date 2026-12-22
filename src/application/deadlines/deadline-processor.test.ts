@@ -1565,6 +1565,27 @@ describe("DeadlineProcessor", () => {
 		}
 	});
 
+	it("counts an attempt when the timer of the handler ends at the delivery deadline before the timer of the processor", async () => {
+		vi.useFakeTimers();
+		const store = await seeded([{ key: "a" }], { maxDeliveryAttempts: 1 });
+		const processor = fastProcessor({
+			store,
+			handler: async (_deadline, context) => {
+				vi.setSystemTime(context.deadlineAt);
+				expect(context.signal.aborted).toBe(false);
+				throw new DOMException("handler timed out", "TimeoutError");
+			},
+		});
+
+		try {
+			await processor.drainOnce();
+
+			expect(await store.deadLetters()).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("aborts a never-settling handler without counting shutdown as a delivery failure", async () => {
 		const store = await seeded([{ key: "a" }], { maxDeliveryAttempts: 1 });
 		let context: ExecutionContext | undefined;

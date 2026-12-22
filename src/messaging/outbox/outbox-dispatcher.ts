@@ -7,6 +7,7 @@ import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
+	isExecutionTimeOver,
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
@@ -571,7 +572,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				}
 				failed = {
 					error,
-					ownBudgetExpired: boundedContext?.signal.aborted === true,
+					ownBudgetExpired:
+						boundedContext !== undefined && isExecutionTimeOver(boundedContext),
 				};
 			}
 			if (failed === undefined) {
