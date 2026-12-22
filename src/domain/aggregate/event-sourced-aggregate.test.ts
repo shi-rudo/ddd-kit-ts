@@ -1579,6 +1579,99 @@ describe("markReconstituted on an event-sourced aggregate", () => {
 	});
 });
 
+describe("apply rejects a decision made while it evaluates an event", () => {
+	type Deposited = DomainEvent<"Deposited", { amount: number }>;
+	type BonusGranted = DomainEvent<"BonusGranted", { amount: number }>;
+	type AccountEvent = Deposited | BonusGranted;
+	type AccountState = { readonly balance: number };
+	type BonusSite = "fold" | "validateEvent" | "validateState" | "nowhere";
+
+	class Account extends EventSourcedAggregate<
+		AccountState,
+		TestId,
+		AccountEvent
+	> {
+		protected readonly aggregateType = "Account";
+		bonusSite: BonusSite = "nowhere";
+
+		constructor() {
+			const stateRule = { check: (): void => {} };
+			super(
+				"account-1" as TestId,
+				{ balance: 0 },
+				{ validateState: () => stateRule.check() },
+			);
+			stateRule.check = () => this.grantBonusFrom("validateState");
+		}
+
+		deposit(amount: number): void {
+			this.apply(this.createEvent<Deposited>("Deposited", { amount }));
+		}
+
+		private grantBonusFrom(site: BonusSite): void {
+			if (this.bonusSite !== site) return;
+			this.apply(
+				this.createEvent<BonusGranted>("BonusGranted", { amount: 10 }),
+			);
+		}
+
+		protected override validateEvent(event: { type: string }): void {
+			if (event.type === "Deposited") this.grantBonusFrom("validateEvent");
+		}
+
+		protected readonly folds = {
+			Deposited: (
+				state: AccountState,
+				event: { payload: { amount: number } },
+			): AccountState => {
+				this.grantBonusFrom("fold");
+				return { balance: state.balance + event.payload.amount };
+			},
+			BonusGranted: (
+				state: AccountState,
+				event: { payload: { amount: number } },
+			): AccountState => ({ balance: state.balance + event.payload.amount }),
+		};
+	}
+
+	it.each(["fold", "validateEvent", "validateState"] as const)(
+		"rejects an apply from %s and keeps state, version, and pending list",
+		(site) => {
+			const account = new Account();
+			account.deposit(1);
+			const stateBefore = account.state;
+			const pendingBefore = account.pendingEvents;
+			account.bonusSite = site;
+
+			expect(() => account.deposit(1000)).toThrow(
+				expect.objectContaining({
+					code: "REENTRANT_APPLY",
+					details: {
+						identity: account.aggregateIdentity,
+						eventType: "BonusGranted",
+					},
+				}),
+			);
+
+			expect(account.state).toBe(stateBefore);
+			expect(account.version).toBe(1);
+			expect(account.pendingEvents).toEqual(pendingBefore);
+		},
+	);
+
+	it("accepts the next event after a rejected one", () => {
+		const account = new Account();
+		account.bonusSite = "fold";
+		expect(() => account.deposit(1000)).toThrow();
+		account.bonusSite = "nowhere";
+
+		account.deposit(5);
+
+		expect(account.state).toEqual({ balance: 5 });
+		expect(account.version).toBe(1);
+	});
+});
+
 describe("state changes only through events", () => {
 	class BypassingAggregate extends TestEventSourcedAggregate {
 		overwrite(value: number): void {
