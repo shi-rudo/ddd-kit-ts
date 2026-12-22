@@ -10,7 +10,8 @@ import {
 import { createTransactionScopeContractTests } from "@shirudo/ddd-kit/testing";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
-import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { pgTable, text } from "drizzle-orm/pg-core";
+import { type DatabaseError, Pool, type PoolClient, type PoolConfig } from "pg";
 import {
 	afterAll,
 	afterEach,
@@ -217,6 +218,49 @@ describe("DrizzleTransactionScope", () => {
 	});
 });
 
+describe("the Drizzle configuration of a scope", () => {
+	const orders = pgTable("orders", {
+		id: text().primaryKey(),
+		placedBy: text(),
+	});
+	const config = { schema: { orders }, casing: "snake_case" } as const;
+	const order = { id: "order-1", placedBy: "customer-1" };
+	let env: Environment;
+
+	beforeEach(async () => {
+		env = await openEnvironment();
+		await env.pool.query(
+			"CREATE TABLE orders (id text PRIMARY KEY, placed_by text)",
+		);
+	});
+
+	afterEach(() => env.teardown());
+
+	it("applies in a transaction of DrizzleTransactionScope", async () => {
+		const read = await new DrizzleTransactionScope(
+			env.pool,
+			config,
+		).transactional(async (tx) => {
+			await tx.insert(orders).values(order);
+			return tx.query.orders.findFirst();
+		});
+
+		expect(read).toEqual(order);
+	});
+
+	it("applies in a transaction of DrizzleOnPgTransactionScope", async () => {
+		const read = await new DrizzleOnPgTransactionScope(
+			env.pool,
+			config,
+		).transactional(async ({ db }) => {
+			await db.insert(orders).values(order);
+			return db.query.orders.findFirst();
+		});
+
+		expect(read).toEqual(order);
+	});
+});
+
 describe("the connection of DrizzleTransactionScope", () => {
 	let env: Environment;
 
@@ -311,6 +355,45 @@ describe("a serialization failure of a Drizzle statement", () => {
 });
 
 describe("DrizzleOnPgTransactionScope", () => {
+	it("does not retry when the callback catches a statement that met transaction_timeout", async () => {
+		const env = await openEnvironment();
+		const work = vi.fn(async ({ db }: DrizzlePgTransaction) => {
+			await db.execute(sql`SET LOCAL transaction_timeout = 200`);
+			await db.execute(sql`SELECT pg_sleep(2)`).catch(() => {});
+			// The client reports the closed connection after the statement failed.
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		});
+
+		const failure = await new RetryingTransactionScope(
+			new DrizzleOnPgTransactionScope(env.pool),
+		)
+			.transactional(work)
+			.catch((error: unknown) => error);
+
+		expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		expect(work).toHaveBeenCalledTimes(1);
+		await env.teardown();
+	});
+
+	it("recovers with a savepoint when the driver has another error class", async () => {
+		const env = await openEnvironment();
+		const pool = {
+			connect: async () => withForeignErrorClass(await env.pool.connect()),
+		};
+
+		await new DrizzleOnPgTransactionScope(pool).transactional(
+			async ({ db }) => {
+				await db.execute(insertProbe("probe-1"));
+				await db.execute(sql`SAVEPOINT before_duplicate`);
+				await db.execute(insertProbe("probe-1")).catch(() => {});
+				await db.execute(sql`ROLLBACK TO SAVEPOINT before_duplicate`);
+			},
+		);
+
+		expect(await env.durableProbes()).toEqual(["probe-1"]);
+		await env.teardown();
+	});
+
 	it.each(["db", "executor"] as const)(
 		"refuses a statement of the %s after the transaction ended",
 		async (handle) => {
@@ -560,4 +643,23 @@ function rootMessageOf(error: unknown): string {
 	let root = error as Error;
 	while (root.cause instanceof Error) root = root.cause;
 	return root.message;
+}
+
+/** A native client, or one from a second copy of pg, has another error class. */
+function withForeignErrorClass(client: PoolClient): PoolClient {
+	return new Proxy(client, {
+		get: (target, property) => {
+			const member = Reflect.get(target, property);
+			if (typeof member !== "function") return member;
+			if (property !== "query") return member.bind(target);
+			return async (...statement: unknown[]) => {
+				try {
+					return await Reflect.apply(member, target, statement);
+				} catch (failure) {
+					const { message, code, severity } = failure as DatabaseError;
+					throw Object.assign(new Error(message), { code, severity });
+				}
+			};
+		},
+	});
 }

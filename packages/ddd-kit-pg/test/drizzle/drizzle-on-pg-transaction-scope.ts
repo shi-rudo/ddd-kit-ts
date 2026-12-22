@@ -1,6 +1,7 @@
 import { KitWiringError, type TransactionScope } from "@shirudo/ddd-kit";
+import type { DrizzleConfig } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { DatabaseError, type PoolClient } from "pg";
+import type { PoolClient } from "pg";
 import type { PgQueryExecutor } from "../../src/pg-query-executor";
 import {
 	type PgClientPool,
@@ -8,23 +9,34 @@ import {
 } from "../../src/pg-transaction-scope";
 
 // #region drizzle-on-pg-scope
-export interface DrizzlePgTransaction {
+type Schema = Record<string, unknown>;
+
+export interface DrizzlePgTransaction<
+	TSchema extends Schema = Record<string, never>,
+> {
 	/**
 	 * Drizzle on the connection of the transaction. `transaction` is not
 	 * available, because its `commit` would end the open transaction.
 	 */
-	readonly db: Omit<NodePgDatabase, "transaction">;
+	readonly db: Omit<NodePgDatabase<TSchema>, "transaction">;
 	/** For the adapters of this package, on the same transaction. */
 	readonly executor: PgQueryExecutor;
 }
 
 /** `PgTransactionScope` owns the transaction, and Drizzle runs statements in it. */
-export class DrizzleOnPgTransactionScope
-	implements TransactionScope<DrizzlePgTransaction>
+export class DrizzleOnPgTransactionScope<
+	TSchema extends Schema = Record<string, never>,
+> implements TransactionScope<DrizzlePgTransaction<TSchema>>
 {
-	constructor(private readonly pool: PgClientPool) {}
+	/** `config` is the configuration of your Drizzle database, for example `casing`. */
+	constructor(
+		private readonly pool: PgClientPool,
+		private readonly config: DrizzleConfig<TSchema> = {},
+	) {}
 
-	transactional<T>(fn: (tx: DrizzlePgTransaction) => Promise<T>): Promise<T> {
+	transactional<T>(
+		fn: (tx: DrizzlePgTransaction<TSchema>) => Promise<T>,
+	): Promise<T> {
 		let client: PoolClient;
 		const scope = new PgTransactionScope({
 			connect: async () => {
@@ -45,7 +57,7 @@ export class DrizzleOnPgTransactionScope
 			let result: T;
 			try {
 				result = await fn({
-					db: drizzle({ client: drizzleClient }),
+					db: drizzle({ ...this.config, client: drizzleClient }),
 					executor: {
 						query: (...statement) =>
 							statements.run(() => executor.query(...statement)),
@@ -54,7 +66,7 @@ export class DrizzleOnPgTransactionScope
 			} finally {
 				await statements.end();
 			}
-			statements.assertAnswered();
+			statements.assertSessionIntact();
 			return result;
 		});
 	}
@@ -64,7 +76,7 @@ export class DrizzleOnPgTransactionScope
 class TransactionStatements {
 	private ended = false;
 	private last: Promise<unknown> = Promise.resolve();
-	private unanswered: { readonly failure: unknown } | undefined;
+	private sessionFailure: { readonly failure: unknown } | undefined;
 
 	async run<R>(send: () => Promise<R>): Promise<R> {
 		// The pool can give the connection to another transaction.
@@ -78,11 +90,11 @@ class TransactionStatements {
 			});
 		}
 		const statement = this.last.then(() => {
-			this.assertAnswered();
+			this.assertSessionIntact();
 			return send();
 		});
 		this.last = statement.catch((failure: unknown) => {
-			if (!(failure instanceof DatabaseError)) this.unanswered ??= { failure };
+			if (canEndSession(failure)) this.sessionFailure ??= { failure };
 		});
 		return statement;
 	}
@@ -94,12 +106,26 @@ class TransactionStatements {
 	}
 
 	/**
-	 * Throws the failure of a statement that PostgreSQL did not answer. That
-	 * statement can be the cause of a lost connection, so a caller must not see
-	 * only the loss, which is retryable.
+	 * Throws the failure of a statement that can be the cause of a lost
+	 * connection. Without it, the caller sees only the loss, which is retryable.
 	 */
-	assertAnswered(): void {
-		if (this.unanswered) throw this.unanswered.failure;
+	assertSessionIntact(): void {
+		if (this.sessionFailure) throw this.sessionFailure.failure;
 	}
+}
+
+/**
+ * Tells if a statement failed without an answer of PostgreSQL, or met a time
+ * limit that ends the session. The fields decide, because the error class
+ * differs between the native client and each copy of pg.
+ */
+function canEndSession(failure: unknown): boolean {
+	const { code, severity } = failure as { code?: unknown; severity?: unknown };
+	const isAnswer = typeof code === "string" && typeof severity === "string";
+	return (
+		!isAnswer ||
+		code === "25P03" || // idle_in_transaction_session_timeout
+		code === "25P04" // transaction_timeout
+	);
 }
 // #endregion drizzle-on-pg-scope

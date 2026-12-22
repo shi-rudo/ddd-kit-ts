@@ -156,6 +156,9 @@ scope. Name it explicitly. A context-free scope should be
 
 <<< ../../packages/ddd-kit-pg/test/drizzle/drizzle-transaction-scope.ts#drizzle-scope{ts}
 
+Give the scope the configuration of your Drizzle database, for example `schema`
+and `casing`. The scope creates its own Drizzle database for each transaction.
+
 The scope takes the connection from the pool itself. These guards are necessary
 with `drizzle-orm` 0.45.4 over `pg`:
 

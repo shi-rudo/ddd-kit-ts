@@ -117,8 +117,11 @@ then counts an attempt.
 
 The statements of Drizzle and of the executor run one after another. A statement
 that starts after the transaction ended rejects with `TRANSACTION_CLOSED`. After a
-statement without an answer from PostgreSQL, each later statement rejects with
-the same failure.
+statement without an answer from PostgreSQL, or one that met
+`transaction_timeout`, each later statement rejects with the same failure.
+
+Give the scope the configuration of your Drizzle database, for example `schema`
+and `casing`. The scope creates its own Drizzle database for each transaction.
 
 Do not call `transaction` on that Drizzle database. Its `commit` would end the
 transaction of the scope. Use a savepoint.
