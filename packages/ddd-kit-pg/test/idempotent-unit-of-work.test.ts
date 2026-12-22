@@ -11,18 +11,33 @@ import {
 	InfrastructureError,
 	type PersistenceModel,
 	type RepositoryTracking,
+	RetryingTransactionScope,
 	readStreamPages,
 	reconstituteAggregateFromStreamPages,
+	type TransactionScope,
 	type UnstampedDomainEventOf,
 	versionAtLoad,
 } from "@shirudo/ddd-kit";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { Pool } from "pg";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	inject,
+	it,
+	vi,
+} from "vite-plus/test";
 import { PgEventStore } from "../src/pg-event-store";
 import { PgIdempotencyStore } from "../src/pg-idempotency-store";
 import { PgOutbox } from "../src/pg-outbox";
 import type { PgQueryExecutor } from "../src/pg-query-executor";
 import { PgTransactionScope } from "../src/pg-transaction-scope";
 import { type IsolatedSchema, openIsolatedSchema } from "./isolated-schema";
+import {
+	openPostgresFaultProxy,
+	type PostgresFaultProxy,
+} from "./postgres-fault-proxy";
 
 type NoteWritten = DomainEvent<"NoteWritten", { text: string }>;
 
@@ -126,9 +141,13 @@ describe("IdempotentUnitOfWork on PostgreSQL", () => {
 		await database.teardown();
 	});
 
-	const unitOfWork = () =>
+	const unitOfWork = (
+		scope: TransactionScope<PgQueryExecutor> = new PgTransactionScope(
+			database.pool,
+		),
+	) =>
 		new IdempotentUnitOfWork({
-			scope: new PgTransactionScope(database.pool),
+			scope,
 			outbox,
 			idempotency: new PgIdempotencyStore(),
 			repositories: {
@@ -301,5 +320,60 @@ describe("IdempotentUnitOfWork on PostgreSQL", () => {
 			result: { noteId: id },
 		});
 		expect(await storedTexts()).toEqual(["first"]);
+	});
+
+	describe("when the socket fails at the COMMIT", () => {
+		let proxy: PostgresFaultProxy;
+		let pool: Pool;
+
+		beforeEach(async () => {
+			proxy = await openPostgresFaultProxy(inject("postgresUri"));
+			pool = new Pool({
+				connectionString: proxy.uri,
+				options: `-c search_path=${database.name}`,
+				max: 1,
+			});
+		});
+
+		afterEach(async () => {
+			await pool.end();
+			await proxy.close();
+		});
+
+		it.each([
+			["replays the durable outcome when the reply is lost", "reply", true],
+			["runs the work when the request is lost", "request", false],
+		] as const)(
+			"does not retry blindly, and a run with the same key %s",
+			async (_behavior, side, replayed) => {
+				const id = "note-1" as NoteId;
+				const cut =
+					side === "reply"
+						? proxy.loseNextReply("COMMIT", "reset")
+						: proxy.loseNextRequest("COMMIT", "reset");
+				const work = vi.fn(() => Note.start(id, "first"));
+				const start = () =>
+					unitOfWork(
+						new RetryingTransactionScope(new PgTransactionScope(pool)),
+					).run(
+						{ key: `start-note:${id}`, fingerprint: "start" },
+						async ({ repositories }) => {
+							repositories.notes.add(work());
+							return { noteId: id };
+						},
+					);
+
+				await expect(start()).rejects.toMatchObject({
+					code: "COMMIT_FAILED",
+					commitOutcome: "unknown",
+				});
+				await cut;
+				expect(work).toHaveBeenCalledTimes(1);
+
+				expect(await start()).toEqual({ replayed, result: { noteId: id } });
+				expect(await storedTexts()).toEqual(["first"]);
+				expect(await pendingTexts()).toEqual(["first"]);
+			},
+		);
 	});
 });
