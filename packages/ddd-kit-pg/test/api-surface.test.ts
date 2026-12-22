@@ -18,10 +18,12 @@ describe("the public API of the package", () => {
 			"PgProjectionCheckpointStore",
 			"PgRetryableTransactionFailureError",
 			"PgRollbackFailedError",
+			"PgSchemaMismatchError",
 			"PgSnapshotStore",
 			"PgTransactionNotOpenError",
 			"PgTransactionScope",
 			"PgUnsupportedIsolationLevelError",
+			"assertPgSchema",
 			"fromPg",
 			"fromPgPool",
 		]);

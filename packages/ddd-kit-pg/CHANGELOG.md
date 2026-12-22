@@ -114,3 +114,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `maxDeliveryAttempts` sets another ceiling. `moveToDeadLetters` moves a
   pending deadline to the dead letters, whatever its attempt count, and counts
   one attempt.
+- `assertPgSchema`, a check for the start of an application. It rejects with a
+  `PgSchemaMismatchError` that names each missing table and column. The README
+  describes how a change of a released table ships in `sql/upgrades/`, and how
+  your migration tool runs it.

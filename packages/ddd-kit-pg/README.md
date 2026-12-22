@@ -203,6 +203,51 @@ schemas with tables of their own do not.
 | `PgProjectionCheckpointStore` | `sql/projection-checkpoint.sql` |
 | `PgSnapshotStore` | `sql/snapshot.sql` |
 
+Check the tables at the start of your application, before the first write:
+
+```ts
+import { assertPgSchema, fromPgPool } from "@shirudo/ddd-kit-pg";
+
+await assertPgSchema(fromPgPool(pool), ["outbox", "idempotency"]);
+```
+
+The names are the names of the files in `sql/`. If a table or a column is
+missing, the call rejects with a `PgSchemaMismatchError` that names it. The check
+only reads. It does not compare types, constraints or indexes.
+
+### Upgrade the tables
+
+The package describes a change of its tables, and your migration tool runs it.
+The package never changes a table itself. A file in `sql/` is always the complete
+install for an empty schema. A change of a released table also ships as
+`sql/upgrades/<file>/<number>-<change>.sql`, for example
+`sql/upgrades/outbox/0002-claim-count.sql`. No upgrade ships before the first
+release of the package.
+
+1. Make a backup, and prove that you can restore it.
+2. Read the first lines of each new file. They say if the older application can
+   run during and after the upgrade. If it cannot, stop it first.
+3. Copy the new files of your tables into your migrations, in the order of their
+   numbers. Do not skip a number.
+4. Set a `lock_timeout` for the migration. An `ALTER TABLE` waits for each open
+   transaction on the table, and later statements wait behind it. A
+   `CREATE INDEX` blocks the writes to the table while it runs.
+5. Run each file in a transaction of its own. Then deploy the new application.
+
+If a file fails, or if the session ends, PostgreSQL rolls back that file. The
+files before it stay. Correct the cause, and continue at the file that failed.
+
+There is no file for the way back. If the first lines of a file allow the older
+application, you can deploy it again and keep the upgraded tables. If they do
+not, the first write of the new application is the point of no return. After
+it, correct the problem with a newer version, or restore the backup and lose
+the writes since then.
+
+`test/schema-upgrade.test.ts` runs this procedure on PostgreSQL 18 and 19, with
+an earlier state of the tables. It compares the result with a new install, and
+it proves that pending events, claims, receipts, idempotency outcomes, deadlines
+and ended sources survive.
+
 ## Idempotency
 
 `PgIdempotencyStore` keeps each record until you delete it. Delete old records
