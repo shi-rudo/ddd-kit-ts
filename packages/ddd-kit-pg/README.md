@@ -132,6 +132,30 @@ These rules make each effect durable one time and keep the application responsiv
 default. A restart can take longer, so set `maxAttempts` and `maxDelayMs` for
 your server, or let the caller send the command again.
 
+### A worker that dies or stops
+
+`test/worker-crash.test.ts` runs workers in processes of their own. It kills a
+worker before and after the commit of its effect. It also suspends a worker,
+lets a replacement work, and then resumes the first one. Each consumer keeps one
+effect for each message, and a late report of the old worker changes nothing.
+These rules make that possible:
+
+- Give each delivery a stable key, for example the name of the consumer and the
+  id of the message, and commit the effect with `withIdempotentCommit`.
+- Set `idle_in_transaction_session_timeout` on the pool of a worker, for example
+  with `options: "-c idle_in_transaction_session_timeout=60000"`. A worker that
+  stops inside a transaction otherwise keeps the key. Each redelivery then fails
+  with `IdempotencyInFlightError`, and pg-boss counts each one against
+  `retryLimit`. Choose a time longer than the longest pause between two
+  statements of your work.
+- Run one poll loop per `PgDeadlineStore`. Two loops deliver a deadline two
+  times. The key then keeps one effect, but the handler runs two times.
+
+The recovery time follows from your settings. pg-boss gives the job of a dead
+worker to another worker after `expireInSeconds`, the next check of its
+supervisor and `retryDelay`. An outbox record returns when its `leaseMs` ends. A
+deadline has no claim, so the next poll returns it.
+
 ### With Drizzle
 
 `test/drizzle/drizzle-on-pg-transaction-scope.ts` shows a scope in which
