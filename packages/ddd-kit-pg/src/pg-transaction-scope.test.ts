@@ -1068,6 +1068,100 @@ describe("PgTransactionScope", () => {
 			expect(failure).toMatchObject({ workFailure: { code: "23505" } });
 		});
 
+		it.each<[string, (executor: PgQueryExecutor) => Promise<unknown>]>([
+			[
+				"transaction_timeout ends a statement",
+				async (executor) => {
+					await executor.query("SET LOCAL transaction_timeout = 50");
+					await executor.query("SELECT pg_sleep(2)");
+				},
+			],
+			[
+				"the callback catches a statement that transaction_timeout ended",
+				async (executor) => {
+					await executor.query("SET LOCAL transaction_timeout = 50");
+					await rejectionOf(executor.query("SELECT pg_sleep(2)"));
+					await new Promise((resolve) => setTimeout(resolve, 50));
+				},
+			],
+			[
+				"idle_in_transaction_session_timeout ends the session before a statement",
+				async (executor) => {
+					await executor.query(
+						"SET LOCAL idle_in_transaction_session_timeout = 50",
+					);
+					await new Promise((resolve) => setTimeout(resolve, 150));
+					await increment(executor, 1);
+				},
+			],
+			[
+				"idle_in_transaction_session_timeout ends the session before the COMMIT",
+				async (executor) => {
+					await executor.query(
+						"SET LOCAL idle_in_transaction_session_timeout = 50",
+					);
+					await new Promise((resolve) => setTimeout(resolve, 150));
+				},
+			],
+		])("counts as an attempt when %s", async (_timeout, work) => {
+			const failure = await rejectionOf(scope.transactional(work));
+
+			expect(failure).toBeInstanceOf(InfrastructureError);
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		});
+
+		it("commits when the callback recovers in a savepoint from an error with the code of a shutdown", async () => {
+			await scope.transactional(async (executor) => {
+				await executor.query("SAVEPOINT remote");
+				await rejectionOf(
+					executor.query(
+						"DO $$ BEGIN RAISE EXCEPTION 'remote' USING ERRCODE = '57P01'; END $$",
+					),
+				);
+				await executor.query("ROLLBACK TO SAVEPOINT remote");
+				await increment(executor, 1);
+			});
+
+			expect(await counterValue(1)).toBe(1);
+		});
+
+		it("reports the rolled-back COMMIT when the callback catches an error with the code of a shutdown", async () => {
+			const failure = await rejectionOf(
+				scope.transactional(async (executor) => {
+					await rejectionOf(
+						executor.query(
+							"DO $$ BEGIN RAISE EXCEPTION 'remote' USING ERRCODE = '57P01'; END $$",
+						),
+					);
+				}),
+			);
+
+			expect(failure).toBeInstanceOf(PgCommitRolledBackError);
+		});
+
+		it.each(["rejects with", "catches"] as const)(
+			"does not run a statement again that possibly ran outside of the transaction, when the callback %s its failure",
+			async (reaction) => {
+				const client = await database.pool.connect();
+				Object.assign(client, { getTransactionStatus: () => "I" });
+
+				const failure = await rejectionOf(
+					new PgTransactionScope({
+						connect: async () => client,
+					}).transactional(async (executor) => {
+						const notOpen = await rejectionOf(increment(executor, 1));
+						client.emit("error", new Error("the connection failed"));
+						if (reaction === "rejects with") throw notOpen;
+					}),
+				);
+
+				expect(failure).toMatchObject({
+					code: "PG_TRANSACTION_NOT_OPEN",
+					retryable: false,
+				});
+			},
+		);
+
 		it("does not hide a domain rejection", async () => {
 			const rejection = new LimitReachedError();
 

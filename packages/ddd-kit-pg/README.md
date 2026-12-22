@@ -75,7 +75,10 @@ restart of PostgreSQL. The error is retryable, so `RetryingTransactionScope` run
 the work again, and a delivery that fails with it counts no attempt. If the
 callback rejects for another reason, for example with a domain rejection, that
 reason stays: the scope rejects with a `PgRollbackFailedError`, which is not
-retryable.
+retryable. The end of a session by `transaction_timeout` or
+`idle_in_transaction_session_timeout` is not a lost connection: slow work can meet
+the limit in each attempt. Such a failure is not retryable, and a delivery counts
+an attempt.
 
 If no answer arrives for the `COMMIT`, for example because the connection
 fails, the scope rejects with `PgCommitOutcomeUnknownError` and destroys the
