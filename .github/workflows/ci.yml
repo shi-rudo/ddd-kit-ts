@@ -170,6 +170,15 @@ jobs:
       - name: Contract suites against real PostgreSQL
         run: pnpm test:pg
 
+      # The timeline tells a slow recovery from a container that failed.
+      - name: Keep the timelines of the restart tests
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-restart-diagnostics
+          path: packages/ddd-kit-pg/test-diagnostics/
+          if-no-files-found: ignore
+
       - name: Build
         run: pnpm --filter @shirudo/ddd-kit-pg build
 

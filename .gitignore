@@ -190,3 +190,6 @@ CLAUDE.local.md
 # Temporary local documentation rewrite checklist
 .guide-rewrite-todo.md
 .stryker-tmp
+
+# The timelines of the PostgreSQL restart tests
+packages/ddd-kit-pg/test-diagnostics/

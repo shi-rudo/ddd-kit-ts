@@ -103,6 +103,27 @@ the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
 the answer to the `COMMIT`, for example for a deferred constraint, reaches
 the caller unchanged, and its `commitOutcome` is `"unknown"`.
 
+### A restart of PostgreSQL
+
+`test/postgres-restart.test.ts` kills PostgreSQL during a write and during the
+delivery of an outbox, of pg-boss jobs and of a deadline. The application stays
+alive, and the pool opens new connections without a restart of the application.
+Four rules make each effect durable one time:
+
+- Give each command an idempotency key, and send the command again with the same
+  key. A key with a durable effect replays, and a key without one runs the work.
+- Listen to the `error` event of the pool and of pg-boss. Without a listener,
+  the event of a lost connection ends the process.
+- Set `connectionTimeoutMillis` on each pool. A host that does not answer can
+  otherwise hold a caller for a long time.
+- Set `expireInSeconds` on each pg-boss queue. If the restart hits the
+  acknowledgement of a job, pg-boss gives the job to a worker again only after
+  this time. The default is 15 minutes.
+
+While no server listens, a connect fails with `ECONNREFUSED`. The poll loops of
+the kit count no attempt for it. `RetryingTransactionScope` does not retry it by
+default. Name the code in `isRetryable`, or let the caller send the command again.
+
 ### With Drizzle
 
 `test/drizzle/drizzle-on-pg-transaction-scope.ts` shows a scope in which
