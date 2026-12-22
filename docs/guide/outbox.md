@@ -154,21 +154,25 @@ Drizzle `tx`, Prisma `tx`, a Mongo session, or `undefined` for a fake test
 scope. Name it explicitly. A context-free scope should be
 `TransactionScope<undefined>`, not an accidental `unknown`.
 
-```ts
-import type { TransactionScope } from "@shirudo/ddd-kit";
-import type { drizzle } from "drizzle-orm/node-postgres";
+<<< ../../packages/ddd-kit-pg/test/drizzle/drizzle-transaction-scope.ts#drizzle-scope{ts}
 
-type DrizzleDb = ReturnType<typeof drizzle>;
-type DrizzleTx = Parameters<Parameters<DrizzleDb["transaction"]>[0]>[0];
+The two guards are necessary with `drizzle-orm` 0.45.4 over `pg`:
 
-class DrizzleScope implements TransactionScope<DrizzleTx> {
-  constructor(private readonly db: DrizzleDb) {}
+- **The listener.** Drizzle does not listen to the `error` event of the client
+  of a transaction. If the connection fails, that event ends the process.
+- **The last statement.** If the callback catches the failure of a statement,
+  PostgreSQL answers the commit with a rollback. Drizzle does not read that
+  answer, so its `transaction` resolves although nothing committed.
 
-  transactional<T>(fn: (tx: DrizzleTx) => Promise<T>): Promise<T> {
-    return this.db.transaction((tx) => fn(tx));
-  }
-}
-```
+This scope states no `commitOutcome`. After a commit without a reply, Drizzle
+sends a rollback, and the failure of that rollback hides the failure of the
+commit. `UnitOfWork.run` and `IdempotentUnitOfWork.run` report the outcome
+`"unknown"`. `withCommit` and `withIdempotentCommit` reject with the error of
+Drizzle, so read each rejection without a `commitOutcome` as unknown. The scope
+also marks no serialization failure as retryable. If you retry, name those
+errors in `isRetryable` of `RetryingTransactionScope`.
+
+Test file: `packages/ddd-kit-pg/test/drizzle/drizzle-transaction-boundary.test.ts`.
 
 Repository definitions bind their read adapter and flush callback to that
 transaction handle. Application code sees neither `tx` nor registration:
