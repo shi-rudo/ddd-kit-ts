@@ -103,6 +103,33 @@ the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
 the answer to the `COMMIT`, for example for a deferred constraint, reaches
 the caller unchanged, and its `commitOutcome` is `"unknown"`.
 
+### With Drizzle
+
+`test/drizzle/drizzle-on-pg-transaction-scope.ts` shows a scope in which
+`PgTransactionScope` owns the transaction and Drizzle runs statements in it. Use
+this wiring if you write with Drizzle and with the stores of this package. The
+callback gets both a Drizzle database and the executor for the stores. The scope
+keeps the errors and the `commitOutcome` that this section describes, with one
+difference: `PgTransactionScope` does not see the statements of Drizzle. If the
+connection fails under such a statement, the scope rejects with a
+`PgRollbackFailedError`, also if the callback catches the failure. A delivery
+then counts an attempt.
+
+The statements of Drizzle and of the executor run one after another. A statement
+that starts after the transaction ended rejects with `TRANSACTION_CLOSED`. After a
+statement without an answer from PostgreSQL, or one that met
+`transaction_timeout`, each later statement rejects with the same failure.
+
+Give the scope the configuration of your Drizzle database, for example `schema`
+and `casing`. The scope creates its own Drizzle database for each transaction.
+
+Do not call `transaction` on that Drizzle database. Its `commit` would end the
+transaction of the scope. Use a savepoint.
+
+A scope over the `transaction` function of Drizzle needs guards of its own. The
+outbox guide of the kit shows them. Both scopes run the contract suite for a
+`TransactionScope` with `drizzle-orm` 0.45.4 and a socket that fails.
+
 ## The tables
 
 The package ships each table as a SQL file in `sql/`. Run the files that you need

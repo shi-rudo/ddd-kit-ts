@@ -51,7 +51,8 @@ export interface TransactionalOptions {
  * "TransactionScope stays minimal; the Unit of Work lives above it" in
  * docs/guide/design-decisions.md.
  *
- * @example Drizzle implementation
+ * @example Drizzle implementation. A production scope over `node-postgres`
+ * needs two guards that this sketch leaves out. The outbox guide shows them.
  * ```typescript
  * class DrizzleScope implements TransactionScope<DrizzleTx> {
  *   constructor(private db: DrizzleDb) {}
