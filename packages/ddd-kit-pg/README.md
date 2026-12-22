@@ -78,6 +78,7 @@ gives `ECONNREFUSED` too, so its failure comes after the last retry. A wrong pas
 the driver error reaches you unchanged. The same applies if PostgreSQL has no free
 connection (`53300`), and to a timeout of the pool (`connectionTimeoutMillis`):
 your work can hold the connections itself. A delivery then counts an attempt.
+A failed lookup of the password also reaches you unchanged, whatever its cause is.
 
 If the connection fails before the scope sends the `COMMIT`, nothing committed.
 The scope then rejects with a `PgConnectionLostError`, for example after a

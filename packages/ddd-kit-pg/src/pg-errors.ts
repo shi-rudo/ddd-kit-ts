@@ -283,17 +283,19 @@ export class PgUnsupportedIsolationLevelError extends InfrastructureError<"PG_UN
 
 /**
  * The retryable error for a connect that fails only for now, and the same
- * `error` otherwise. The default rule of the kit decides on a failure of the
- * socket, so a dispatcher and a retry read it the same way. A failure without a
- * code stays unchanged, because a defect such as a pool that already ended gives
- * no code either.
+ * `error` otherwise. Only the code of `error` itself decides. A code in its
+ * cause chain can come from another service, for example from the lookup of the
+ * password. A timeout of the pool has no such code: the work itself can hold the
+ * connections. A defect such as a pool that already ended has none either.
  */
 export function classifyConnectFailure(error: unknown): unknown {
 	const code = (error as { code?: unknown } | null | undefined)?.code;
-	if (typeof code === "string" && UNAVAILABLE_SQLSTATES.has(code)) {
+	if (typeof code !== "string") return error;
+	if (UNAVAILABLE_SQLSTATES.has(code)) {
 		return new PgConnectionUnavailableError({ sqlState: code, cause: error });
 	}
-	return classifyDeliveryFailure(error) === "transient"
+	// The default rule of the kit owns the list of the connection codes.
+	return classifyDeliveryFailure({ code }) === "transient"
 		? new PgConnectionUnavailableError({ cause: error })
 		: error;
 }

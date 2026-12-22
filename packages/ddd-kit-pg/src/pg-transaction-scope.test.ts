@@ -1424,6 +1424,53 @@ describe("PgTransactionScope", () => {
 			expect(classifyDeliveryFailure(failure)).toBe("unknown");
 		});
 
+		it("rejects with a retryable PgConnectionUnavailableError when each address of the host refuses", async () => {
+			// Node reports the failures of several addresses in one error.
+			const refused = Object.assign(new AggregateError([]), {
+				code: "ECONNREFUSED",
+			});
+			const pool = { connect: () => Promise.reject(refused) };
+
+			await expect(
+				new PgTransactionScope(pool).transactional(async () => {}),
+			).rejects.toMatchObject({
+				code: "PG_CONNECTION_UNAVAILABLE",
+				cause: refused,
+			});
+		});
+
+		it("passes on a TimeoutError of the pool, because the work can hold the connections", async () => {
+			const timeout = new DOMException("no free client", "TimeoutError");
+			const pool = { connect: () => Promise.reject(timeout) };
+
+			await expect(
+				new PgTransactionScope(pool).transactional(async () => {}),
+			).rejects.toBe(timeout);
+		});
+
+		it("passes on the failure of a password lookup, which is not a failure of PostgreSQL", async () => {
+			const lookupFailure = new TypeError("fetch failed", {
+				cause: Object.assign(new Error("connect ECONNREFUSED"), {
+					code: "ECONNREFUSED",
+				}),
+			});
+			const url = new URL(inject("postgresUri"));
+			const pool = new Pool({
+				host: url.hostname,
+				port: Number(url.port),
+				user: url.username,
+				database: url.pathname.slice(1),
+				password: () => Promise.reject(lookupFailure),
+			});
+
+			const failure = await new PgTransactionScope(pool)
+				.transactional(async () => {})
+				.catch((error: unknown) => error);
+			await pool.end();
+
+			expect(failure).toBe(lookupFailure);
+		});
+
 		it("passes on the refusal of a role without a free connection, because the work can hold the connections", async () => {
 			const role = `${database.name}_full`;
 			await database.pool.query(
