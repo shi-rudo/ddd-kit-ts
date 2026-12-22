@@ -1348,6 +1348,82 @@ describe("PgTransactionScope", () => {
 			},
 		);
 
+		/** Runs `use` against a port on which each connection fails. */
+		const withFailingPort = async <T>(
+			code: "ECONNREFUSED" | "ECONNRESET",
+			use: (connectionString: string) => Promise<T>,
+		): Promise<T> => {
+			const server = createServer((socket) => {
+				socket.on("error", () => {});
+				socket.once("data", () => socket.resetAndDestroy());
+			});
+			await new Promise<void>((resolve) =>
+				server.listen(0, "127.0.0.1", resolve),
+			);
+			const { port } = server.address() as AddressInfo;
+			const close = () => new Promise((resolve) => server.close(resolve));
+			if (code === "ECONNREFUSED") await close();
+			try {
+				return await use(`postgres://user:secret@127.0.0.1:${port}/test`);
+			} finally {
+				if (code === "ECONNRESET") await close();
+			}
+		};
+
+		it.each(["ECONNREFUSED", "ECONNRESET"] as const)(
+			"rejects with a retryable PgConnectionUnavailableError when the connect fails with %s",
+			async (code) => {
+				const failure = await withFailingPort(code, connectFailure);
+
+				expect(failure).toBeInstanceOf(PgConnectionUnavailableError);
+				expect(failure).toMatchObject({
+					retryable: true,
+					commitOutcome: "not-committed",
+					sqlState: undefined,
+					cause: { code },
+				});
+				expect(classifyDeliveryFailure(failure)).toBe("transient");
+			},
+		);
+
+		it("runs the work one time behind RetryingTransactionScope when PostgreSQL listens again", async () => {
+			const work = vi.fn(async () => "done");
+			let connects = 0;
+
+			const result = await withFailingPort("ECONNREFUSED", async (url) => {
+				const refusing = new Pool({ connectionString: url });
+				const pool = {
+					connect: () =>
+						++connects === 1 ? refusing.connect() : database.pool.connect(),
+				};
+				return new RetryingTransactionScope(
+					new PgTransactionScope(pool),
+				).transactional(work);
+			});
+
+			expect(result).toBe("done");
+			expect(connects).toBe(2);
+			expect(work).toHaveBeenCalledTimes(1);
+		});
+
+		it("passes on the timeout of a pool, because the work can hold the connections", async () => {
+			const pool = new Pool({
+				connectionString: inject("postgresUri"),
+				max: 1,
+				connectionTimeoutMillis: 1_000,
+			});
+			const held = await pool.connect();
+
+			const failure = await new PgTransactionScope(pool)
+				.transactional(async () => {})
+				.catch((error: unknown) => error);
+			held.release();
+			await pool.end();
+
+			expect(failure).not.toBeInstanceOf(PgConnectionUnavailableError);
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		});
+
 		it("passes on the refusal of a role without a free connection, because the work can hold the connections", async () => {
 			const role = `${database.name}_full`;
 			await database.pool.query(

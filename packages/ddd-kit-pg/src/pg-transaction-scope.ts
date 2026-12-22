@@ -56,9 +56,10 @@ export interface PgTransactionScopeOptions {
  * `PgRollbackFailedError`, which names both failures. `UnitOfWork` reports it as
  * a `RollbackError`.
  *
- * If PostgreSQL refuses the connection because it starts or shuts down, the
- * scope rejects with a retryable `PgConnectionUnavailableError`, and the callback
- * does not run.
+ * If PostgreSQL refuses the connection because it starts or shuts down, or if
+ * the connect fails with a connection code such as `ECONNREFUSED`, the scope
+ * rejects with a retryable `PgConnectionUnavailableError`, and the callback does
+ * not run.
  *
  * If a statement failed because the connection failed, and the callback rejects
  * with that failure, the scope rejects with a retryable `PgConnectionLostError`.
