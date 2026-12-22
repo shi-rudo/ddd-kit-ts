@@ -177,8 +177,16 @@ sends a rollback, and the failure of that rollback hides the failure of the
 commit. `UnitOfWork.run` and `IdempotentUnitOfWork.run` report the outcome
 `"unknown"`. `withCommit` and `withIdempotentCommit` reject with the error of
 Drizzle, so read each rejection without a `commitOutcome` as unknown. The scope
-also marks no serialization failure as retryable. If you retry, name those
-errors in `isRetryable` of `RetryingTransactionScope`.
+also marks no serialization failure as retryable. If you retry, add those errors
+to `isRetryable` of `RetryingTransactionScope`. Your `isRetryable` replaces the
+default rule, so keep that rule in it:
+
+```ts
+isRetryable: (error) =>
+  nearestRetryableMarker(error) === true || hasCode(error, "40001"),
+```
+
+Here `hasCode` is a function of yours that looks for the code in the cause chain.
 
 Await each statement inside the callback. Drizzle does not refuse a statement
 that starts after its transaction ended.

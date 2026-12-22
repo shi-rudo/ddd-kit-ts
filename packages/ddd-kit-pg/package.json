@@ -46,6 +46,7 @@
 		"drizzle-orm": "0.45.4",
 		"pg": "^8.23.1",
 		"pg-boss": "12.40.1",
+		"testcontainers": "12.2.1",
 		"typescript": "npm:@typescript/typescript6@6.0.2",
 		"vite": "catalog:",
 		"vite-plus": "catalog:",
