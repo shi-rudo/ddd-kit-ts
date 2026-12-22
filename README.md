@@ -210,6 +210,9 @@ The generated API reference lives in [docs/api](./docs/api/).
 
 ## Contributing
 
+The [PostgreSQL reliability roadmap](./ROADMAP.md) explains which failure
+scenarios the adapters cover and which ones still need evidence.
+
 `pnpm typecheck` runs the native TypeScript 7 compiler. The `typescript`
 development dependency intentionally aliases the official TypeScript 6
 compatibility package because TypeDoc and Vite+ Pack's declaration bundler still
