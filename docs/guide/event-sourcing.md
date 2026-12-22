@@ -755,10 +755,16 @@ provides `migrate(stored, storedSchemaVersion)`. A missing schema version means
 schema `1`, which lets v3 adapters migrate snapshots written by earlier
 versions.
 
-During a physical removal, delete the snapshot before the stream. The reverse order has a
-bad crash window: a stale snapshot can survive after the stream is gone and
-resurrect the aggregate. Snapshot-first fails safe; a stream without a snapshot
-just replays from zero.
+During a physical removal, call `endSnapshots`, not `delete`, in the
+transaction of the removal. A save runs after its commit, so it can land after
+the removal. After `delete`, that save stores the state of the removed
+aggregate again. After `endSnapshots`, it stores nothing.
+
+If the snapshots are in another database, call `endSnapshots` before the
+removal. The reverse order has a bad crash window: a stale snapshot can survive
+after the stream is gone and resurrect the aggregate. If the removal fails
+after `endSnapshots`, each load replays the stream from zero. See
+[Domain deletion versus physical removal](./repository.md#domain-deletion-versus-physical-removal).
 
 ### Snapshot storage
 
@@ -776,22 +782,28 @@ interface SnapshotStore<TState = unknown> {
   ): Promise<void>;
 
   delete(identity: AggregateIdentity): Promise<void>;
+
+  endSnapshots(identity: AggregateIdentity): Promise<void>;
 }
 ```
 
 A snapshot is derived data. Save it after the write transaction commits, not
 inside the transaction. If a snapshot save is lost, correctness is unchanged and
 the next load replays more events. That is also why `SnapshotStore` has no
-transaction context.
+transaction context. `endSnapshots` is the exception. To run it in the
+transaction of a removal, build the store on the executor of that transaction.
 
 `InMemorySnapshotStore` is the reference implementation. Without retention
 options it is unbounded and intended only for finite-lifetime tests and demos.
 Snapshots are rebuildable derived data. Thus, this in-memory store can forget
-state safely. If you register the store with an `InMemoryTransactionScope`, a
-rollback restores the snapshots, their LRU order, and their expiry from the
-start of the transaction. It also undoes a save or a delete that code made
-outside the transaction meanwhile. A snapshot is derived data, so a later load
-replays more events or discards a restored snapshot again.
+a snapshot safely. The marks of `endSnapshots` are not derived data, so the
+retention options do not apply to them. If you register the store with an `InMemoryTransactionScope`, a
+rollback restores the snapshots, their LRU order, their expiry, and the marks
+from the start of the transaction. It also undoes a save or a delete that code
+made outside the transaction meanwhile. A snapshot is derived data, so a later
+load replays more events or discards a restored snapshot again. The rollback
+also undoes a call of `endSnapshots` outside the transaction, so call it inside
+the transaction of the removal.
 
 `maxEntries` enables least-recently-used eviction. `ttlMs` expires
 entries relative to an optional instance-bound `clock`. Loading a snapshot

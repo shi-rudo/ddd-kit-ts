@@ -149,7 +149,8 @@ store keeps every plain value. Run the contract suites against PostgreSQL.
 
 To erase the personal data of an aggregate, call `removeStream` from the flush
 of a repository definition with `physicalRemoval: true`. The history of the
-aggregate is then gone. Delete its snapshot first. `PgOutbox` deletes the records
+aggregate is then gone. End its snapshots in the same flush, as the section
+"Snapshots" describes. `PgOutbox` deletes the records
 of the aggregate itself, as the outbox section describes. Purge the other copies
 of the data: projections and idempotency outcomes.
 
@@ -352,6 +353,29 @@ transaction-wide snapshot would keep the state from before the wait.
 `PgSnapshotStore` needs no transaction, so give it `fromPgPool(pool)`. The table
 keeps JSON, and `save` rejects a state that JSON does not keep exactly. Map such a
 value in your `SnapshotModel`.
+
+If you remove an aggregate, call `endSnapshots` and not `delete`. A save runs after its
+commit, so it can land after the removal and store the personal data again.
+`endSnapshots` removes the snapshot and marks the row as ended. A later save then
+stores nothing. Run it in the transaction of the removal:
+
+```ts
+flush: async (executor, write) => {
+	if (write.intent === "remove") {
+		await new PgSnapshotStore(executor).endSnapshots(write.aggregateIdentity);
+		return new PgEventStore<OrderEvent>(executor).removeStream(
+			write.aggregateIdentity,
+			{ expectedVersion: write.expectedVersion ?? 0 },
+		);
+	}
+	// Append write.events here.
+},
+```
+
+A save that runs during the removal waits for its end. If `ddd_kit_snapshot` is
+in another database, call `endSnapshots` before the removal. Never delete a row whose
+`ended` is true: a late save could then store the state again. The row keeps the
+aggregate id for ever, so keep personal data out of aggregate ids.
 
 ## Peer dependencies
 

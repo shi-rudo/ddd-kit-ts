@@ -647,6 +647,12 @@ immutable. Run one kit version per process during a cutover.
   `reconstituteAggregateFromSnapshot`. The `SnapshotStore` port and
   `InMemorySnapshotStore`, with an optional LRU bound and a time to live. A
   captured snapshot is deep-frozen.
+- `SnapshotStore.endSnapshots(identity)` removes the snapshot of a removed
+  aggregate and ends its identity. A save that lands after the removal stores nothing,
+  so it cannot bring back the state of the removed aggregate. Use
+  `endSnapshots` for a removed aggregate and `delete` to discard an unusable
+  snapshot. The contract suite checks both. See
+  [Domain deletion versus physical removal](docs/guide/repository.md#domain-deletion-versus-physical-removal).
 - `readStreamPages` reads a stream in bounded pages toward the head that it
   pins on the first page. `reconstituteAggregateFromStreamPages` replays the
   pages and checks that the replay ends at that head. `pinTargetVersion`

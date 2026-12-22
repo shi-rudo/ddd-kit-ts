@@ -1877,6 +1877,12 @@ The root entry no longer exports `capturePersistenceBaseline`,
 
 **After rc.17.**
 
+- `SnapshotStore` has a required `endSnapshots(identity)`. It removes the snapshot of a
+  removed aggregate, and a later `save` for that identity stores nothing. A
+  custom adapter keeps a mark for the identity, and `delete` leaves that mark.
+  Replace `delete` with `endSnapshots` where you remove an aggregate. If you use
+  `PgSnapshotStore`, change the table `ddd_kit_snapshot` to match
+  `sql/snapshot.sql`.
 - The outbox envelope of an event-sourced aggregate carries the stream
   position of its event: `aggregateVersion` is the position in the stream,
   `commitSequence` is 0, and `commitSize` is 1. Before, the events of one

@@ -548,7 +548,7 @@ transaction was open:
 | `InMemoryEventStore` | every write since the start of the transaction, also appends made outside the transaction meanwhile |
 | `InMemoryDeadlineStore` | every write since the start of the transaction, also acknowledgements and failure reports that a processor made meanwhile; the processor then delivers such a deadline again |
 | `InMemoryProjectionCheckpointStore` | every write since the start of the transaction, also saves and resets made outside the transaction meanwhile; the checkpoint locks stay |
-| `InMemorySnapshotStore` | every write since the start of the transaction, also saves and deletes made outside the transaction meanwhile; a snapshot is derived data, so a later load replays more events or discards a restored snapshot |
+| `InMemorySnapshotStore` | every write since the start of the transaction, also saves and deletes made outside the transaction meanwhile; a snapshot is derived data, so a later load replays more events or discards a restored snapshot. It also undoes a call of `endSnapshots`, so call `endSnapshots` inside the transaction of the removal |
 | `InMemoryIdempotencyStore` | the writes of `claim` and `complete` |
 | `InMemoryLeasedIdempotencyStore` | the writes of `claim` and `complete`; the lease operations `renew`, `confirm`, `abandon`, and `reconcile` keep their writes on every other key |
 

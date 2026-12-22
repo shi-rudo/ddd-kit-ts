@@ -225,6 +225,91 @@ export function createSnapshotStoreContractTests(
 			}),
 		},
 		{
+			name: "a save after delete stores the snapshot again",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+				await env.store.delete(order);
+				await env.store.save(order, snapshot(2, { total: 2, items: [] }));
+				assertEqual(
+					(await env.store.load(order))?.version,
+					2,
+					"delete discards one snapshot; only endSnapshots ends the identity",
+				);
+			}),
+		},
+		{
+			name: "endSnapshots removes the snapshot, and a later save stores nothing",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+				await env.store.endSnapshots(order);
+				assertEqual(
+					await env.store.load(order),
+					undefined,
+					"the snapshot of a removed aggregate must be gone",
+				);
+				await env.store.save(order, snapshot(2, { total: 2, items: [] }));
+				assertEqual(
+					await env.store.load(order),
+					undefined,
+					"a save that lands after the removal must resolve and store nothing; it would bring back removed state",
+				);
+			}),
+		},
+		{
+			name: "endSnapshots without a stored snapshot also stops a later save",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.endSnapshots(order);
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+				assertEqual(
+					await env.store.load(order),
+					undefined,
+					"the first save of an aggregate can land after its removal",
+				);
+			}),
+		},
+		{
+			name: "delete and a repeated endSnapshots keep an identity ended",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.endSnapshots(order);
+				await env.store.endSnapshots(order);
+				await env.store.delete(order);
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+				assertEqual(
+					await env.store.load(order),
+					undefined,
+					"delete must not remove the mark of a removal; a load that discards a snapshot can run after it",
+				);
+			}),
+		},
+		{
+			name: "endSnapshots ends exactly the given aggregate identity",
+			run: inEnv(async (env) => {
+				await env.store.save(
+					identity("Order", "x-2"),
+					snapshot(1, { total: 1, items: [] }),
+				);
+				await env.store.endSnapshots(identity("Order", "x-1"));
+				await env.store.save(
+					identity("Invoice", "x-1"),
+					snapshot(2, { total: 2, items: [] }),
+				);
+				assertEqual(
+					(await env.store.load(identity("Order", "x-2")))?.version,
+					1,
+					"the snapshot of another aggregate must survive the removal",
+				);
+				assertEqual(
+					(await env.store.load(identity("Invoice", "x-1")))?.version,
+					2,
+					"the same id under another aggregate type must still accept a save",
+				);
+			}),
+		},
+		{
 			name: "loads are copies and saves capture the input: later mutations touch nothing",
 			run: inEnv(async (env) => {
 				const input = snapshot(5, { total: 5, items: [{ sku: "a", qty: 1 }] });
