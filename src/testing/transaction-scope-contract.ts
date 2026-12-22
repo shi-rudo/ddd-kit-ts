@@ -27,7 +27,7 @@ export type TransactionScopeContractTest = ContractTest;
  * writes. The suite creates one per test and tears it down afterwards.
  */
 export interface TransactionScopeContractEnvironment<TCtx> {
-	/** The adapter under test. */
+	/** The adapter under test, or the scope that the `wrap` of the harness wraps. */
 	scope: TransactionScope<TCtx>;
 
 	/** Writes a probe with this id in the transaction of `ctx`, for example one row. */
@@ -43,10 +43,12 @@ export interface TransactionScopeContractEnvironment<TCtx> {
 	/**
 	 * Makes the next commit durable, and then loses the reply to it, so the
 	 * driver reports a failed connection. A proxy between the driver and the
-	 * database can do this. Required when the harness declares
-	 * `providesLostCommitReply`.
+	 * database can do this. If the preparation is asynchronous, return a promise
+	 * that resolves when the fixture is ready. A promise that resolves only when
+	 * the reply is lost blocks the test, because the commit comes later.
+	 * Required when the harness declares `providesLostCommitReply`.
 	 */
-	loseNextCommitReply?(): void;
+	loseNextCommitReply?(): void | Promise<void>;
 
 	/** Release connections, drop schemas, etc. Called in a finally. */
 	teardown?(): Promise<void>;
@@ -66,8 +68,9 @@ export interface TransactionScopeContractHarness<TCtx> {
 
 	/**
 	 * Wraps `inner` in the scope under test. Supply it for a scope that wraps
-	 * another scope, for example to retry or to trace. Without it, the test of
-	 * the passed options is not in the suite.
+	 * another scope, for example to retry or to trace. `createEnvironment` then
+	 * supplies the scope to wrap, and the suite wraps it for each test. Without
+	 * `wrap`, the test of the passed options is not in the suite.
 	 */
 	wrap?(inner: TransactionScope<TCtx>): TransactionScope<TCtx>;
 }
@@ -84,12 +87,27 @@ export interface TransactionScopeContractHarness<TCtx> {
 export function createTransactionScopeContractTests<TCtx>(
 	harness: TransactionScopeContractHarness<TCtx>,
 ): TransactionScopeContractTest[] {
-	const inEnv = bindContractEnvironment(() => harness.createEnvironment());
+	const inUnwrappedEnv = bindContractEnvironment(() =>
+		harness.createEnvironment(),
+	);
+	const scopeUnderTest = (inner: TransactionScope<TCtx>) =>
+		harness.wrap === undefined ? inner : harness.wrap(inner);
+	const inEnv = (
+		body: (env: TransactionScopeContractEnvironment<TCtx>) => Promise<void>,
+	) =>
+		inUnwrappedEnv((env) =>
+			body({
+				scope: scopeUnderTest(env.scope),
+				write: (ctx, id) => env.write(ctx, id),
+				isDurable: (id) => env.isDurable(id),
+				loseNextCommitReply:
+					env.loseNextCommitReply && (() => env.loseNextCommitReply?.()),
+			}),
+		);
 	const lostCommitReplyGate = {
 		capability: "providesLostCommitReply",
 		satisfiedBy: harness.providesLostCommitReply === true,
 	};
-	const { wrap } = harness;
 
 	return [
 		{
@@ -180,11 +198,11 @@ export function createTransactionScopeContractTests<TCtx>(
 				);
 			}),
 		}),
-		...applicableContractTests(wrap !== undefined, {
+		...applicableContractTests(harness.wrap !== undefined, {
 			name: "a wrapping scope passes the transactional options on unchanged",
-			run: inEnv(async (env) => {
+			run: inUnwrappedEnv(async (env) => {
 				const received: (TransactionalOptions | undefined)[] = [];
-				const wrapped = wrap?.({
+				const wrapped = scopeUnderTest({
 					transactional: (fn, options) => {
 						received.push(options);
 						return env.scope.transactional(fn, options);
@@ -194,7 +212,7 @@ export function createTransactionScopeContractTests<TCtx>(
 					signal: new AbortController().signal,
 					onAttemptStart: () => {},
 				};
-				await wrapped?.transactional(
+				await wrapped.transactional(
 					(ctx) => env.write(ctx, "probe-1"),
 					options,
 				);
@@ -222,7 +240,7 @@ async function commitWithoutReply<TCtx>(
 		"the harness declares providesLostCommitReply, so each environment must have loseNextCommitReply",
 	);
 	let callbackRuns = 0;
-	env.loseNextCommitReply();
+	await env.loseNextCommitReply();
 	const outcome = await env.scope
 		.transactional(async (ctx) => {
 			callbackRuns += 1;

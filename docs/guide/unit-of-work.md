@@ -645,8 +645,10 @@ TCP proxy between the driver and the database can forward the commit, wait for
 the reply of the database, and then close the connection. Without
 `providesLostCommitReply`, these tests are skipped, and the rule stays unproven.
 
-If your scope wraps another scope, supply `wrap`. The suite then checks that the
-scope passes the transactional options on unchanged.
+If your scope wraps another scope, for example to retry, supply `wrap`, and let
+`createEnvironment` return the scope to wrap. The suite then runs each test
+against the wrapped scope, and it also checks that your scope passes the
+transactional options on unchanged.
 
 ## Deliberate limits
 

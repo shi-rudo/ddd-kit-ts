@@ -148,13 +148,8 @@ describe("InMemoryTransactionScope contract suite", () => {
 describe("RetryingTransactionScope contract suite", () => {
 	const wrap = (inner: TransactionScope<undefined>) =>
 		new RetryingTransactionScope(inner, { sleep: async () => {} });
-	const inner = harnessOf(ScopeLosingCommitReplies);
 	const tests = createTransactionScopeContractTests<undefined>({
-		createEnvironment: async () => {
-			const env = await inner.createEnvironment();
-			return { ...env, scope: wrap(env.scope) };
-		},
-		providesLostCommitReply: true,
+		...harnessOf(ScopeLosingCommitReplies),
 		wrap,
 	});
 
@@ -312,6 +307,50 @@ describe("createTransactionScopeContractTests", () => {
 				wrap,
 			}),
 		).toEqual([PASSES_OPTIONS]);
+	});
+
+	it("rejects a wrapping scope that runs a transaction again after a lost commit reply of the scope that it wraps", async () => {
+		const wrap = (inner: TransactionScope<undefined>) =>
+			new RetryingTransactionScope(inner, {
+				isRetryable: () => true,
+				sleep: async () => {},
+			});
+
+		expect(
+			await failedTests({ ...harnessOf(ScopeLosingCommitReplies), wrap }),
+		).toEqual([LOST_REPLY, USABLE_AFTER_LOST_REPLY]);
+	});
+
+	it("calls wrap on the harness, so that wrap can read its other members", async () => {
+		const harness = {
+			createEnvironment: async () => inMemoryEnvironment(),
+			policy: { maxAttempts: 2 },
+			wrap(inner: TransactionScope<undefined>) {
+				return new RetryingTransactionScope(inner, this.policy);
+			},
+		};
+
+		expect(await failedTests(harness)).toEqual([]);
+	});
+
+	it("waits until an asynchronous fixture is ready to lose the commit reply", async () => {
+		const harness = harnessOf(ScopeLosingCommitReplies);
+
+		expect(
+			await failedTests({
+				...harness,
+				createEnvironment: async () => {
+					const env = await harness.createEnvironment();
+					return {
+						...env,
+						loseNextCommitReply: async () => {
+							await new Promise((resolve) => setTimeout(resolve, 5));
+							await env.loseNextCommitReply?.();
+						},
+					};
+				},
+			}),
+		).toEqual([]);
 	});
 
 	it("names the missing fixture when the harness declares it and the environment does not have it", async () => {

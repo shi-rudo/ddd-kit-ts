@@ -53,10 +53,7 @@ describe.each<[string, TransactionScopeContractHarness<PgQueryExecutor>]>([
 	[
 		"RetryingTransactionScope over PgTransactionScope",
 		{
-			createEnvironment: async () => {
-				const environment = await openEnvironment();
-				return { ...environment, scope: retrying(environment.scope) };
-			},
+			createEnvironment: openEnvironment,
 			providesLostCommitReply: true,
 			wrap: retrying,
 		},
