@@ -309,6 +309,7 @@ const TESTING_SURFACE = [
 	"createReplayableStreamPagesContractTests",
 	"createRepositoryContractTests",
 	"createSnapshotStoreContractTests",
+	"createTransactionScopeContractTests",
 ] as const;
 
 const HTTP_SURFACE = ["toProblemDetails"] as const;

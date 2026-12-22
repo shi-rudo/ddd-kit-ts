@@ -3,7 +3,7 @@
  *
  * Ships the adapter contract test suites: event-sourced repositories, event
  * stores, replayable stream reads, event and command outboxes, idempotency
- * stores, projections, snapshots, and deadlines. The kit is ORM- and store-agnostic, so
+ * stores, transaction scopes, projections, snapshots, and deadlines. The kit is ORM- and store-agnostic, so
  * optimistic concurrency, outbox semantics, and the idempotency lifecycle
  * are adapter CONTRACTS the consumer's implementation must prove; this
  * entry provides the proof harnesses. It also ships
@@ -135,3 +135,9 @@ export {
 	type SnapshotStoreContractState,
 	type SnapshotStoreContractTest,
 } from "./snapshot-store-contract";
+export {
+	createTransactionScopeContractTests,
+	type TransactionScopeContractEnvironment,
+	type TransactionScopeContractHarness,
+	type TransactionScopeContractTest,
+} from "./transaction-scope-contract";
