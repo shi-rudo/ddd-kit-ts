@@ -7,6 +7,7 @@ import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
 import {
 	DEFAULT_EXECUTION_TIMEOUT_MS,
 	type ExecutionContext,
+	isExecutionTimeOver,
 	runBoundedExecution,
 } from "../../internal/async/execution";
 import { PollLoop } from "../../internal/async/poll-loop";
@@ -132,6 +133,11 @@ export interface OutboxSink<Evt extends AnyDomainEvent> {
  * failure-prone handlers. Per-handler delivery tracking is what broker
  * consumer groups (or per-subscriber checkpoints, see the read-model
  * guide) provide; this sink deliberately does not reimplement it.
+ *
+ * **Several failed handlers give one classification.** The bus then
+ * rejects with an `AggregateError`. The default classifier reads it as
+ * transient only if each handler failed as transient. One unknown failure
+ * counts an attempt for the event.
  *
  * **Subscribe first, then start the dispatcher.** Publishing to a bus
  * with ZERO subscribers for the event's type resolves as delivered
@@ -566,7 +572,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				}
 				failed = {
 					error,
-					ownBudgetExpired: boundedContext?.signal.aborted === true,
+					ownBudgetExpired:
+						boundedContext !== undefined && isExecutionTimeOver(boundedContext),
 				};
 			}
 			if (failed === undefined) {

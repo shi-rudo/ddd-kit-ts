@@ -266,6 +266,88 @@ describe("classifyDeliveryFailure", () => {
 		expect(classifyDeliveryFailure(error)).toBe("unknown");
 	});
 
+	describe("an AggregateError", () => {
+		const transient = () => failure("database down", { retryable: true });
+
+		it("is transient when each member is transient, whatever makes it transient", () => {
+			const error = new AggregateError([
+				transient(),
+				failure("reset", { code: "ECONNRESET" }),
+				failure("wrapper", { cause: transient() }),
+			]);
+
+			expect(classifyDeliveryFailure(error)).toBe("transient");
+		});
+
+		it.each([
+			["states retryable false", failure("rejected", { retryable: false })],
+			["has no marker", failure("unmapped")],
+			["is no error", "text"],
+		])("is unknown when one member %s", (_reason, member) => {
+			expect(
+				classifyDeliveryFailure(new AggregateError([transient(), member])),
+			).toBe("unknown");
+		});
+
+		it("is unknown without members", () => {
+			expect(classifyDeliveryFailure(new AggregateError([]))).toBe("unknown");
+		});
+
+		it("is read in the cause chain and as a member of another one", () => {
+			const wrapped = failure("handler failed", {
+				cause: new AggregateError([transient(), transient()]),
+			});
+
+			expect(classifyDeliveryFailure(wrapped)).toBe("transient");
+			expect(
+				classifyDeliveryFailure(new AggregateError([transient(), wrapped])),
+			).toBe("transient");
+		});
+
+		it("decides with its own marker before its members", () => {
+			const refused = Object.assign(new AggregateError([failure("::1")]), {
+				code: "ECONNREFUSED",
+			});
+			const rejected = Object.assign(new AggregateError([transient()]), {
+				retryable: false,
+			});
+
+			expect(classifyDeliveryFailure(refused)).toBe("transient");
+			expect(classifyDeliveryFailure(rejected)).toBe("unknown");
+		});
+
+		it.each([
+			[
+				"transient",
+				failure("reset", { code: "ECONNRESET" }),
+				failure("part 1"),
+			],
+			["unknown", failure("rejected", { retryable: false }), transient()],
+		])(
+			"is %s when the marker of its cause says so, whatever its members are",
+			(kind, cause, member) => {
+				const error = new AggregateError([member], "batch failed", { cause });
+
+				expect(classifyDeliveryFailure(error)).toBe(kind);
+			},
+		);
+
+		it("is transient when two handlers reject with the same error object", () => {
+			const shared = transient();
+
+			expect(
+				classifyDeliveryFailure(new AggregateError([shared, shared])),
+			).toBe("transient");
+		});
+
+		it("is unknown when it contains itself", () => {
+			const error = new AggregateError([transient()]);
+			error.errors.push(failure("wrapper", { cause: error }));
+
+			expect(classifyDeliveryFailure(error)).toBe("unknown");
+		});
+	});
+
 	it("treats an error without a marker as unknown", () => {
 		expect(classifyDeliveryFailure(new Error("unmapped"))).toBe("unknown");
 	});

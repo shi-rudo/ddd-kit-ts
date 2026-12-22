@@ -754,8 +754,15 @@ transient. A `RollbackError`, and a `CommitError` with the outcome
 error has `retryable: false`, the default rule reads its cause. So a lost
 connection in the cause is transient there too. A `CommitError` with the
 outcome `"unknown"` has `retryable: false`, and its writes can be durable.
-The default rule reads it as unknown, so the failure counts an attempt. The
-expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
+The default rule reads it as unknown, so the failure counts an attempt.
+
+If two or more handlers of an `eventBusSink` fail, the bus rejects with an
+`AggregateError`. If no marker in the cause chain decides, the default rule
+reads the members: the failure is transient only if each member is transient. If one member is
+unknown, the failure counts an attempt. So a handler with a defect reaches the
+attempt ceiling, also while a second handler waits for its database.
+
+The expiry of the dispatcher's own `deliveryTimeoutMs` consumes an
 attempt in every case. A `TimeoutError` that the sink raises before that
 budget expires follows the classifier. If a custom classifier throws or returns an invalid kind, the
 original delivery error remains the primary error, the failure counts as

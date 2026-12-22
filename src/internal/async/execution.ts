@@ -30,6 +30,15 @@ type ExecutionOptions =
 export const DEFAULT_EXECUTION_TIMEOUT_MS = 30_000;
 
 /**
+ * Tells if the time of a bounded operation is over. The signal alone does not
+ * tell this: an operation that ends its own work at `deadlineAt` can settle
+ * before the timer of the shell aborts the signal.
+ */
+export function isExecutionTimeOver(context: ExecutionContext): boolean {
+	return context.signal.aborted || Date.now() >= context.deadlineAt;
+}
+
+/**
  * Runs one operation with a child signal that combines owner cancellation and a
  * shell-owned timeout. The returned promise settles on abort even when an
  * adapter ignores the signal; the adapter promise remains observed so a later

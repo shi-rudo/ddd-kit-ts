@@ -646,6 +646,30 @@ describe("OutboxDispatcher", () => {
 		expect(String(pollErrors[0])).toContain("evt-1");
 	});
 
+	it("counts an attempt when the timer of the sink ends at the delivery deadline before the timer of the dispatcher", async () => {
+		vi.useFakeTimers();
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1)]);
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async (_record, context) => {
+					vi.setSystemTime(context.deadlineAt);
+					expect(context.signal.aborted).toBe(false);
+					throw new DOMException("publish timed out", "TimeoutError");
+				},
+			},
+		});
+
+		try {
+			await dispatcher.drainOnce();
+
+			expect(await outbox.deadLetters()).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("dead-letters a record whose delivery keeps running past the delivery budget", async () => {
 		vi.useFakeTimers();
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
@@ -2666,5 +2690,48 @@ describe("eventBusSink", () => {
 				context,
 			),
 		).rejects.toThrow("handler failed");
+	});
+
+	it.each([
+		["one handler fails", 1],
+		["two handlers fail", 2],
+	])(
+		"counts no attempt for a transient failure when %s",
+		async (_count, handlers) => {
+			const bus = new InProcessEventBus<TestEvent>();
+			for (let handler = 0; handler < handlers; handler += 1) {
+				bus.subscribe("ThingHappened", () => {
+					throw connectionReset();
+				});
+			}
+			const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+			await outbox.add([makeCommitted(1)]);
+
+			await fastDispatcher({
+				outbox,
+				sink: eventBusSink<TestEvent>(bus),
+			}).drainOnce();
+
+			expect(await outbox.deadLetters()).toEqual([]);
+		},
+	);
+
+	it("counts an attempt when one of two failing handlers fails without a transient marker", async () => {
+		const bus = new InProcessEventBus<TestEvent>();
+		bus.subscribe("ThingHappened", () => {
+			throw connectionReset();
+		});
+		bus.subscribe("ThingHappened", () => {
+			throw new Error("poison");
+		});
+		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });
+		await outbox.add([makeCommitted(1)]);
+
+		await fastDispatcher({
+			outbox,
+			sink: eventBusSink<TestEvent>(bus),
+		}).drainOnce();
+
+		expect(await outbox.deadLetters()).toHaveLength(1);
 	});
 });

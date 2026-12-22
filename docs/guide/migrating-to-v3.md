@@ -2162,6 +2162,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
     A custom `classifyFailure` can also return `"unknown"` for it.
   - A failure without a listed code stays unknown, also `ENOTFOUND`. A sink
     adapter maps the errors of its client library to `retryable`.
+- `classifyDeliveryFailure` reads an `AggregateError` as transient if each
+  member is transient and no marker in its cause chain decides. Before, it was always unknown
+  and counted an attempt. An `eventBusSink` rejects with such an error when two
+  or more handlers fail. If this failure must count, return `"unknown"` for it
+  in `classifyFailure`.
 - A `DeliveryFailureClassifier` returns a `DeliveryFailureKind` or a
   `DeliveryFailureClassification`, which is an object with the kind and an
   optional `redeliveryDelayMs`. Before, it returned only the kind. A

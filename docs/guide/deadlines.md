@@ -141,7 +141,10 @@ cause chain decides: native `TimeoutError`, `retryable: true`, and a
 connection code of the platform such as `ECONNREFUSED` are transient.
 `retryable: false` and unmapped errors are unknown. If a `RollbackError`, or
 a `CommitError` with the outcome `"not-committed"`, states
-`retryable: false`, the default rule reads its cause. The default rule never
+`retryable: false`, the default rule reads its cause. If no
+marker decides, an `AggregateError` is transient only if each member is
+transient.
+The default rule never
 answers `"permanent"`. The
 [outbox guide](./outbox.md#dispatch-tracking-and-dead-letters) lists the
 connection codes, and it shows how to classify the errors of a client library.
