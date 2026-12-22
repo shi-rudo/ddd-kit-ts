@@ -14,7 +14,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgRetryableTransactionFailureError`, a `COMMIT` that rolled back as a
   `PgCommitRolledBackError`, a `COMMIT` without an answer as a
   `PgCommitOutcomeUnknownError`, and a failed `ROLLBACK` as a
-  `PgRollbackFailedError` that keeps both failures. A failure with a kit wiring
+  `PgRollbackFailedError` that keeps both failures. A connection that fails
+  before the `COMMIT` goes out gives a retryable `PgConnectionLostError`, so
+  `RetryingTransactionScope` runs the work again, and the default rule of the
+  dispatchers counts no attempt. A failure with a kit wiring
   error in its cause chain leaves the scope unchanged, also when a serialization
   failure or a deadlock is its cause. The two `COMMIT` errors
   state the `commitOutcome` that `UnitOfWork` reports on its `CommitError`:

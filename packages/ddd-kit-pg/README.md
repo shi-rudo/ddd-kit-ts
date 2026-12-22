@@ -69,6 +69,23 @@ without an error. If your callback catches that failure and resolves, the scope
 rejects with `PgCommitRolledBackError`. Rethrow the failure, or run the statement
 in a savepoint.
 
+If the connection fails before the scope sends the `COMMIT`, nothing committed.
+The scope then rejects with a `PgConnectionLostError`, for example after a
+restart of PostgreSQL. The error is retryable, so `RetryingTransactionScope` runs
+the work again, and a delivery that fails with it counts no attempt. If the
+callback rejects for another reason, for example with a domain rejection, that
+reason stays: the scope rejects with a `PgRollbackFailedError`, which is not
+retryable. The end of a session by `transaction_timeout` or
+`idle_in_transaction_session_timeout` is not a lost connection: slow work can meet
+the limit in each attempt. Such a failure is not retryable, and a delivery counts
+an attempt.
+
+A connection can also close while a statement runs, without an answer of
+PostgreSQL and without a connection code such as `ECONNRESET`. The statement can
+be the cause, for example if it crashes its backend. The client cannot tell this
+from a network failure, so the scope does not make the failure retryable, and a
+delivery counts an attempt.
+
 If no answer arrives for the `COMMIT`, for example because the connection
 fails, the scope rejects with `PgCommitOutcomeUnknownError` and destroys the
 connection. PostgreSQL possibly committed the transaction. Run the work again

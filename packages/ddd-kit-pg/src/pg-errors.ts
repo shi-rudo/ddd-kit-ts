@@ -75,10 +75,34 @@ export class PgCommitOutcomeUnknownError extends InfrastructureError<"PG_COMMIT_
 }
 
 /**
+ * The connection of a transaction failed before the scope sent the `COMMIT`.
+ * PostgreSQL ends a transaction without a `COMMIT`, so nothing committed, and
+ * a new transaction can succeed. `RetryingTransactionScope` retries this error
+ * by default. The `cause` is the failure of the callback, or the failure of the
+ * connection if the callback resolved.
+ */
+export class PgConnectionLostError extends InfrastructureError<"PG_CONNECTION_LOST"> {
+	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
+
+	constructor(options: { readonly cause: unknown }) {
+		super({
+			code: "PG_CONNECTION_LOST",
+			message:
+				"The connection of the transaction failed before the COMMIT, so " +
+				"nothing committed. Run the work again in a new transaction. The " +
+				"cause is the failure of the callback or of the connection.",
+			cause: options.cause,
+			retryable: true,
+		});
+	}
+}
+
+/**
  * The `ROLLBACK` after a failed callback failed too, so the state of the
  * connection is unknown. The rollback failure is the `cause`. `workFailure` is a
  * field and not in the cause chain, because `UnitOfWork` reads a chain that
- * holds the work failure as a successful rollback.
+ * holds the work failure as a successful rollback. If a lost connection caused
+ * both failures, the scope throws a `PgConnectionLostError` instead.
  */
 export class PgRollbackFailedError extends InfrastructureError<"PG_ROLLBACK_FAILED"> {
 	readonly workFailure: unknown;
