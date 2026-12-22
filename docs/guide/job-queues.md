@@ -287,6 +287,13 @@ Test file:
   The fingerprint is a hash of the payload. A use case that works with
   repositories uses `IdempotentUnitOfWork` with the same key and fingerprint;
   see [With a unit of work](./idempotency.md#with-a-unit-of-work).
+- **A worker that stops inside a transaction keeps the key.** Each redelivery
+  then fails with `IdempotencyInFlightError`, and each one counts against
+  `retryLimit`. Set `idle_in_transaction_session_timeout` on the pool of the
+  worker, longer than the longest pause between two statements of the use case.
+  PostgreSQL then ends the transaction, and the next delivery runs the use
+  case. Set `retryLimit` and `retryDelay` so that the retries take longer than
+  this time. If they are used up first, the job fails for good. Test file: `packages/ddd-kit-pg/test/worker-crash.test.ts`.
 - **A classifier decides the answer.** The handler takes a
   `DeliveryFailureClassifier`, as `OutboxDispatcher` does. A permanent
   failure answers `deadletter`: pg-boss fails the job, copies it to the dead
