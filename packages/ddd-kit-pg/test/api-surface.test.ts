@@ -7,6 +7,7 @@ describe("the public API of the package", () => {
 			"PgCommandOutbox",
 			"PgCommitOutcomeUnknownError",
 			"PgCommitRolledBackError",
+			"PgConnectionLostError",
 			"PgDeadlineStore",
 			"PgEventDecodeError",
 			"PgEventStore",

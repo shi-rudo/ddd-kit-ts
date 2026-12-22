@@ -1,10 +1,15 @@
 import { findInCauseChain } from "@shirudo/base-error";
-import { KitWiringError, type TransactionScope } from "@shirudo/ddd-kit";
+import {
+	isWiringErrorLike,
+	KitWiringError,
+	type TransactionScope,
+} from "@shirudo/ddd-kit";
 import type { PoolClient, QueryResult } from "pg";
 import {
 	classifyTransactionFailure,
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
+	PgConnectionLostError,
 	PgRollbackFailedError,
 } from "./pg-errors";
 import type { PgQueryExecutor } from "./pg-query-executor";
@@ -48,6 +53,12 @@ export interface PgTransactionScopeOptions {
  * deadlock. A failed `ROLLBACK` reaches the caller as a
  * `PgRollbackFailedError`, which names both failures. `UnitOfWork` reports it as
  * a `RollbackError`.
+ *
+ * If a statement failed because the connection failed, and the callback rejects
+ * with that failure, the scope rejects with a retryable `PgConnectionLostError`.
+ * It does the same if the connection failed before the `COMMIT` went out:
+ * nothing committed. A callback that rejects for another reason, for example
+ * with a domain rejection, does not become retryable.
  *
  * A `COMMIT` without an answer reaches the caller as a
  * `PgCommitOutcomeUnknownError`: the transaction can be durable. `UnitOfWork`
@@ -93,9 +104,9 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 		const client = await this.pool.connect();
 		// A checked-out client has no pool listener, and an unhandled "error"
 		// event of a lost connection ends the process.
-		let connectionLost = false;
-		const onConnectionError = () => {
-			connectionLost = true;
+		let connectionLoss: { readonly failure: unknown } | undefined;
+		const onConnectionError = (failure: unknown) => {
+			connectionLoss ??= { failure };
 		};
 		client.on("error", onConnectionError);
 		const session = openSession(client, this.beginStatement);
@@ -109,15 +120,50 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 				// A statement after this point would run outside the transaction.
 				session.close();
 				const begin = await session.settledBegin();
-				if (begin.status === "confirmed") await rollback(session, workFailure);
+				const rollback =
+					begin.status === "confirmed"
+						? await rollBack(session)
+						: ({ status: "not needed" } as const);
+				if (
+					(begin.status === "not confirmed" || rollback.status === "failed") &&
+					isCausedByLostConnection(
+						workFailure,
+						session,
+						connectionLoss !== undefined,
+					)
+				) {
+					throw new PgConnectionLostError({ cause: workFailure });
+				}
+				if (rollback.status === "failed") {
+					throw new PgRollbackFailedError({
+						cause: rollback.failure,
+						workFailure,
+					});
+				}
 				connectionClean = begin.status !== "not confirmed";
 				throw classifyTransactionFailure(workFailure);
 			}
 			session.close();
 			const begin = await session.settledBegin();
 			// The callback caught the failure of the BEGIN, and nothing can commit.
-			if (begin.status === "not confirmed") throw begin.failure;
+			if (begin.status === "not confirmed") {
+				throw isCausedByLostConnection(
+					begin.failure,
+					session,
+					connectionLoss !== undefined,
+				)
+					? new PgConnectionLostError({ cause: begin.failure })
+					: begin.failure;
+			}
 			if (begin.status === "confirmed") {
+				// The client can report the loss later than the answer that ended
+				// the session.
+				const endOfSession = [...session.statementFailures].find(endsSession);
+				if (connectionLoss !== undefined || endOfSession !== undefined) {
+					throw new PgConnectionLostError({
+						cause: endOfSession ?? connectionLoss?.failure,
+					});
+				}
 				try {
 					await commit(session);
 				} catch (commitFailure) {
@@ -132,20 +178,46 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 		} finally {
 			session.close();
 			client.off("error", onConnectionError);
-			client.release(!connectionClean || connectionLost);
+			client.release(!connectionClean || connectionLoss !== undefined);
 		}
 	}
 }
 
-async function rollback(
-	session: TransactionSession,
-	workFailure: unknown,
-): Promise<void> {
+type Rollback =
+	| { readonly status: "confirmed" }
+	| { readonly status: "failed"; readonly failure: unknown };
+
+async function rollBack(session: TransactionSession): Promise<Rollback> {
 	try {
 		await session.queryInTurn("ROLLBACK");
-	} catch (rollbackFailure) {
-		throw new PgRollbackFailedError({ cause: rollbackFailure, workFailure });
+		return { status: "confirmed" };
+	} catch (failure) {
+		return { status: "failed", failure };
 	}
+}
+
+/**
+ * Tells if a statement of this transaction that met a lost connection caused
+ * `failure`. A failure without an answer counts only if the client reported a
+ * failed connection, because a value that the driver cannot serialize gives no
+ * answer either. A wiring error states a defect, so it never counts.
+ */
+function isCausedByLostConnection(
+	failure: unknown,
+	session: TransactionSession,
+	clientReportedLoss: boolean,
+): boolean {
+	if (findInCauseChain(failure, isWiringErrorLike) !== undefined) {
+		return false;
+	}
+	return (
+		findInCauseChain(
+			failure,
+			(node) =>
+				session.statementFailures.has(node) &&
+				(isErrorResponse(node) ? endsSession(node) : clientReportedLoss),
+		) !== undefined
+	);
 }
 
 async function commit(session: TransactionSession): Promise<void> {
@@ -158,6 +230,22 @@ async function commit(session: TransactionSession): Promise<void> {
 			: classifyTransactionFailure(commitFailure);
 	}
 	if (command === "ROLLBACK") throw new PgCommitRolledBackError();
+}
+
+/**
+ * The answers after which PostgreSQL ends the session. The severity `FATAL`
+ * says the same, but PostgreSQL translates it with `lc_messages`.
+ */
+const SESSION_END_SQLSTATES: ReadonlySet<string> = new Set([
+	"25P03", // idle_in_transaction_session_timeout
+	"25P04", // transaction_timeout
+	"57P01", // admin_shutdown
+	"57P02", // crash_shutdown
+	"57P05", // idle_session_timeout
+]);
+
+function endsSession(error: unknown): boolean {
+	return isErrorResponse(error) && SESSION_END_SQLSTATES.has(error.code);
 }
 
 /** An error response of PostgreSQL. A failure of the socket has no severity. */
@@ -177,6 +265,8 @@ function isErrorResponse(
 interface TransactionSession {
 	/** Stops when the transaction ends. */
 	readonly executor: PgQueryExecutor;
+	/** The failures that the executor gave to the callback. */
+	readonly statementFailures: ReadonlySet<unknown>;
 	/**
 	 * Waits for the statements that the callback started, then tells what became
 	 * of the `BEGIN`. No `BEGIN` goes to PostgreSQL without a statement.
@@ -210,6 +300,7 @@ function openSession(
 	let open = true;
 	let begin: Begin = { status: "not sent" };
 	let lastStatement: Promise<unknown> = Promise.resolve();
+	const statementFailures = new Set<unknown>();
 
 	const inTurn = <R>(send: () => Promise<R>): Promise<R> => {
 		const statement = lastStatement.then(send);
@@ -270,10 +361,18 @@ function openSession(
 						details: { operation: "PgQueryExecutor.query" },
 					});
 				}
-				const { rows } = await inTurn(() => send(text, values && [...values]));
-				return { rows };
+				try {
+					const { rows } = await inTurn(() =>
+						send(text, values && [...values]),
+					);
+					return { rows };
+				} catch (failure) {
+					statementFailures.add(failure);
+					throw failure;
+				}
 			},
 		},
+		statementFailures,
 		settledBegin: async () => {
 			await lastStatement;
 			return begin;

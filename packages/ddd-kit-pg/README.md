@@ -69,6 +69,14 @@ without an error. If your callback catches that failure and resolves, the scope
 rejects with `PgCommitRolledBackError`. Rethrow the failure, or run the statement
 in a savepoint.
 
+If the connection fails before the scope sends the `COMMIT`, nothing committed.
+The scope then rejects with a `PgConnectionLostError`, for example after a
+restart of PostgreSQL. The error is retryable, so `RetryingTransactionScope` runs
+the work again, and a delivery that fails with it counts no attempt. If the
+callback rejects for another reason, for example with a domain rejection, that
+reason stays: the scope rejects with a `PgRollbackFailedError`, which is not
+retryable.
+
 If no answer arrives for the `COMMIT`, for example because the connection
 fails, the scope rejects with `PgCommitOutcomeUnknownError` and destroys the
 connection. PostgreSQL possibly committed the transaction. Run the work again

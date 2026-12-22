@@ -1,4 +1,6 @@
 import {
+	classifyDeliveryFailure,
+	DomainError,
 	InfrastructureError,
 	KitWiringError,
 	nearestRetryableMarker,
@@ -24,6 +26,7 @@ import { countRoundTrips } from "../test/round-trips";
 import {
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
+	PgConnectionLostError,
 	PgRetryableTransactionFailureError,
 	PgRollbackFailedError,
 } from "./pg-errors";
@@ -860,6 +863,268 @@ describe("PgTransactionScope", () => {
 			await single.teardown();
 		},
 	);
+
+	describe("a connection lost before the COMMIT", () => {
+		class LimitReachedError extends DomainError<"LIMIT_REACHED"> {
+			constructor() {
+				super({ code: "LIMIT_REACHED", message: "The limit is reached." });
+			}
+		}
+
+		const backendPid = async (executor: PgQueryExecutor) => {
+			const { rows } = await executor.query<{ pid: number }>(
+				"SELECT pg_backend_pid() AS pid",
+			);
+			return rows[0]?.pid;
+		};
+		/** Ends the session and waits until its client knows about it. */
+		const endSession = async (pid: number | undefined) => {
+			await database.pool.query("SELECT pg_terminate_backend($1)", [pid]);
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		};
+		const rejectionOf = (run: Promise<unknown>) =>
+			run.then(
+				() => undefined,
+				(error: unknown) => error,
+			);
+		const losses: ReadonlyArray<
+			[string, (executor: PgQueryExecutor) => Promise<unknown>]
+		> = [
+			[
+				"the server ends the session during a statement",
+				async (executor) => {
+					await increment(executor, 1);
+					await executor.query("SELECT pg_terminate_backend(pg_backend_pid())");
+				},
+			],
+			[
+				"the server ends the session during the statement that carries the BEGIN",
+				(executor) =>
+					executor.query(
+						"SELECT pg_terminate_backend(pg_backend_pid()), $1::int",
+						[1],
+					),
+			],
+			[
+				"the callback catches the lost statement that carries the BEGIN",
+				(executor) =>
+					rejectionOf(
+						executor.query(
+							"SELECT pg_terminate_backend(pg_backend_pid()), $1::int",
+							[1],
+						),
+					),
+			],
+			[
+				"the server ends the session between two statements",
+				async (executor) => {
+					await increment(executor, 1);
+					await endSession(await backendPid(executor));
+					await increment(executor, 1);
+				},
+			],
+			[
+				"the server ends the session after the last statement",
+				async (executor) => {
+					await increment(executor, 1);
+					await endSession(await backendPid(executor));
+				},
+			],
+		];
+
+		it.each(losses)(
+			"rejects with a retryable PgConnectionLostError when %s",
+			async (_loss, work) => {
+				const failure = await rejectionOf(scope.transactional(work));
+
+				expect(failure).toBeInstanceOf(PgConnectionLostError);
+				expect(failure).toMatchObject({
+					code: "PG_CONNECTION_LOST",
+					retryable: true,
+					commitOutcome: "not-committed",
+				});
+				expect(classifyDeliveryFailure(failure)).toBe("transient");
+				expect(await counterValue(1)).toBe(0);
+			},
+		);
+
+		it("recognizes a socket that closes under a statement, without a code of the driver", async () => {
+			const client = await database.pool.connect();
+			const socket = (
+				client as unknown as {
+					connection: { stream: { destroy(): void } };
+				}
+			).connection.stream;
+
+			const failure = await rejectionOf(
+				new PgTransactionScope({ connect: async () => client }).transactional(
+					async (executor) => {
+						await increment(executor, 1);
+						setTimeout(() => socket.destroy(), 50);
+						await executor.query("SELECT pg_sleep(2)");
+					},
+				),
+			);
+
+			expect(failure).toBeInstanceOf(PgConnectionLostError);
+			expect(await counterValue(1)).toBe(0);
+		});
+
+		it("keeps the failure of the work in the cause chain", async () => {
+			const workFailure = new Error("the store failed");
+
+			const failure = await rejectionOf(
+				scope.transactional(async (executor) => {
+					await increment(executor, 1);
+					workFailure.cause = await rejectionOf(
+						executor.query("SELECT pg_terminate_backend(pg_backend_pid())"),
+					);
+					throw workFailure;
+				}),
+			);
+
+			expect(failure).toBeInstanceOf(PgConnectionLostError);
+			expect(failure).toMatchObject({ cause: workFailure });
+		});
+
+		it.each(losses)(
+			"is transient through UnitOfWork when %s",
+			async (_loss, work) => {
+				const executors: PgQueryExecutor[] = [];
+				const unitOfWork = new UnitOfWork({
+					scope: {
+						transactional: <T>(fn: (tx: PgQueryExecutor) => Promise<T>) =>
+							scope.transactional((executor) => {
+								executors.push(executor);
+								return fn(executor);
+							}),
+					},
+					outbox: outboxWriterAcceptingEventLoss(),
+					repositories: {},
+				});
+
+				const failure = await rejectionOf(
+					unitOfWork.run(() => work(executors[0] as PgQueryExecutor)),
+				);
+
+				expect(classifyDeliveryFailure(failure)).toBe("transient");
+			},
+		);
+
+		it("runs the work again on a new connection behind RetryingTransactionScope", async () => {
+			let attempts = 0;
+
+			await new RetryingTransactionScope(scope).transactional(
+				async (executor) => {
+					attempts += 1;
+					await increment(executor, 1);
+					if (attempts === 1) await endSession(await backendPid(executor));
+				},
+			);
+
+			expect(attempts).toBe(2);
+			expect(await counterValue(1)).toBe(1);
+		});
+
+		it("recognizes a server shutdown when the server translates the severity", async () => {
+			const shutdown = Object.assign(new Error("закрытие подключения"), {
+				code: "57P01",
+				severity: "ВАЖНО",
+			});
+			const client = {
+				query: vi.fn(async (text: string) => {
+					if (text === "BEGIN") return { command: text, rows: [] };
+					if (text === "ROLLBACK") throw new Error("not queryable");
+					throw shutdown;
+				}),
+				on: vi.fn(),
+				off: vi.fn(),
+				release: vi.fn(),
+			};
+
+			const failure = await rejectionOf(
+				new PgTransactionScope({
+					connect: async () => client as unknown as PoolClient,
+				}).transactional((executor) => executor.query("SELECT 1")),
+			);
+
+			expect(failure).toBeInstanceOf(PgConnectionLostError);
+			expect(client.release).toHaveBeenCalledWith(true);
+		});
+
+		it("keeps both failures when a rejected statement precedes the lost connection", async () => {
+			const failure = await rejectionOf(
+				scope.transactional(async (executor) => {
+					const pid = await backendPid(executor);
+					const rejection = await rejectionOf(
+						executor.query("INSERT INTO counter VALUES (1, 0)"),
+					);
+					await endSession(pid);
+					throw rejection;
+				}),
+			);
+
+			expect(failure).toBeInstanceOf(PgRollbackFailedError);
+			expect(failure).toMatchObject({ workFailure: { code: "23505" } });
+		});
+
+		it("does not hide a domain rejection", async () => {
+			const rejection = new LimitReachedError();
+
+			const failure = await rejectionOf(
+				scope.transactional(async (executor) => {
+					await endSession(await backendPid(executor));
+					throw rejection;
+				}),
+			);
+
+			expect(failure).toBeInstanceOf(PgRollbackFailedError);
+			expect(failure).toMatchObject({ workFailure: rejection });
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		});
+
+		it("does not make a wiring error retryable", async () => {
+			const failure = await rejectionOf(
+				scope.transactional(async (executor) => {
+					await increment(executor, 1);
+					throw wiringErrorWithCause(
+						await rejectionOf(
+							executor.query("SELECT pg_terminate_backend(pg_backend_pid())"),
+						),
+					);
+				}),
+			);
+
+			expect(failure).toBeInstanceOf(PgRollbackFailedError);
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		});
+
+		it("keeps the outcome unknown when the connection fails after the COMMIT went out", async () => {
+			const client = await database.pool.connect();
+			const { connection } = client as unknown as {
+				connection: { stream: { destroy(): void } };
+			};
+			const query = client.query.bind(client) as (
+				...statement: unknown[]
+			) => Promise<unknown>;
+			Object.assign(client, {
+				query: (...statement: unknown[]) => {
+					const sent = query(...statement);
+					if (statement[0] === "COMMIT") connection.stream.destroy();
+					return sent;
+				},
+			});
+
+			const failure = await rejectionOf(
+				new PgTransactionScope({ connect: async () => client }).transactional(
+					(executor) => increment(executor, 1),
+				),
+			);
+
+			expect(failure).toBeInstanceOf(PgCommitOutcomeUnknownError);
+			expect(classifyDeliveryFailure(failure)).toBe("unknown");
+		});
+	});
 
 	describe("a failed ROLLBACK", () => {
 		const rollbackFailure = new Error("the ROLLBACK failed");
