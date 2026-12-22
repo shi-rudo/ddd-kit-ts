@@ -133,6 +133,10 @@ describe("a worker process that dies or stops during a delivery", {
 			return message.messageId;
 		}
 
+		/**
+		 * A worker that the test suspends handles one queue. A suspended process
+		 * could otherwise keep a transaction of the other queue open.
+		 */
 		const startConsumer = (options: Partial<TaskOf<"job consumer">> = {}) =>
 			startWorker("job consumer", {
 				bossSchema: running.schema,
@@ -185,7 +189,7 @@ describe("a worker process that dies or stops during a delivery", {
 				delivery: `digest:${messageId}`,
 				at: "after the commit",
 			} as const;
-			const worker = startConsumer({ hold });
+			const worker = startConsumer({ hold, queues: ["digest"] });
 			await untilHeld(worker, hold);
 			worker.suspend();
 			const replacement = startConsumer();
@@ -197,6 +201,7 @@ describe("a worker process that dies or stops during a delivery", {
 
 			worker.resume();
 			worker.release();
+			startConsumer({ queues: ["audit"] });
 			// The worker settles the held job before it fetches this one.
 			const later = await sendMessage();
 			await untilCompleted("the resumed worker completed a later job", later);
@@ -213,7 +218,7 @@ describe("a worker process that dies or stops during a delivery", {
 				delivery: `digest:${messageId}`,
 				at: "before the commit",
 			} as const;
-			const worker = startConsumer({ hold });
+			const worker = startConsumer({ hold, queues: ["digest"] });
 			await untilHeld(worker, hold);
 			worker.suspend();
 			startConsumer();
@@ -241,7 +246,11 @@ describe("a worker process that dies or stops during a delivery", {
 				delivery: `digest:${messageId}`,
 				at: "before the commit",
 			} as const;
-			const worker = startConsumer({ hold, idleInTransactionTimeoutMs: 1_000 });
+			const worker = startConsumer({
+				hold,
+				queues: ["digest"],
+				idleInTransactionTimeoutMs: 1_000,
+			});
 			await untilHeld(worker, hold);
 			worker.suspend();
 			startConsumer();

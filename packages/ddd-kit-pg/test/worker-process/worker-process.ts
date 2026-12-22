@@ -13,12 +13,7 @@ export class WorkerProcess {
 
 	constructor(task: WorkerTask) {
 		this.child = fork(pathOf("worker.ts"), [JSON.stringify(task)], {
-			execArgv: [
-				"--experimental-transform-types",
-				"--disable-warning=ExperimentalWarning",
-				"--import",
-				pathOf("resolve-typescript.mjs"),
-			],
+			execArgv: ["--import", pathOf("load-typescript.mjs")],
 			stdio: ["ignore", "ignore", "pipe", "ipc"],
 		});
 		this.child.on("message", (report) =>
