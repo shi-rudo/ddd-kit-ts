@@ -380,6 +380,139 @@ different failure. The process stream explains and replays decisions. The
 command outbox closes the commit-before-send window. The participant inbox
 absorbs duplicates after send and before acknowledgement.
 
+## An effect in a remote system
+
+The inbox protects writes to your own database. It cannot protect a payment at
+a provider. The provider can accept a request, and the worker can die before it
+stores the answer. The next delivery then does not know if the money moved.
+
+Three facts must be durable to answer that question:
+
+- **A key for the operation.** It comes from the payment and the operation, and
+  not from the delivery. Each attempt sends the same key, so the provider
+  recognizes a repeated request. The refund is an operation of its own and has
+  its own key.
+- **The start of the operation.** Commit it before the request leaves. A later
+  delivery then knows that a request can be on its way.
+- **The receipt.** Commit it after the answer. A finished operation sends
+  nothing again.
+
+Two short transactions surround the request. No transaction stays open while the
+request runs:
+
+<<< ../../packages/ddd-kit-pg/test/remote-effect/provider-payments.ts#perform-operation{ts}
+
+A delivery that finds a started operation asks the provider for its status
+first. The answer decides the next step:
+
+| The provider | Next step |
+| --- | --- |
+| Knows the key, accepted the request, and surely still remembers each request | Record the receipt |
+| Knows the key, accepted the request, and can have forgotten an earlier one | Record `unresolved` and the receipt |
+| Knows the key, rejected the request, and surely still remembers each request | Record `rejected` with the reason |
+| Knows the key, rejected the request, and can have forgotten an earlier one | Record `unresolved` |
+| Does not know the key, and surely still remembers each request | Send again with the same key |
+| Does not know the key, and can have forgotten it | Record `unresolved`, and send nothing |
+
+An answer covers all requests only while the provider surely remembers each
+request. After that time, it can have accepted an earlier request and forgotten
+it. A late rejection then leaves the operation `unresolved`. A late receipt
+proves one effect, but it does not exclude an earlier one. The aggregate records
+`OperationUnresolved` before `OperationAccepted`, so an operator looks for a
+second effect.
+
+Check the time directly before each request, also before the first one. A worker
+can stop between the commit and the request, and another worker can send in the
+meantime.
+
+A timeout or a server error is not an answer, so it changes no state, and the
+queue delivers the command again.
+
+`unresolved` is a state, and not an error to retry. A second request could move
+the money a second time. Report this state to your operators. A late
+notification of the provider ends it with `recordAcceptance`. An operator who
+finds no payment at the provider ends it with `confirmNoEffect`. A late answer
+to a worker cannot do that. A refund must
+wait until then, because nobody knows if there is a payment to compensate. In
+the checkout process, let `unresolved` lead to a step that waits for an operator.
+
+If the provider rejects the refund, an operator must act too. A new try is a new
+operation with a key of its own.
+
+The payment is an ordinary aggregate, and so is the saga. The answer, the status
+lookup, and a notification call the same method, `recordAcceptance`. The same
+receipt changes nothing the second time, so their order does not matter.
+
+A different receipt for the same operation means a second effect. The aggregate
+keeps it in `secondReceiptIds`, and an operator must reverse that effect. Do not
+only throw an error: the transaction would store nothing, and the next delivery
+would find a finished operation.
+
+A receipt can also come after a rejection, for example from a worker that
+stopped for a long time. The aggregate then records `EffectFoundAfterRejection`.
+Your process can already have ended because of the rejection, so it must refund
+this payment or continue with it.
+
+Report `OperationUnresolved`, `SecondReceiptFound`, and
+`EffectFoundAfterRejection` to your alerts. After an `OperationUnresolved`,
+compare the payments at the provider, also if a receipt arrived later.
+
+### Compare the effects regularly
+
+A late worker can cause a second effect and die before it records the receipt.
+The operation already ended, so no delivery asks again. Only the provider knows
+this effect. Run a reconciliation on a schedule, and give it each effect that
+the provider lists:
+
+<<< ../../packages/ddd-kit-pg/test/remote-effect/reconcile-effects.ts#reconcile-effects{ts}
+
+- Start each run at the start time of the last complete run, minus an overlap.
+  The overlap covers effects that the provider lists late. A known receipt
+  changes nothing.
+- If a run fails, repeat it from the same time.
+- Report the returned effects to your alerts. They match no operation of this
+  application.
+- The alert comes with the next run, so the schedule sets the longest delay.
+
+Do not replace the reconciliation with the notifications of the provider. A
+notification can get lost.
+
+The kit and your application share this work:
+
+| Concern | Owner |
+| --- | --- |
+| Commit the state and the next command together | The kit: `UnitOfWork` and the command outbox |
+| Deliver the command again after a crash | The queue, for example pg-boss |
+| Let one of two concurrent writers win | The kit: the expected version, with `RetryingTransactionScope` |
+| The key, the start, the receipt, the rejection, and `unresolved` | Your aggregate |
+| The request, its timeout, and the status lookup | Your adapter for the provider |
+| Recognize a repeated key, and for how long, and list the effects | The provider |
+| Run the reconciliation, and store the time of the last complete run | Your application |
+| End an `unresolved` operation, reverse a second effect, and act on an effect after a rejection | Your operators |
+
+Know these limits:
+
+- **The provider must recognize the key.** If it does not, a repeated request
+  has a second effect. Then record `unresolved` for each started operation
+  without an answer.
+- **The retries of the queue can end first.** The operation then stays
+  `started`, and no delivery continues it. Watch for operations that stay
+  `started` for too long, and send their command again.
+- **`evidenceMs` needs a margin.** A worker can check the time, stop, and send
+  its request later. Subtract the timeout of a request and the difference
+  between the clocks. A worker that stops for longer than this margin can still
+  cause a second effect, unless the provider rejects an old request. The
+  reconciliation finds that effect.
+- **The provider must list its effects with their keys.** If it does not, a
+  second effect can stay unknown until a notification or a customer reports it.
+
+Test files, in `packages/ddd-kit-pg/test/remote-effect/`:
+
+- `provider-payment.test.ts` checks each step of an operation against each input.
+- `remote-effect.test.ts` kills a worker process before the request, after the
+  answer, and after the record, for the payment and for the refund. It also
+  loses the answer to a late request, and lets the reconciliation find the effect.
+
 ## Timeouts are inputs
 
 A waiting saga needs a timeout input. Store the deadline in the transaction

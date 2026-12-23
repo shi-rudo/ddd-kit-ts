@@ -1,0 +1,199 @@
+import { describe, expect, it } from "vite-plus/test";
+import {
+	type PaymentId,
+	type ProviderOperation,
+	ProviderPayment,
+} from "./provider-payment";
+
+const PAYMENT = "payment-1" as PaymentId;
+const REFUSED = "refused";
+
+type Operate = (payment: ProviderPayment, operation: ProviderOperation) => void;
+
+const start: Operate = (payment, operation) => payment.start(operation, 1);
+const accept: Operate = (payment, operation) =>
+	payment.recordAcceptance(operation, "receipt-1");
+const acceptOther: Operate = (payment, operation) =>
+	payment.recordAcceptance(operation, "receipt-2");
+const reject: Operate = (payment, operation) =>
+	payment.recordRejection(operation, "declined");
+const giveUp: Operate = (payment, operation) =>
+	payment.giveUpEvidence(operation);
+const confirmNoEffect: Operate = (payment, operation) =>
+	payment.confirmNoEffect(operation, "not found");
+
+const STEPS = {
+	issued: [],
+	started: [start],
+	accepted: [start, accept],
+	"accepted twice": [start, accept, acceptOther],
+	rejected: [start, reject],
+	unresolved: [start, giveUp],
+} satisfies Record<string, Operate[]>;
+type Step = keyof typeof STEPS;
+
+const INPUTS = {
+	start,
+	"receipt-1": accept,
+	"receipt-2": acceptOther,
+	rejection: reject,
+	"evidence ran out": giveUp,
+	"no effect confirmed": confirmNoEffect,
+} satisfies Record<string, Operate>;
+type Input = keyof typeof INPUTS;
+
+/** The event of each input in each step, `refused`, or `undefined` for no change. */
+const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
+	issued: {
+		start: "OperationStarted",
+		"receipt-1": REFUSED,
+		"receipt-2": REFUSED,
+		rejection: REFUSED,
+		"evidence ran out": REFUSED,
+		"no effect confirmed": REFUSED,
+	},
+	started: {
+		start: REFUSED,
+		"receipt-1": "OperationAccepted",
+		"receipt-2": "OperationAccepted",
+		rejection: "OperationRejected",
+		"evidence ran out": "OperationUnresolved",
+		"no effect confirmed": REFUSED,
+	},
+	accepted: {
+		start: REFUSED,
+		"receipt-1": undefined,
+		"receipt-2": "SecondReceiptFound",
+		rejection: undefined,
+		"evidence ran out": undefined,
+		"no effect confirmed": REFUSED,
+	},
+	"accepted twice": {
+		start: REFUSED,
+		"receipt-1": undefined,
+		"receipt-2": undefined,
+		rejection: undefined,
+		"evidence ran out": undefined,
+		"no effect confirmed": REFUSED,
+	},
+	rejected: {
+		start: REFUSED,
+		"receipt-1": "EffectFoundAfterRejection",
+		"receipt-2": "EffectFoundAfterRejection",
+		rejection: undefined,
+		"evidence ran out": undefined,
+		"no effect confirmed": REFUSED,
+	},
+	unresolved: {
+		start: REFUSED,
+		"receipt-1": "OperationAccepted",
+		"receipt-2": "OperationAccepted",
+		rejection: undefined,
+		"evidence ran out": undefined,
+		"no effect confirmed": "OperationRejected",
+	},
+};
+
+/** The event of a new refund for each step of the payment. */
+const EXPECTED_REFUND: Record<Step, string> = {
+	issued: REFUSED,
+	started: REFUSED,
+	accepted: "OperationIssued",
+	"accepted twice": "OperationIssued",
+	rejected: REFUSED,
+	unresolved: REFUSED,
+};
+
+/** The event of a repeated refund for each step of the first refund. */
+const EXPECTED_REPEATED_REFUND: Record<Step, string | undefined> = {
+	issued: undefined,
+	started: undefined,
+	accepted: undefined,
+	"accepted twice": undefined,
+	rejected: REFUSED,
+	unresolved: undefined,
+};
+
+const keysOf = <K extends string>(record: Record<K, unknown>) =>
+	Object.keys(record) as K[];
+
+function paymentIn(step: Step): ProviderPayment {
+	const payment = ProviderPayment.request(PAYMENT, 4_200);
+	for (const operate of STEPS[step]) operate(payment, "RequestPayment");
+	return payment;
+}
+
+function refundIn(step: Step): ProviderPayment {
+	const payment = paymentIn("accepted");
+	payment.refund();
+	for (const operate of STEPS[step]) operate(payment, "RefundPayment");
+	return payment;
+}
+
+/** Returns the types of the new events, or the refusal. */
+function resultOf(payment: ProviderPayment, act: () => void) {
+	const before = payment.pendingEvents.length;
+	try {
+		act();
+	} catch (error) {
+		expect(error).toMatchObject({ code: "OPERATION_NOT_POSSIBLE" });
+		expect(payment.pendingEvents).toHaveLength(before);
+		return [REFUSED];
+	}
+	return payment.pendingEvents.slice(before).map(({ type }) => type);
+}
+
+const asList = (expected: string | undefined) =>
+	expected === undefined ? [] : [expected];
+
+describe.each([
+	["RequestPayment", paymentIn],
+	["RefundPayment", refundIn],
+] as const)("the steps of %s", (operation, operationIn) => {
+	it.each(
+		keysOf(EXPECTED).flatMap((step) =>
+			keysOf(INPUTS).map((input) => ({
+				step,
+				input,
+				expected: EXPECTED[step][input],
+			})),
+		),
+	)("$step, then $input: $expected", ({ step, input, expected }) => {
+		const payment = operationIn(step);
+
+		const result = resultOf(payment, () => INPUTS[input](payment, operation));
+
+		expect(result).toEqual(asList(expected));
+	});
+});
+
+describe("a refund", () => {
+	it.each(keysOf(EXPECTED_REFUND))("of a payment that is %s", (step) => {
+		const payment = paymentIn(step);
+
+		const result = resultOf(payment, () => payment.refund());
+
+		expect(result).toEqual([EXPECTED_REFUND[step]]);
+	});
+
+	it.each(keysOf(EXPECTED_REPEATED_REFUND))(
+		"again, after a refund that is %s",
+		(step) => {
+			const payment = refundIn(step);
+
+			const result = resultOf(payment, () => payment.refund());
+
+			expect(result).toEqual(asList(EXPECTED_REPEATED_REFUND[step]));
+		},
+	);
+
+	it.each(keysOf(INPUTS))("that nobody issued refuses: %s", (input) => {
+		const payment = paymentIn("accepted");
+
+		const result = resultOf(payment, () =>
+			INPUTS[input](payment, "RefundPayment"),
+		);
+
+		expect(result).toEqual([REFUSED]);
+	});
+});

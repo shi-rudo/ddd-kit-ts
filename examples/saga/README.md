@@ -186,6 +186,11 @@ lose a trigger between publication and the subscriber. The
 - `withIdempotentCommit` supplies the participant inbox. A repeated event
   returns the stored outcome. It does not call the domain method again. A
   retried `RefundPayment` does not run `Payment.refund()` again.
+- The inbox does not protect an effect in a remote system, for example at a
+  payment provider. The section
+  [An effect in a remote system](../../docs/guide/sagas.md#an-effect-in-a-remote-system)
+  shows the operation key, the status lookup, and the unresolved state. Its
+  tests kill a worker process around the request.
 - The repository `flush` throws `ConcurrencyConflictError` for a version
   mismatch. `RetryingTransactionScope` or dispatcher redelivery retries the
   losing reaction against the new state.
