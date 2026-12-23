@@ -50,6 +50,10 @@ type OperationRejected = DomainEvent<
 	"OperationRejected",
 	{ readonly operation: ProviderOperation; readonly reason: string }
 >;
+type EffectFoundAfterRejection = DomainEvent<
+	"EffectFoundAfterRejection",
+	{ readonly operation: ProviderOperation; readonly receiptId: string }
+>;
 type OperationUnresolved = DomainEvent<
 	"OperationUnresolved",
 	{ readonly operation: ProviderOperation }
@@ -60,6 +64,7 @@ export type ProviderPaymentEvent =
 	| OperationAccepted
 	| SecondReceiptFound
 	| OperationRejected
+	| EffectFoundAfterRejection
 	| OperationUnresolved;
 
 type ProviderPaymentState = {
@@ -146,10 +151,18 @@ export class ProviderPayment extends EventSourcedAggregate<
 	/**
 	 * Accepts the same evidence from an answer, a lookup, and a notification. A
 	 * different receipt proves that the provider acted twice. It stays in the
-	 * state, because an error would leave no trace after the next delivery.
+	 * state, because an error would leave no trace after the next delivery. A
+	 * receipt after a rejection is an event of its own, because others can
+	 * already have acted on the rejection.
 	 */
 	recordAcceptance(operation: ProviderOperation, receiptId: string): void {
 		const progress = this.progressAfterStart(operation);
+		if (progress.step === "rejected") {
+			this.apply(
+				this.createEvent("EffectFoundAfterRejection", { operation, receiptId }),
+			);
+			return;
+		}
 		if (progress.step !== "accepted") {
 			this.apply(
 				this.createEvent("OperationAccepted", { operation, receiptId }),
@@ -163,16 +176,28 @@ export class ProviderPayment extends EventSourcedAggregate<
 		);
 	}
 
-	/** Ends an operation without an effect. A receipt outweighs a rejection. */
+	/** Records the answer of the provider. It does not end an unresolved operation. */
 	recordRejection(operation: ProviderOperation, reason: string): void {
-		const { step } = this.progressAfterStart(operation);
-		if (step === "accepted" || step === "rejected") return;
+		if (this.progressAfterStart(operation).step !== "started") return;
+		this.apply(this.createEvent("OperationRejected", { operation, reason }));
+	}
+
+	/** An operator compared the payments at the provider, and found no effect. */
+	confirmNoEffect(operation: ProviderOperation, reason: string): void {
+		const { step } = this.progressOf(operation);
+		if (step !== "unresolved") {
+			throw new OperationNotPossibleError(
+				this.id,
+				`confirm no effect of ${operation}`,
+				step,
+			);
+		}
 		this.apply(this.createEvent("OperationRejected", { operation, reason }));
 	}
 
 	/** A receipt that arrived in the meantime wins. */
 	giveUpEvidence(operation: ProviderOperation): void {
-		if (this.progressOf(operation).step !== "started") return;
+		if (this.progressAfterStart(operation).step !== "started") return;
 		this.apply(this.createEvent("OperationUnresolved", { operation }));
 	}
 
@@ -246,6 +271,14 @@ export class ProviderPayment extends EventSourcedAggregate<
 			withProgress(state, payload.operation, {
 				step: "rejected",
 				reason: payload.reason,
+			}),
+		EffectFoundAfterRejection: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<EffectFoundAfterRejection>,
+		) =>
+			withProgress(state, payload.operation, {
+				step: "accepted",
+				receiptId: payload.receiptId,
 			}),
 		OperationUnresolved: (
 			state: ProviderPaymentState,

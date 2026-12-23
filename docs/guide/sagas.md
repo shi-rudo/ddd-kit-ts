@@ -407,15 +407,19 @@ first. The answer decides the next step:
 
 | The provider | Next step |
 | --- | --- |
-| Knows the key, and accepted the request | Record the receipt |
+| Knows the key, accepted the request, and surely still remembers each request | Record the receipt |
+| Knows the key, accepted the request, and can have forgotten an earlier one | Record `unresolved` and the receipt |
 | Knows the key, rejected the request, and surely still remembers each request | Record `rejected` with the reason |
 | Knows the key, rejected the request, and can have forgotten an earlier one | Record `unresolved` |
 | Does not know the key, and surely still remembers each request | Send again with the same key |
 | Does not know the key, and can have forgotten it | Record `unresolved`, and send nothing |
 
-A rejection proves that no money moved only while the provider surely remembers
-each request. After that time, it can have accepted an earlier request and
-forgotten it. The operation then becomes or stays `unresolved`.
+An answer covers all requests only while the provider surely remembers each
+request. After that time, it can have accepted an earlier request and forgotten
+it. A late rejection then leaves the operation `unresolved`. A late receipt
+proves one effect, but it does not exclude an earlier one. The aggregate records
+`OperationUnresolved` before `OperationAccepted`, so an operator looks for a
+second effect.
 
 A timeout or a server error is not an answer, so it changes no state, and the
 queue delivers the command again.
@@ -423,7 +427,8 @@ queue delivers the command again.
 `unresolved` is a state, and not an error to retry. A second request could move
 the money a second time. Report this state to your operators. A late
 notification of the provider ends it with `recordAcceptance`. An operator who
-finds no payment at the provider ends it with `recordRejection`. A refund must
+finds no payment at the provider ends it with `confirmNoEffect`. A late answer
+to a worker cannot do that. A refund must
 wait until then, because nobody knows if there is a payment to compensate. In
 the checkout process, let `unresolved` lead to a step that waits for an operator.
 
@@ -437,8 +442,16 @@ receipt changes nothing the second time, so their order does not matter.
 A different receipt for the same operation means a second effect. The aggregate
 keeps it in `secondReceiptIds`, and an operator must reverse that effect. Do not
 only throw an error: the transaction would store nothing, and the next delivery
-would find a finished operation. Report `SecondReceiptFound` and
-`OperationUnresolved` to your alerts.
+would find a finished operation.
+
+A receipt can also come after a rejection, for example from a worker that
+stopped for a long time. The aggregate then records `EffectFoundAfterRejection`.
+Your process can already have ended because of the rejection, so it must refund
+this payment or continue with it.
+
+Report `OperationUnresolved`, `SecondReceiptFound`, and
+`EffectFoundAfterRejection` to your alerts. After an `OperationUnresolved`,
+compare the payments at the provider, also if a receipt arrived later.
 
 The kit and your application share this work:
 
@@ -450,7 +463,7 @@ The kit and your application share this work:
 | The key, the start, the receipt, the rejection, and `unresolved` | Your aggregate |
 | The request, its timeout, and the status lookup | Your adapter for the provider |
 | Recognize a repeated key, and for how long | The provider |
-| End an `unresolved` operation, and reverse a second effect | Your operators |
+| End an `unresolved` operation, reverse a second effect, and act on an effect after a rejection | Your operators |
 
 Know these limits:
 
@@ -465,8 +478,11 @@ Know these limits:
   between the clocks. A worker that stops for longer than this margin can still
   cause a second effect, unless the provider rejects an old request.
 
-Test file: `packages/ddd-kit-pg/test/remote-effect/remote-effect.test.ts`. It
-kills a worker process before the request, after the answer, and after the record, for the payment and for the refund.
+Test files, in `packages/ddd-kit-pg/test/remote-effect/`:
+
+- `provider-payment.test.ts` checks each step of an operation against each input.
+- `remote-effect.test.ts` kills a worker process before the request, after the
+  answer, and after the record, for the payment and for the refund.
 
 ## Timeouts are inputs
 

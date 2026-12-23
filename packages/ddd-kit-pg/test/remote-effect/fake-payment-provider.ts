@@ -14,7 +14,7 @@ export interface FakePaymentProvider {
 	readonly effects: readonly ProviderEffect[];
 	/** Each request, as `send <key>` or `find <key>`. */
 	readonly requests: readonly string[];
-	/** Answers the first request of the key with a rejection. No money moves. */
+	/** Rejects the next request with an unknown key, one time. No money moves. */
 	reject(key: string, reason: string): void;
 	/** Ends the time in which the provider recognizes the key. */
 	forget(key: string): void;
@@ -46,6 +46,7 @@ export async function startFakePaymentProvider(
 		if (first !== undefined) return first;
 		const reason = rejections.get(key);
 		if (reason !== undefined) {
+			rejections.delete(key);
 			const rejected = { result: "rejected", reason } as const;
 			known.set(key, rejected);
 			return rejected;

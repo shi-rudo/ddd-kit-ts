@@ -217,17 +217,17 @@ export async function performOperation(
 	const giveUpEvidence = () =>
 		payments.change(paymentId, (payment) => payment.giveUpEvidence(operation));
 	const record = (outcome: ProviderOutcome) => {
-		if (outcome.result === "accepted") {
-			return payments.change(paymentId, (payment) =>
-				payment.recordAcceptance(operation, outcome.receiptId),
-			);
-		}
-		// The rejection answers this request. The provider can have accepted an
-		// earlier one and forgotten it.
-		if (canHaveForgotten()) return giveUpEvidence();
-		return payments.change(paymentId, (payment) =>
-			payment.recordRejection(operation, outcome.reason),
-		);
+		const late = canHaveForgotten();
+		return payments.change(paymentId, (payment) => {
+			// A late answer proves nothing about an earlier request, which the
+			// provider can have accepted and forgotten.
+			if (late) payment.giveUpEvidence(operation);
+			if (outcome.result === "accepted") {
+				payment.recordAcceptance(operation, outcome.receiptId);
+			} else {
+				payment.recordRejection(operation, outcome.reason);
+			}
+		});
 	};
 
 	if (before.step === "started") {

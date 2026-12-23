@@ -148,6 +148,15 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			)
 		).rows.map(({ receipt }) => receipt);
 
+	const storedEventTypes = async (): Promise<string[]> =>
+		(
+			await database.pool.query(
+				`SELECT event_type AS type
+				FROM ddd_kit_event_stream
+				ORDER BY position`,
+			)
+		).rows.map(({ type }) => type);
+
 	/** Sends the stored command again, as a second delivery of the queue. */
 	async function sendCommandAgain(): Promise<void> {
 		const [job] =
@@ -350,6 +359,62 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		expect(await progress("RequestPayment")).toEqual({ step: "unresolved" });
 	});
 
+	it("reports an effect that a suspended worker caused after the provider rejected the operation", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const suspended = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "before the request",
+		});
+		suspended.suspend();
+		provider.reject(PAYMENT_KEY, "card declined");
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+		expect((await progress("RequestPayment")).step).toBe("rejected");
+		provider.forget(PAYMENT_KEY);
+
+		suspended.resume();
+		suspended.release();
+		await untilPerformed(suspended, PAYMENT_KEY);
+
+		expect(provider.effects).toHaveLength(1);
+		expect(await storedEventTypes()).toEqual([
+			"OperationIssued",
+			"OperationStarted",
+			"OperationRejected",
+			"EffectFoundAfterRejection",
+		]);
+		expect(await progress("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-1",
+		});
+	});
+
+	it("reports a possible earlier effect when a late request is accepted", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const suspended = await startHeldOperator(
+			{ delivery: PAYMENT_KEY, at: "before the request" },
+			{ evidenceMs: 1 },
+		);
+		suspended.suspend();
+		const accepted = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "after the answer",
+		});
+		await accepted.kill();
+		provider.forget(PAYMENT_KEY);
+
+		suspended.resume();
+		suspended.release();
+		await untilPerformed(suspended, PAYMENT_KEY);
+
+		expect(provider.effects).toHaveLength(2);
+		expect(await storedEventTypes()).toEqual([
+			"OperationIssued",
+			"OperationStarted",
+			"OperationUnresolved",
+			"OperationAccepted",
+		]);
+	});
+
 	it("refuses a second refund after the provider rejected the first one", async () => {
 		provider.reject(REFUND_KEY, "refund period ended");
 		await payments.request(PAYMENT, 4_200);
@@ -381,7 +446,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		expect(await progress("RequestPayment")).toEqual({ step: "unresolved" });
 
 		await payments.change(PAYMENT, (payment) =>
-			payment.recordRejection("RequestPayment", "no payment at the provider"),
+			payment.confirmNoEffect("RequestPayment", "no payment at the provider"),
 		);
 
 		expect(await progress("RequestPayment")).toEqual({
