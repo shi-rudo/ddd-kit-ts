@@ -273,8 +273,8 @@ or `undefined` inside a payload, so `append` rejects such a value and names its
 path. If your events hold such a value, map it with a `PgEventCodec`. Upcasting
 runs in the same place. The codec must keep the `eventId`, and `append` rejects an
 event whose id the codec changed. If `decode` throws for a stored event, a read of
-its stream and a poll of the outbox stop there with `PgEventDecodeError`, which
-names the event. So deploy a codec that decodes a new event type to every
+its stream stops there with `PgEventDecodeError`, which names the event. A poll
+of the outbox holds back that event and the later events of its aggregate. So deploy a codec that decodes a new event type to every
 process before any process writes that type.
 
 ```ts
@@ -333,7 +333,11 @@ transaction. The dispatcher polls on the pool.
 ```ts
 import { PgOutbox, PgTransactionScope } from "@shirudo/ddd-kit-pg";
 
-const outbox = new PgOutbox<OrderEvent>({ pool, codec });
+const outbox = new PgOutbox<OrderEvent>({
+  pool,
+  codec,
+  onUndecodableEvent: (error) => alerts.page(error, "outbox event held back"),
+});
 const scope = new PgTransactionScope(pool);
 ```
 
@@ -380,24 +384,31 @@ database. If the caller aborts a claim before its `COMMIT`, the claim rolls back
 An abort during the `COMMIT` cannot stop it, and the records then wait for the
 end of their lease.
 
-If the codec of a dispatcher cannot decode a record, its poll fails with
-`PgEventDecodeError` and claims nothing. A dispatcher whose codec decodes the
-record can claim the records of that poll at once. During a deployment, an older
-dispatcher meets this error at the first event of a new schema version. The event
-upcasting guide of the kit gives the order of a deployment and the steps before a
-rollback.
+If the codec of a dispatcher cannot decode a record, a poll holds back the record
+and the later records of its aggregate. The records of the other aggregates go
+out, and a held record does not count against the limit of the poll. The poll
+claims no held record, so a dispatcher whose codec decodes it can claim it at
+once. During a deployment, an older dispatcher meets this case at the first event
+of a new schema version. The event upcasting guide of the kit gives the order of
+a deployment and the steps before a rollback.
 
-If no deployed codec decodes a record, each poll that reads the record fails.
-The dispatchers then deliver nothing, for every aggregate. The attempt ceiling
-does not apply, because the poll fails before a delivery. The
-`PgEventDecodeError` of each poll names the `eventId`. To continue, do one of
-these two actions:
+`onUndecodableEvent` gets a `PgEventDecodeError` that names the `eventId`. The
+option `codec` needs this option, because no other signal shows a held record. The
+dispatcher sees an empty outbox, and the attempt ceiling does not apply, because
+no delivery happens. Each poll that meets the record reports it again, so group
+your alerts by the `eventId`. Each poll reads past every held record, so many held
+aggregates make a poll slow. With `claim`, the other dispatchers wait for that
+time. To release the aggregate, do one of these two
+actions:
 
 - Deploy a codec that decodes the event. The dispatchers then deliver the
   event in its order.
 - Skip the event with `outbox.markDispatched([eventId])`. This call does not
   decode the record. No subscriber receives the event, and the later events of
   its aggregate go out without it.
+
+`deadLetters()` returns no partial list. If the codec cannot decode one of the
+dead letters, the call rejects with `PgEventDecodeError`.
 
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of

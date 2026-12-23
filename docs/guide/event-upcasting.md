@@ -374,7 +374,7 @@ read:
 
 | Path | What you see | Other sources | Later records of the source |
 | --- | --- | --- | --- |
-| `PgOutbox` | Each poll of the older dispatcher fails with `PG_EVENT_DECODE_FAILED`, and it counts no attempt | Stop, until a newer dispatcher runs | Wait, and keep their order |
+| `PgOutbox` | Each poll of the older dispatcher reports `PG_EVENT_DECODE_FAILED` to `onUndecodableEvent`, and it counts no attempt | Continue | Wait, and keep their order |
 | pg-boss, policy `key_strict_fifo` | A dead letter, if the classifier calls the version permanent, and a blocked key | Continue | Wait, and keep their order |
 | pg-boss, unordered queue | A dead letter, if the classifier calls the version permanent | Continue | Pass the unreadable message |
 | `PgDeadlineStore` | A counted failure for each delivery, then a dead letter | Continue | Not applicable |
@@ -388,8 +388,10 @@ field in it.
 
 First deploy the application that reads the new version. Then:
 
-- **`PgOutbox`** needs no other action. The next poll delivers the records in
-  their order.
+- **`PgOutbox`:** the next poll delivers the records in their order. If only drain
+  jobs start your polls, send one drain job after the deployment. The job of the
+  older worker completed, because a pass that finds only held records has no
+  work.
 - **An ordered pg-boss queue:** call `retry` with the id of the failed job. The
   later messages of the source follow. The dead letter queue keeps a copy of the
   job. Delete it, or send it back with `redrive`.
@@ -411,9 +413,9 @@ You can roll back step 2 at any time, because the application of step 1 reads
 both versions.
 
 Do not roll back to an application that reads only the old version while a
-record of the new version exists. One such record stops a `PgOutbox` for each
-source, and no newer dispatcher runs that could deliver it. Go back in this
-order:
+record of the new version exists. No newer process then runs that could deliver
+it. A `PgOutbox` holds back its source until you deploy the newer application
+again. Go back in this order:
 
 1. Deploy the application of step 1 to each process. It reads both versions and
    writes only the old one. Do not drain with the application of step 2: its

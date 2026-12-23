@@ -75,8 +75,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `claim` does not read the backlog of a source. A
   dispatcher deadline cancels a poll in the database, and a claim that its
   caller aborted before the `COMMIT` rolls back. A poll whose codec cannot
-  decode a record claims nothing, so a dispatcher with a newer codec can claim
-  the records at once. Each claim gives its record a new `claimToken`, which
+  decode a record holds back that record and the later records of its aggregate,
+  and returns the records of the other aggregates. It reports the record to
+  `onUndecodableEvent`, which the option `codec` needs. It does not claim a held
+  record, so a dispatcher with a newer codec can claim it at once. Each claim gives its record a new `claimToken`, which
   the column `claim_count` keeps. `markFailed` ignores the failure report of a
   claim that a later claim replaced. So a dispatcher whose delivery outlasted
   its lease cannot dead-letter a record that another dispatcher holds. A

@@ -9,7 +9,7 @@ import {
 	type OutboxWriter,
 } from "@shirudo/ddd-kit";
 import { createOutboxContractTests } from "@shirudo/ddd-kit/testing";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { describe, expect, it } from "vite-plus/test";
 import {
 	type IsolatedSchema,
@@ -17,7 +17,12 @@ import {
 } from "../test/isolated-schema";
 import { PgEventDecodeError } from "./pg-errors";
 import type { PgEventCodec } from "./pg-event-codec";
-import { PgOutbox } from "./pg-outbox";
+import {
+	PgOutbox,
+	type PgOutboxCodecOptions,
+	type PgOutboxOptions,
+} from "./pg-outbox";
+import type { PgPollPool } from "./pg-pool-executor";
 import { fromPg, type PgQueryExecutor } from "./pg-query-executor";
 import { PgTransactionScope } from "./pg-transaction-scope";
 
@@ -47,9 +52,8 @@ async function openOutbox({
 	...options
 }: {
 	claim?: { leaseMs: number };
-	codec?: PgEventCodec<ThingHappened>;
 	defaultTransactionIsolation?: string;
-} = {}) {
+} & PgOutboxCodecOptions<ThingHappened> = {}) {
 	const database = await openIsolatedSchema({ defaultTransactionIsolation });
 	await database.applySql("outbox.sql");
 	const scope = new PgTransactionScope(database.pool);
@@ -71,6 +75,48 @@ async function openOutbox({
 function failedWithoutDelay(message: string): FailedOutboxDelivery {
 	return { error: new Error(message), redeliveryDelayMs: 0 };
 }
+
+/** The codec of an application that cannot read the events with these ids. */
+function codecWithout(...unreadable: string[]): PgEventCodec<ThingHappened> {
+	return {
+		encode: (event) => event,
+		decode: (stored) => {
+			if (unreadable.includes(stored.eventId)) {
+				throw new Error("unknown schema version");
+			}
+			return stored as ThingHappened;
+		},
+	};
+}
+
+/** Calls `beforeRead` on the connection of a claim before each read of records. */
+function poolThatObservesReads(
+	pool: Pool,
+	beforeRead: (client: PoolClient) => Promise<void>,
+): PgPollPool {
+	const connect = async () => {
+		const client = await pool.connect();
+		return new Proxy(client, {
+			get(target, property) {
+				if (property === "query") {
+					return async (text: string, values?: unknown[]) => {
+						if (String(text).includes("SKIP LOCKED")) await beforeRead(target);
+						return target.query(text, values);
+					};
+				}
+				const value = Reflect.get(target, property);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+	};
+	return {
+		query: pool.query.bind(pool),
+		connect: connect as PgPollPool["connect"],
+	};
+}
+
+const idsOf = (records: ReadonlyArray<{ readonly dispatchId: string }>) =>
+	records.map(({ dispatchId }) => dispatchId);
 
 async function claimOne(outbox: PgOutbox<ThingHappened>) {
 	const [record] = await outbox.getPending(1);
@@ -157,6 +203,7 @@ describe("PgOutbox", () => {
 					payload: { at: new Date((stored.payload as { at: string }).at) },
 				}),
 			},
+			onUndecodableEvent: () => {},
 		});
 
 		await add([candidate(eventNamed("event-1", { at }))]);
@@ -170,67 +217,158 @@ describe("PgOutbox", () => {
 		await teardown();
 	});
 
-	it("names the stored event that the codec cannot decode", async () => {
-		const { add, outbox, teardown } = await openOutbox({
-			codec: {
-				encode: (event) => event,
-				decode: () => {
-					throw new Error("unknown schema version");
-				},
-			},
-		});
-		await add([candidate(eventNamed("event-1"))]);
-
-		const failure = await outbox
-			.getPending(10)
-			.catch((error: unknown) => error);
-
-		expect(failure).toBeInstanceOf(PgEventDecodeError);
-		expect(failure).toMatchObject({
-			code: "PG_EVENT_DECODE_FAILED",
-			eventId: "event-1",
-			identity: { aggregateType: "Thing", aggregateId: "a-1" },
-			cause: { message: "unknown schema version" },
-		});
-		await teardown();
-	});
-
-	it.each([
+	describe.each([
 		["without claiming", undefined],
 		["with claiming", { leaseMs: 60_000 }],
-	])(
-		"delivers the later records %s after markDispatched skips a record that the codec cannot decode",
-		async (_name, claim) => {
+	])("an event that the codec cannot decode, %s", (_name, claim) => {
+		it("holds back only itself and the later events of its source", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: codecWithout("a-2"),
+				onUndecodableEvent: () => {},
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("a-2"), 2, "a")]);
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
+			await add([candidate(eventNamed("a-3"), 3, "a")]);
+
+			expect(idsOf(await outbox.getPending(10))).toEqual(["a-1", "b-1"]);
+			await outbox.markDispatched(["a-1", "b-1"]);
+			await add([candidate(eventNamed("b-2"), 2, "b")]);
+
+			expect(idsOf(await outbox.getPending(10))).toEqual(["b-2"]);
+			await teardown();
+		});
+
+		it("does not count against the limit of the poll", async () => {
+			const unreadable = Array.from({ length: 9 }, (_, i) => `bad-${i}`);
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: codecWithout(...unreadable),
+				onUndecodableEvent: () => {},
+			});
+			for (const id of [...unreadable, "good-1", "good-2", "good-3"]) {
+				await add([candidate(eventNamed(id), 1, id)]);
+			}
+
+			expect(idsOf(await outbox.getPending(2))).toEqual(["good-1", "good-2"]);
+			await outbox.markDispatched(["good-1", "good-2"]);
+			expect(idsOf(await outbox.getPending(2))).toEqual(["good-3"]);
+			await teardown();
+		});
+
+		it("is reported by each poll, with the failure of the codec", async () => {
+			const reported: PgEventDecodeError[] = [];
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: codecWithout("a-1"),
+				onUndecodableEvent: (error) => reported.push(error),
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
+
+			await outbox.getPending(10);
+			await outbox.getPending(10);
+
+			expect(reported).toHaveLength(2);
+			expect(reported[0]).toBeInstanceOf(PgEventDecodeError);
+			for (const error of reported) {
+				expect(error).toMatchObject({
+					code: "PG_EVENT_DECODE_FAILED",
+					eventId: "a-1",
+					identity: { aggregateType: "Thing", aggregateId: "a" },
+					cause: { message: "unknown schema version" },
+				});
+			}
+			await teardown();
+		});
+
+		it.each([
+			[
+				"throws",
+				() => {
+					throw new Error("the alert failed");
+				},
+			],
+			["rejects", () => Promise.reject(new Error("the alert failed"))],
+		])(
+			"does not stop the poll when its report %s",
+			async (_failure, onUndecodableEvent) => {
+				const { add, outbox, teardown } = await openOutbox({
+					claim,
+					codec: codecWithout("a-1"),
+					onUndecodableEvent,
+				});
+				await add([candidate(eventNamed("a-1"), 1, "a")]);
+				await add([candidate(eventNamed("b-1"), 1, "b")]);
+
+				expect(idsOf(await outbox.getPending(10))).toEqual(["b-1"]);
+				await teardown();
+			},
+		);
+
+		it("is reported by a poll that its caller aborts, and that poll reads no further", async () => {
+			const caller = new AbortController();
+			const reported: string[] = [];
+			const decoded: string[] = [];
 			const { add, outbox, teardown } = await openOutbox({
 				claim,
 				codec: {
 					encode: (event) => event,
 					decode: (stored) => {
-						if (stored.eventId === "event-1") {
-							throw new Error("unknown schema version");
-						}
-						return stored as ThingHappened;
+						decoded.push(stored.eventId);
+						caller.abort(new Error("the dispatcher stops"));
+						throw new Error("unknown schema version");
 					},
 				},
+				onUndecodableEvent: ({ eventId }) => reported.push(eventId),
 			});
-			await add([candidate(eventNamed("event-1"), 1, "a-1")]);
-			await add([candidate(eventNamed("event-2"), 2, "a-1")]);
-			await add([candidate(eventNamed("event-3"), 1, "a-2")]);
-			const blockedPoll = await outbox
-				.getPending(10)
-				.catch((error: unknown) => error);
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
 
-			await outbox.markDispatched(["event-1"]);
+			await expect(
+				outbox.getPending(1, {
+					signal: caller.signal,
+					deadlineAt: Date.now() + 5_000,
+				}),
+			).rejects.toThrow("the dispatcher stops");
+			expect(reported).toEqual(["a-1"]);
+			// A claim that ran on would hold the lock that this poll needs.
+			await outbox.getPending(1).catch(() => {});
 
-			expect(blockedPoll).toMatchObject({
-				code: "PG_EVENT_DECODE_FAILED",
-				eventId: "event-1",
-			});
-			const pending = await outbox.getPending(10);
-			expect(pending.map((r) => r.dispatchId)).toEqual(["event-2", "event-3"]);
+			expect(decoded.slice(0, 2)).toEqual(["a-1", "a-1"]);
 			await teardown();
-		},
-	);
+		});
+
+		it("releases the later events of its source when markDispatched skips it", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: codecWithout("a-1"),
+				onUndecodableEvent: () => {},
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("a-2"), 2, "a")]);
+			expect(await outbox.getPending(10)).toEqual([]);
+
+			await outbox.markDispatched(["a-1"]);
+
+			expect(idsOf(await outbox.getPending(10))).toEqual(["a-2"]);
+			await teardown();
+		});
+	});
+
+	it("rejects a codec without a report for the events that it cannot decode", async () => {
+		const { database, teardown } = await openOutbox();
+
+		expect(
+			() =>
+				new PgOutbox<ThingHappened>({
+					pool: database.pool,
+					codec: codecWithout(),
+				} as unknown as PgOutboxOptions<ThingHappened>),
+		).toThrow(/onUndecodableEvent/);
+		await teardown();
+	});
 
 	it("counts a failure whose message holds a NUL byte", async () => {
 		const { add, database, outbox, teardown } = await openOutbox();
@@ -1059,7 +1197,7 @@ describe("PgOutbox", () => {
 				}),
 			],
 		])(
-			"leaves the records of a poll %s to another dispatcher when the codec cannot decode one of them",
+			"leaves the held events of a poll %s unclaimed, so another dispatcher gets them at once",
 			async (_name, context) => {
 				const { add, database, outbox, teardown } = await openOutbox({
 					claim: { leaseMs: 60_000 },
@@ -1068,37 +1206,67 @@ describe("PgOutbox", () => {
 					pool: database.pool,
 					maxDeliveryAttempts: ATTEMPT_CEILING,
 					claim: { leaseMs: 60_000 },
-					codec: {
-						encode: (event) => event,
-						decode: (stored) => {
-							if (stored.eventId === "event-3") {
-								throw new Error("unknown event type");
-							}
-							return stored as ThingHappened;
-						},
-					},
+					codec: codecWithout("b-1"),
+					onUndecodableEvent: () => {},
 				});
-				await add([candidate(eventNamed("event-1"), 1, "a-1")]);
-				await add([candidate(eventNamed("event-2"), 1, "a-2")]);
-				await add([candidate(eventNamed("event-3"), 1, "a-3")]);
+				await add([candidate(eventNamed("a-1"), 1, "a")]);
+				await add([candidate(eventNamed("b-1"), 1, "b")]);
+				await add([candidate(eventNamed("b-2"), 2, "b")]);
 
-				const failedPoll = await dispatcherWithOldCodec
-					.getPending(10, context())
-					.catch((error: unknown) => error);
+				const ofOldCodec = await dispatcherWithOldCodec.getPending(
+					10,
+					context(),
+				);
+				const ofNewCodec = await outbox.getPending(10);
 
-				expect(failedPoll).toMatchObject({
-					code: "PG_EVENT_DECODE_FAILED",
-					eventId: "event-3",
-				});
-				const polled = await outbox.getPending(10);
-				expect(polled.map((r) => r.dispatchId)).toEqual([
-					"event-1",
-					"event-2",
-					"event-3",
+				expect(idsOf(ofOldCodec)).toEqual(["a-1"]);
+				expect(
+					ofNewCodec.map(({ dispatchId, claimToken }) => [
+						dispatchId,
+						claimToken,
+					]),
+				).toEqual([
+					["b-1", "1"],
+					["b-2", "1"],
 				]);
 				await teardown();
 			},
 		);
+
+		it("gives each further read of a poll only the time that is left until the deadline", async () => {
+			const { add, database, teardown } = await openOutbox();
+			const timeoutsMs: number[] = [];
+			const outbox = new PgOutbox<ThingHappened>({
+				pool: poolThatObservesReads(database.pool, async (client) => {
+					const { rows } = await client.query(
+						"SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'",
+					);
+					timeoutsMs.push(rows[0].ms);
+				}),
+				claim: { leaseMs: 60_000 },
+				codec: {
+					encode: (event) => event,
+					decode: () => {
+						const end = Date.now() + 100;
+						while (Date.now() < end);
+						throw new Error("unknown schema version");
+					},
+				},
+				onUndecodableEvent: () => {},
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+
+			await outbox.getPending(1, {
+				signal: new AbortController().signal,
+				deadlineAt: Date.now() + 10_000,
+			});
+
+			expect(timeoutsMs).toHaveLength(2);
+			const [first = 0, second = 0] = timeoutsMs;
+			expect(second).toBeGreaterThan(0);
+			expect(second).toBeLessThanOrEqual(first - 100);
+			await teardown();
+		});
 
 		it("keeps the claim of another dispatcher when a failure report comes after the lease", async () => {
 			const { add, database, outbox, teardown } = await openOutbox({
@@ -1619,6 +1787,7 @@ describe("PgOutbox.addForDeliveryByCaller", () => {
 						payload: { at: new Date((stored.payload as { at: string }).at) },
 					}),
 				},
+				onUndecodableEvent: () => {},
 			});
 		const event = eventNamed("event-1", { at });
 

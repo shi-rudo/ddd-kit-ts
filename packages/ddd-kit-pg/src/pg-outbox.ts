@@ -19,6 +19,7 @@ import {
 	type EventSourceTables,
 } from "./event-source-head";
 import { replaceNulBytes } from "./nul-byte";
+import { PgEventDecodeError } from "./pg-errors";
 import type { PgEventCodec } from "./pg-event-codec";
 import {
 	fromPgPool,
@@ -40,7 +41,7 @@ const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 const SOURCE_END_LOCK_KEY = advisoryLockKey("ddd_kit_outbox_source_head");
 const DEFAULT_PAGE_SIZE = 100;
 
-export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
+interface PgOutboxBaseOptions {
 	/**
 	 * Runs the poll statements. The write statements run on the transaction that
 	 * `add` receives.
@@ -61,11 +62,33 @@ export interface PgOutboxOptions<Evt extends AnyDomainEvent> {
 	 * returned, and ignore the call for a claim that a later claim replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
-	/** Maps events to JSON and back. Without it, payloads must already be JSON. */
-	readonly codec?: PgEventCodec<Evt> | undefined;
 }
 
+/** A codec can fail to decode an event, so it needs a report for that event. */
+export type PgOutboxCodecOptions<Evt extends AnyDomainEvent> =
+	| {
+			/** Without a codec, payloads must already be JSON. */
+			readonly codec?: undefined;
+			readonly onUndecodableEvent?: undefined;
+	  }
+	| {
+			/** Maps events to JSON and back. */
+			readonly codec: PgEventCodec<Evt>;
+			/**
+			 * Gets each event that `codec` cannot decode, for example an event of a
+			 * newer application. A poll holds back this event and the later events of
+			 * its source, and it returns the events of the other sources. Each poll
+			 * that meets the event reports it again, so wire this to your alerts. A
+			 * report that throws or rejects does not stop the poll.
+			 */
+			readonly onUndecodableEvent: (error: PgEventDecodeError) => void;
+	  };
+
+export type PgOutboxOptions<Evt extends AnyDomainEvent> = PgOutboxBaseOptions &
+	PgOutboxCodecOptions<Evt>;
+
 interface OutboxRow extends StoredEventRow {
+	readonly position: string;
 	readonly aggregate_type: string;
 	readonly aggregate_id: string;
 	readonly aggregate_version: string;
@@ -80,6 +103,7 @@ interface OutboxRow extends StoredEventRow {
 
 const OUTBOX_COLUMNS = `
 	${storedEventColumns("outbox")},
+	outbox.position::text AS position,
 	outbox.aggregate_type,
 	outbox.aggregate_id,
 	outbox.aggregate_version::text AS aggregate_version,
@@ -91,6 +115,41 @@ const OUTBOX_COLUMNS = `
 	outbox.postponements,
 	outbox.last_error,
 	outbox.claim_count::text AS claim_count`;
+
+/** The first event of each source that a poll holds back, by its row. */
+type HeldRows = ReadonlyArray<OutboxRow>;
+
+/** Reads up to `scanLimit` rows in their order, without the held events. */
+type ReadRows = (
+	scanLimit: number,
+	held: HeldRows,
+) => Promise<ReadonlyArray<OutboxRow>>;
+
+/**
+ * The condition that leaves out the held events, and its values. It is empty
+ * without a held event, so the planner sees the plain poll in the normal case.
+ */
+function withoutHeld(held: HeldRows, firstParameter: number) {
+	if (held.length === 0) return { condition: "", values: [] };
+	const [types, ids, positions] = [0, 1, 2].map(
+		(offset) => `$${firstParameter + offset}`,
+	);
+	return {
+		condition: `AND NOT EXISTS (
+			SELECT 1
+			FROM unnest(${types}::text[], ${ids}::text[], ${positions}::bigint[])
+				AS held (aggregate_type, aggregate_id, position)
+			WHERE held.aggregate_type = outbox.aggregate_type
+				AND held.aggregate_id = outbox.aggregate_id
+				AND held.position <= outbox.position
+		)`,
+		values: [
+			held.map((row) => row.aggregate_type),
+			held.map((row) => row.aggregate_id),
+			held.map((row) => row.position),
+		],
+	};
+}
 
 /**
  * A durable outbox. `add` and `endEventSources` write on the transaction that
@@ -110,6 +169,10 @@ const OUTBOX_COLUMNS = `
  * database measures the delay. A postponement holds back a record in the same
  * way and counts no attempt.
  *
+ * A poll also holds back an event that the codec cannot decode, and the later
+ * events of its source. It reports the event to `onUndecodableEvent`, claims
+ * nothing of that source from there on, and counts no attempt.
+ *
  * The table keeps a delivered record, so that a retry of its commit stays a
  * retry. Delete old records with your own job. A removed aggregate is the
  * exception: `endEventSources` deletes its delivered records, and
@@ -127,6 +190,9 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	private readonly maxDeliveryAttempts: number;
 	private readonly leaseMs: number | undefined;
 	private readonly codec: PgEventCodec<Evt> | undefined;
+	private readonly onUndecodableEvent:
+		| ((error: PgEventDecodeError) => unknown)
+		| undefined;
 
 	constructor(options: PgOutboxOptions<Evt>) {
 		this.poll = fromPgPool(options.pool);
@@ -140,7 +206,16 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		);
 		this.leaseMs =
 			options.claim && positiveInteger("leaseMs", options.claim.leaseMs);
+		if (
+			options.codec !== undefined &&
+			typeof options.onUndecodableEvent !== "function"
+		) {
+			throw new TypeError(
+				"PgOutbox: the option `codec` needs the option `onUndecodableEvent`. A poll holds back an event that the codec cannot decode, and only this report shows it.",
+			);
+		}
 		this.codec = options.codec;
+		this.onUndecodableEvent = options.onUndecodableEvent;
 	}
 
 	async add(
@@ -242,126 +317,141 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		if (limit < 1) return [];
-		if (this.leaseMs !== undefined) {
-			return this.claimPending(limit, this.leaseMs, context);
-		}
-		// statement_timestamp and not clock_timestamp: the clock moves between two
-		// rows. A delay that ends after the row of its record would then let a
-		// later event of the source pass without it.
-		const { rows } = await this.poll.query<OutboxRow>(
-			`SELECT ${OUTBOX_COLUMNS}
-			FROM ddd_kit_outbox AS outbox
-			WHERE outbox.status = 'pending'
-				AND NOT EXISTS (
-					SELECT 1
-					FROM ddd_kit_outbox AS delayed
-					WHERE delayed.aggregate_type = outbox.aggregate_type
-						AND delayed.aggregate_id = outbox.aggregate_id
-						AND delayed.position <= outbox.position
-						AND delayed.status = 'pending'
-						AND delayed.deliverable_at > statement_timestamp()
-				)
-			ORDER BY outbox.position
-			LIMIT $1`,
-			[limit],
-			context,
-		);
-		return rows.map((row) => this.toRecord(row));
+		return this.leaseMs === undefined
+			? this.readPending(limit, context)
+			: this.claimPending(limit, this.leaseMs, context);
+	}
+
+	private readPending(
+		limit: number,
+		context: ExecutionContext | undefined,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
+		return this.decodedPage(limit, async (scanLimit, held) => {
+			const { condition, values } = withoutHeld(held, 2);
+			// statement_timestamp and not clock_timestamp: the clock moves between two
+			// rows. A delay that ends after the row of its record would then let a
+			// later event of the source pass without it.
+			const { rows } = await this.poll.query<OutboxRow>(
+				`SELECT ${OUTBOX_COLUMNS}
+				FROM ddd_kit_outbox AS outbox
+				WHERE outbox.status = 'pending'
+					AND NOT EXISTS (
+						SELECT 1
+						FROM ddd_kit_outbox AS delayed
+						WHERE delayed.aggregate_type = outbox.aggregate_type
+							AND delayed.aggregate_id = outbox.aggregate_id
+							AND delayed.position <= outbox.position
+							AND delayed.status = 'pending'
+							AND delayed.deliverable_at > statement_timestamp()
+					)
+					${condition}
+				ORDER BY outbox.position
+				LIMIT $1`,
+				[scanLimit, ...values],
+				context,
+			);
+			return rows;
+		});
 	}
 
 	/**
-	 * The lock and the claim are two statements, because READ COMMITTED gives each
+	 * The lock and the read are two statements, because READ COMMITTED gives each
 	 * statement a new snapshot. In one statement, the snapshot would come before
 	 * the lock. The poll would then miss the claim of the poll before it, and hand
 	 * a later event of a source to another dispatcher.
 	 *
-	 * The decode runs before the commit. A codec failure then rolls the claims
-	 * back, and a dispatcher whose codec decodes the records can claim them at
-	 * once. After the commit, the records would stay claimed for the lease, and
-	 * no dispatcher would hold them.
+	 * The decode runs before the claim. An event that the codec cannot decode then
+	 * stays unclaimed, and a dispatcher whose codec decodes it can claim it at
+	 * once.
 	 */
 	private claimPending(
 		limit: number,
 		leaseMs: number,
 		context: ExecutionContext | undefined,
-	) {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
+		// The statement timeout applies to each statement on its own.
+		const keepDeadline = async (tx: PgQueryExecutor) => {
+			if (context === undefined) return;
+			context.signal.throwIfAborted();
+			await setStatementDeadline(tx, context);
+		};
 		const claim = async (tx: PgQueryExecutor) => {
 			await tx.query(
 				`SELECT pg_advisory_xact_lock(${advisoryLockKey("ddd_kit_outbox")})`,
 			);
-			if (context !== undefined) await setStatementDeadline(tx, context);
+			const records = await this.decodedPage(limit, async (scanLimit, held) => {
+				await keepDeadline(tx);
+				return lockClaimable(tx, scanLimit, held);
+			});
+			if (records.length === 0) return records;
+			await keepDeadline(tx);
 			// clock_timestamp and not now: now is the start of the transaction, before
 			// the wait for the lock, and that wait would shorten the lease.
-			// SKIP LOCKED passes over a row that another statement holds, for example
-			// a late markFailed after its lease. A later event of that source must
-			// then wait too, so chosen keeps an event only after every earlier
-			// pending event of its source in the same claim. The clock also moves
-			// between two rows, and chosen holds back the later event of a source
-			// whose lease or redelivery delay ends in that time.
-			const { rows } = await tx.query<OutboxRow>(
-				`WITH locked AS (
-					SELECT candidate.position, candidate.aggregate_type, candidate.aggregate_id
-					FROM ddd_kit_outbox AS candidate
-					WHERE candidate.status = 'pending'
-						AND (
-							candidate.claimed_until IS NULL
-							OR candidate.claimed_until <= clock_timestamp()
-						)
-						AND (
-							candidate.deliverable_at IS NULL
-							OR candidate.deliverable_at <= clock_timestamp()
-						)
-						AND NOT EXISTS (
-							SELECT 1
-							FROM ddd_kit_outbox AS earlier
-							WHERE earlier.aggregate_type = candidate.aggregate_type
-								AND earlier.aggregate_id = candidate.aggregate_id
-								AND earlier.position < candidate.position
-								AND earlier.status = 'pending'
-								AND (
-									earlier.claimed_until > clock_timestamp()
-									OR earlier.deliverable_at > clock_timestamp()
-								)
-						)
-					ORDER BY candidate.position
-					LIMIT $1
-					FOR UPDATE OF candidate SKIP LOCKED
-				),
-				chosen AS (
-					SELECT locked.position
-					FROM locked
-					WHERE NOT EXISTS (
-						SELECT 1
-						FROM ddd_kit_outbox AS earlier
-						WHERE earlier.aggregate_type = locked.aggregate_type
-							AND earlier.aggregate_id = locked.aggregate_id
-							AND earlier.position < locked.position
-							AND earlier.status = 'pending'
-							AND earlier.position NOT IN (SELECT position FROM locked)
-					)
-				),
-				claimed AS (
-					UPDATE ddd_kit_outbox AS target
-					SET
-						claimed_until = clock_timestamp() + $2 * interval '1 millisecond',
-						claim_count = target.claim_count + 1
-					FROM chosen
-					WHERE target.position = chosen.position
-					RETURNING target.*
-				)
-				SELECT ${OUTBOX_COLUMNS}
-				FROM claimed AS outbox
-				ORDER BY outbox.position`,
-				[limit, leaseMs],
+			const { rows } = await tx.query<{
+				readonly event_id: string;
+				readonly claim_count: string;
+			}>(
+				`UPDATE ddd_kit_outbox
+				SET
+					claimed_until = clock_timestamp() + $2 * interval '1 millisecond',
+					claim_count = claim_count + 1
+				WHERE event_id = ANY($1::text[])
+				RETURNING event_id, claim_count::text AS claim_count`,
+				[records.map(({ dispatchId }) => dispatchId), leaseMs],
 			);
-			return rows.map((row) => ({
-				...this.toRecord(row),
-				claimToken: row.claim_count,
+			const claimTokens = new Map(
+				rows.map((row) => [row.event_id, row.claim_count]),
+			);
+			return records.map((record) => ({
+				...record,
+				claimToken: claimTokens.get(record.dispatchId),
 			}));
 		};
 		return context === undefined
 			? this.claimScope.transactional(claim)
 			: inBoundedTransaction(this.claimScope, context, claim);
+	}
+
+	/**
+	 * Reads again without the sources that it must hold back, until a page has
+	 * `limit` records or no event fails to decode. Each read doubles its size, so
+	 * a long run of unreadable events costs few reads. It reports each event when
+	 * it finds it, because a later read can fail and would then hide the report.
+	 */
+	private async decodedPage(
+		limit: number,
+		read: ReadRows,
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
+		const held: OutboxRow[] = [];
+		for (let scanLimit = limit; ; scanLimit *= 2) {
+			const records: TrackedOutboxRecord<Evt>[] = [];
+			// `read` leaves out the sources of the earlier rounds.
+			const heldInThisRead = new Set<string>();
+			for (const row of await read(scanLimit, held)) {
+				if (records.length === limit) break;
+				if (heldInThisRead.has(sourceKeyOf(row))) continue;
+				try {
+					records.push(this.toRecord(row));
+				} catch (error) {
+					if (!(error instanceof PgEventDecodeError)) throw error;
+					held.push(row);
+					heldInThisRead.add(sourceKeyOf(row));
+					this.report(error);
+				}
+			}
+			if (records.length === limit || heldInThisRead.size === 0) {
+				return records;
+			}
+		}
+	}
+
+	/** Reports are notifications, so their failure must not stop the delivery. */
+	private report(error: PgEventDecodeError): void {
+		try {
+			Promise.resolve(this.onUndecodableEvent?.(error)).catch(() => {});
+		} catch {
+			// The next poll reports the event again.
+		}
 	}
 
 	/** Deletes the record of an ended source in place of marking it. */
@@ -618,6 +708,72 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			},
 		};
 	}
+}
+
+const sourceKeyOf = (row: OutboxRow): string =>
+	JSON.stringify([row.aggregate_type, row.aggregate_id]);
+
+/**
+ * Locks the rows that a dispatcher can claim, and returns them in their order.
+ *
+ * SKIP LOCKED passes over a row that another statement holds, for example a late
+ * markFailed after its lease. A later event of that source must then wait too, so
+ * the outer query keeps an event only after every earlier pending event of its
+ * source in the same read. The clock also moves between two rows, and the outer
+ * query holds back the later event of a source whose lease or redelivery delay
+ * ends in that time.
+ */
+async function lockClaimable(
+	tx: PgQueryExecutor,
+	scanLimit: number,
+	held: HeldRows,
+): Promise<ReadonlyArray<OutboxRow>> {
+	const { condition, values } = withoutHeld(held, 2);
+	const { rows } = await tx.query<OutboxRow>(
+		`WITH locked AS (
+			SELECT outbox.position AS row_position, ${OUTBOX_COLUMNS}
+			FROM ddd_kit_outbox AS outbox
+			WHERE outbox.status = 'pending'
+				AND (
+					outbox.claimed_until IS NULL
+					OR outbox.claimed_until <= clock_timestamp()
+				)
+				AND (
+					outbox.deliverable_at IS NULL
+					OR outbox.deliverable_at <= clock_timestamp()
+				)
+				AND NOT EXISTS (
+					SELECT 1
+					FROM ddd_kit_outbox AS earlier
+					WHERE earlier.aggregate_type = outbox.aggregate_type
+						AND earlier.aggregate_id = outbox.aggregate_id
+						AND earlier.position < outbox.position
+						AND earlier.status = 'pending'
+						AND (
+							earlier.claimed_until > clock_timestamp()
+							OR earlier.deliverable_at > clock_timestamp()
+						)
+				)
+				${condition}
+			ORDER BY outbox.position
+			LIMIT $1
+			FOR UPDATE OF outbox SKIP LOCKED
+		)
+		SELECT locked.*
+		FROM locked
+		WHERE NOT EXISTS (
+			SELECT 1
+			FROM ddd_kit_outbox AS earlier
+			WHERE earlier.aggregate_type = locked.aggregate_type
+				AND earlier.aggregate_id = locked.aggregate_id
+				AND earlier.position < locked.row_position
+				AND earlier.status = 'pending'
+				AND earlier.position NOT IN (SELECT row_position FROM locked)
+		)
+		ORDER BY locked.row_position`,
+		[scanLimit, ...values],
+	);
+	return rows;
 }
 
 const OUTBOX_TABLES: EventSourceTables = {
