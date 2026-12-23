@@ -161,6 +161,8 @@ These rules make that possible:
   delay, and they are used up before PostgreSQL frees the key.
 - A stable key protects your own database only. For an effect in a remote system,
   see "An effect in a remote system" in the saga guide of the kit.
+- After a restore of an older backup, do not start the workers at once. The same
+  section of the guide shows how to compare the copy with the remote system first.
 - Run one poll loop per `PgDeadlineStore`. Two loops deliver a deadline two
   times. The key then keeps one effect, but the handler runs two times.
 

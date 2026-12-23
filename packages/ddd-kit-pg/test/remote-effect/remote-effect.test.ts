@@ -31,6 +31,10 @@ import { reconcileEffects } from "./reconcile-effects";
 const PAYMENT = "payment-1" as PaymentId;
 const PAYMENT_KEY = operationKeyOf(PAYMENT, "RequestPayment");
 const REFUND_KEY = operationKeyOf(PAYMENT, "RefundPayment");
+const UNKNOWN_KEY = operationKeyOf(
+	"payment-unknown" as PaymentId,
+	"RequestPayment",
+);
 const LONG_EVIDENCE_MS = 3_600_000;
 /** Long enough to reach the first request, and short enough to wait for. */
 const SHORT_EVIDENCE_MS = 3_000;
@@ -506,7 +510,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			const sendDirectly = (key: string) =>
 				client.send({ key, operation: "RequestPayment", amountMinor: 1 });
 			await sendDirectly("a key of another system");
-			await sendDirectly("payment-unknown:RequestPayment");
+			await sendDirectly(UNKNOWN_KEY);
 			await payments.request(PAYMENT, 4_200);
 			await sendDirectly(REFUND_KEY);
 			const worker = await startHeldOperator({
@@ -519,7 +523,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 
 			expect(unmatched.map(({ key }) => key)).toEqual([
 				"a key of another system",
-				"payment-unknown:RequestPayment",
+				UNKNOWN_KEY,
 				REFUND_KEY,
 			]);
 			expect(await progress("RequestPayment")).toEqual({
@@ -631,8 +635,8 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 
 			expect(await storedAcceptances()).toEqual(["receipt-1", "receipt-2"]);
 			expect(provider.effects).toEqual([
-				{ key: PAYMENT_KEY, receiptId: "receipt-1" },
-				{ key: REFUND_KEY, receiptId: "receipt-2" },
+				{ key: PAYMENT_KEY, receiptId: "receipt-1", amountMinor: 4_200 },
+				{ key: REFUND_KEY, receiptId: "receipt-2", amountMinor: 4_200 },
 			]);
 		});
 

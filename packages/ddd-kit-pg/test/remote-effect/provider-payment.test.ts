@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+	operationKeyOf,
+	operationOfKey,
 	type PaymentId,
 	type ProviderOperation,
 	ProviderPayment,
@@ -32,6 +34,9 @@ const STEPS = {
 } satisfies Record<string, Operate[]>;
 type Step = keyof typeof STEPS;
 
+const continueAfterRestore: Operate = (payment, operation) =>
+	payment.continueAfterRestore(operation, 2);
+
 const INPUTS = {
 	start,
 	"receipt-1": accept,
@@ -39,6 +44,7 @@ const INPUTS = {
 	rejection: reject,
 	"evidence ran out": giveUp,
 	"no effect confirmed": confirmNoEffect,
+	"continued after a restore": continueAfterRestore,
 } satisfies Record<string, Operate>;
 type Input = keyof typeof INPUTS;
 
@@ -51,6 +57,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: REFUSED,
 		"evidence ran out": REFUSED,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": "OperationContinuedAfterRestore",
 	},
 	started: {
 		start: REFUSED,
@@ -59,6 +66,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: "OperationRejected",
 		"evidence ran out": "OperationUnresolved",
 		"no effect confirmed": REFUSED,
+		"continued after a restore": "OperationContinuedAfterRestore",
 	},
 	accepted: {
 		start: REFUSED,
@@ -67,6 +75,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	"accepted twice": {
 		start: REFUSED,
@@ -75,6 +84,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	rejected: {
 		start: REFUSED,
@@ -83,6 +93,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	unresolved: {
 		start: REFUSED,
@@ -91,6 +102,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": "OperationRejected",
+		"continued after a restore": undefined,
 	},
 };
 
@@ -164,6 +176,89 @@ describe.each([
 		const result = resultOf(payment, () => INPUTS[input](payment, operation));
 
 		expect(result).toEqual(asList(expected));
+	});
+});
+
+describe("an operation that continues after a restore", () => {
+	it.each([
+		["issued", "of the backup", 2],
+		["started", "of its known start", 1],
+	] as const)("takes the time, when it is %s, %s", (step, _, startedAt) => {
+		const payment = paymentIn(step);
+
+		continueAfterRestore(payment, "RequestPayment");
+
+		expect(payment.progressOf("RequestPayment")).toEqual({
+			step: "started",
+			startedAt,
+		});
+	});
+});
+
+describe("an operation that a restore lost", () => {
+	const found: Operate = (payment, operation) =>
+		payment.recordFoundAfterRestore(operation, {
+			amountMinor: 4_200,
+			receiptId: "receipt-2",
+		});
+
+	it("is accepted with the amount and the receipt of the effect", () => {
+		const payment = ProviderPayment.bare(PAYMENT);
+
+		const result = resultOf(payment, () => found(payment, "RequestPayment"));
+
+		expect(result).toEqual(["OperationFoundAfterRestore"]);
+		expect(payment.amountMinor).toBe(4_200);
+		expect(payment.progressOf("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-2",
+		});
+	});
+
+	it("keeps the amount of the payment when the refund was lost", () => {
+		const payment = paymentIn("accepted");
+
+		payment.recordFoundAfterRestore("RefundPayment", {
+			amountMinor: 1,
+			receiptId: "receipt-2",
+		});
+
+		expect(payment.amountMinor).toBe(4_200);
+		expect(payment.progressOf("RefundPayment").step).toBe("accepted");
+	});
+
+	it.each(keysOf(STEPS))(
+		"is an ordinary receipt when the operation is known as %s",
+		(step) => {
+			const payment = paymentIn(step);
+
+			const result = resultOf(payment, () => found(payment, "RequestPayment"));
+
+			expect(result).toEqual(asList(EXPECTED[step]["receipt-2"]));
+		},
+	);
+});
+
+describe("the key of an operation", () => {
+	it.each(["payment-1", "payment:with:colons"])(
+		"leads back to the operation of %s",
+		(id) => {
+			const paymentId = id as PaymentId;
+
+			expect(
+				operationOfKey(operationKeyOf(paymentId, "RefundPayment")),
+			).toEqual({ paymentId, operation: "RefundPayment" });
+		},
+	);
+
+	it.each([
+		["another installation", "shop-2:payment-1:RequestPayment"],
+		["an installation with a longer name", "shop-10:payment-1:RequestPayment"],
+		["no installation", "payment-1:RequestPayment"],
+		["no payment", "shop-1:RequestPayment"],
+		["an unknown operation", "shop-1:payment-1:Chargeback"],
+	])("leads to no operation with %s", (_, key) => {
+		expect(operationOfKey(key)).toBeUndefined();
 	});
 });
 

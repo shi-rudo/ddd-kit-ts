@@ -51,6 +51,7 @@ export type ProviderOutcome =
 export interface ProviderEffect {
 	readonly key: string;
 	readonly receiptId: string;
+	readonly amountMinor: number;
 }
 
 /** The provider. It has no part in a transaction of this application. */
@@ -59,7 +60,7 @@ export interface PaymentProvider {
 	send(request: ProviderRequest): Promise<ProviderOutcome>;
 	/** Returns no outcome for a key that the provider does not know, or forgot. */
 	findOutcome(key: string): Promise<ProviderOutcome | undefined>;
-	/** Returns each effect since that time, also for a key that it forgot. */
+	/** Returns each effect since that time, the oldest first, also for a key that it forgot. */
 	listEffects(acceptedSince: number): Promise<readonly ProviderEffect[]>;
 }
 
@@ -99,15 +100,18 @@ export interface ProviderPaymentsOptions {
 /** The transactions of a payment. None of them calls the provider. */
 export class ProviderPayments {
 	private readonly unitOfWork;
+	private readonly pool: Pool;
 
 	constructor({ pool, transport }: ProviderPaymentsOptions) {
+		this.pool = pool;
 		this.unitOfWork = new UnitOfWork({
 			// A worker and a notification can write one payment at the same time.
 			scope: new RetryingTransactionScope(new PgTransactionScope(pool)),
 			outbox: routeEventsToCommandOutbox(
 				new PgCommandOutbox<ProviderCommand>({ transport }),
 				(event: ProviderPaymentEvent) =>
-					event.type === "OperationIssued"
+					event.type === "OperationIssued" ||
+					event.type === "OperationContinuedAfterRestore"
 						? [
 								{
 									destination: PROVIDER_QUEUE,
@@ -181,6 +185,51 @@ export class ProviderPayments {
 			repositories.payments.update(payment, { expectedVersion: versionAtLoad });
 			return result;
 		});
+	}
+
+	/** Records an operation that a restore lost, also if its payment is lost too. */
+	async recordFoundAfterRestore(
+		id: PaymentId,
+		operation: ProviderOperation,
+		effect: Pick<ProviderEffect, "amountMinor" | "receiptId">,
+	): Promise<void> {
+		await this.unitOfWork.run(async ({ repositories }) => {
+			const known = await repositories.payments.findById(id);
+			const payment = known ?? ProviderPayment.bare(id);
+			payment.recordFoundAfterRestore(operation, effect);
+			if (known === undefined) repositories.payments.add(payment);
+			else
+				repositories.payments.update(payment, {
+					expectedVersion: versionAtLoad,
+				});
+		});
+	}
+
+	/** The operations that this database knows as issued or started. */
+	async openOperations(): Promise<
+		readonly {
+			readonly paymentId: PaymentId;
+			readonly operation: ProviderOperation;
+		}[]
+	> {
+		const { rows } = await this.pool.query(
+			`SELECT "paymentId", operation
+			FROM (
+				SELECT DISTINCT ON (aggregate_id, payload->>'operation')
+					aggregate_id AS "paymentId",
+					payload->>'operation' AS operation,
+					event_type
+				FROM ddd_kit_event_stream
+				WHERE aggregate_type = 'ProviderPayment'
+				ORDER BY aggregate_id, payload->>'operation', position DESC
+			) latest
+			WHERE event_type IN (
+				'OperationIssued',
+				'OperationStarted',
+				'OperationContinuedAfterRestore'
+			)`,
+		);
+		return rows;
 	}
 }
 

@@ -54,6 +54,22 @@ type EffectFoundAfterRejection = DomainEvent<
 	"EffectFoundAfterRejection",
 	{ readonly operation: ProviderOperation; readonly receiptId: string }
 >;
+type OperationContinuedAfterRestore = DomainEvent<
+	"OperationContinuedAfterRestore",
+	{
+		readonly paymentId: PaymentId;
+		readonly operation: ProviderOperation;
+		readonly startedAt: number;
+	}
+>;
+type OperationFoundAfterRestore = DomainEvent<
+	"OperationFoundAfterRestore",
+	{
+		readonly operation: ProviderOperation;
+		readonly amountMinor: number;
+		readonly receiptId: string;
+	}
+>;
 type OperationUnresolved = DomainEvent<
 	"OperationUnresolved",
 	{ readonly operation: ProviderOperation }
@@ -65,6 +81,8 @@ export type ProviderPaymentEvent =
 	| SecondReceiptFound
 	| OperationRejected
 	| EffectFoundAfterRejection
+	| OperationContinuedAfterRestore
+	| OperationFoundAfterRestore
 	| OperationUnresolved;
 
 type ProviderPaymentState = {
@@ -82,27 +100,34 @@ export class OperationNotPossibleError extends DomainError<"OPERATION_NOT_POSSIB
 }
 
 /**
+ * Names this installation in each key. A real application reads it from its
+ * configuration. No other user of the same provider account can have this name.
+ */
+const INSTALLATION = "shop-1";
+
+/**
  * The key by which the provider recognizes a repeated request. It comes from
  * the payment and not from the delivery, so each attempt sends the same key.
  */
 export const operationKeyOf = (
 	paymentId: PaymentId,
 	operation: ProviderOperation,
-): string => `${paymentId}:${operation}`;
+): string => `${INSTALLATION}:${paymentId}:${operation}`;
 
-/** Returns no operation for a key that `operationKeyOf` did not make. */
+/** Returns no operation for a key that this installation did not make. */
 export function operationOfKey(
 	key: string,
 ):
 	| { readonly paymentId: PaymentId; readonly operation: ProviderOperation }
 	| undefined {
+	const start = INSTALLATION.length + 1;
 	const end = key.lastIndexOf(":");
 	const operation = key.slice(end + 1);
-	if (end < 1) return undefined;
+	if (!key.startsWith(`${INSTALLATION}:`) || end <= start) return undefined;
 	if (operation !== "RequestPayment" && operation !== "RefundPayment") {
 		return undefined;
 	}
-	return { paymentId: key.slice(0, end) as PaymentId, operation };
+	return { paymentId: key.slice(start, end) as PaymentId, operation };
 }
 
 // #region provider-payment
@@ -188,6 +213,48 @@ export class ProviderPayment extends EventSourcedAggregate<
 		if (known.includes(receiptId)) return;
 		this.apply(
 			this.createEvent("SecondReceiptFound", { operation, receiptId }),
+		);
+	}
+
+	/**
+	 * Asks for a new delivery of an operation that is still open in a restored
+	 * copy. A request can have left since the backup, also if the copy knows no
+	 * start.
+	 */
+	continueAfterRestore(
+		operation: ProviderOperation,
+		backupTakenAt: number,
+	): void {
+		const progress = this.progressOf(operation);
+		if (progress.step !== "issued" && progress.step !== "started") return;
+		this.apply(
+			this.createEvent("OperationContinuedAfterRestore", {
+				paymentId: this.id,
+				operation,
+				startedAt:
+					progress.step === "started" ? progress.startedAt : backupTakenAt,
+			}),
+		);
+	}
+
+	/**
+	 * Records an effect whose operation a restore lost. Without this record, the
+	 * same operation could be issued again, and its effect would come twice.
+	 */
+	recordFoundAfterRestore(
+		operation: ProviderOperation,
+		effect: { readonly amountMinor: number; readonly receiptId: string },
+	): void {
+		if (this.state.operations[operation] !== undefined) {
+			this.recordAcceptance(operation, effect.receiptId);
+			return;
+		}
+		this.apply(
+			this.createEvent("OperationFoundAfterRestore", {
+				operation,
+				amountMinor: effect.amountMinor,
+				receiptId: effect.receiptId,
+			}),
 		);
 	}
 
@@ -295,6 +362,25 @@ export class ProviderPayment extends EventSourcedAggregate<
 				step: "accepted",
 				receiptId: payload.receiptId,
 			}),
+		OperationContinuedAfterRestore: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<OperationContinuedAfterRestore>,
+		) =>
+			withProgress(state, payload.operation, {
+				step: "started",
+				startedAt: payload.startedAt,
+			}),
+		OperationFoundAfterRestore: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<OperationFoundAfterRestore>,
+		) =>
+			withProgress(
+				payload.operation === "RequestPayment"
+					? { ...state, amountMinor: payload.amountMinor }
+					: state,
+				payload.operation,
+				{ step: "accepted", receiptId: payload.receiptId },
+			),
 		OperationUnresolved: (
 			state: ProviderPaymentState,
 			{ payload }: UnstampedDomainEventOf<OperationUnresolved>,

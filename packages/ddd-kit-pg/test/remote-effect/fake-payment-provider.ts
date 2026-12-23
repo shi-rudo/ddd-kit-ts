@@ -15,6 +15,8 @@ export interface FakePaymentProvider {
 	readonly requests: readonly string[];
 	/** Rejects the next request with an unknown key, one time. No money moves. */
 	reject(key: string, reason: string): void;
+	/** Leaves the effects of the key out of each list. */
+	hideFromList(key: string): void;
 	/** Ends the time in which the provider recognizes the key. */
 	forget(key: string): void;
 	stop(): Promise<void>;
@@ -29,6 +31,7 @@ export async function startFakePaymentProvider(
 	const acceptedAt: number[] = [];
 	const requests: string[] = [];
 	const known = new Map<string, ProviderOutcome>();
+	const hidden = new Set<string>();
 	const rejections = new Map<string, string>();
 
 	const answerTo = async (
@@ -41,7 +44,10 @@ export async function startFakePaymentProvider(
 		if (pathname === "/effects") {
 			requests.push("list");
 			const since = Number(searchParams.get("acceptedSince"));
-			return effects.filter((_, index) => (acceptedAt[index] ?? 0) >= since);
+			return effects.filter(
+				({ key }, index) =>
+					(acceptedAt[index] ?? 0) >= since && !hidden.has(key),
+			);
 		}
 		if (request.method === "GET") {
 			const key = decodeURIComponent(pathname.split("/").at(-1) ?? "");
@@ -50,7 +56,9 @@ export async function startFakePaymentProvider(
 		}
 		const body: Buffer[] = [];
 		for await (const chunk of request) body.push(chunk);
-		const { key } = JSON.parse(String(Buffer.concat(body))) as ProviderRequest;
+		const { key, amountMinor } = JSON.parse(
+			String(Buffer.concat(body)),
+		) as ProviderRequest;
 		requests.push(`send ${key}`);
 		const first = known.get(key);
 		if (first !== undefined) return first;
@@ -64,7 +72,7 @@ export async function startFakePaymentProvider(
 		const receiptId = `receipt-${effects.length + 1}`;
 		const accepted = { result: "accepted", receiptId } as const;
 		known.set(key, accepted);
-		effects.push({ key, receiptId });
+		effects.push({ key, receiptId, amountMinor });
 		acceptedAt.push(Date.now());
 		return accepted;
 	};
@@ -89,6 +97,9 @@ export async function startFakePaymentProvider(
 		requests,
 		reject: (key, reason) => {
 			rejections.set(key, reason);
+		},
+		hideFromList: (key) => {
+			hidden.add(key);
 		},
 		forget: (key) => {
 			known.delete(key);

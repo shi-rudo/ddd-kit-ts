@@ -13,6 +13,8 @@ export class WorkerProcess {
 	readonly reports: WorkerReport[] = [];
 	private readonly child: ChildProcess;
 	private readonly exited: Promise<void>;
+	/** Comes after the exit, when the whole error output arrived. */
+	private readonly closed: Promise<void>;
 	private errorOutput = "";
 
 	constructor(task: WorkerTask) {
@@ -29,6 +31,9 @@ export class WorkerProcess {
 		this.exited = new Promise((resolve) =>
 			this.child.once("exit", () => resolve()),
 		);
+		this.closed = new Promise((resolve) =>
+			this.child.once("close", () => resolve()),
+		);
 	}
 
 	/** Tells if the worker sent the report. Throws if the worker crashed. */
@@ -41,6 +46,12 @@ export class WorkerProcess {
 				([field, value]) => report[field as keyof WorkerReport] === value,
 			),
 		);
+	}
+
+	/** Waits for the end of the process, and returns what it wrote as errors. */
+	async untilExit(): Promise<string> {
+		await this.closed;
+		return this.errorOutput;
 	}
 
 	/** Lets the held delivery continue. */
