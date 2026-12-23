@@ -54,6 +54,14 @@ type EffectFoundAfterRejection = DomainEvent<
 	"EffectFoundAfterRejection",
 	{ readonly operation: ProviderOperation; readonly receiptId: string }
 >;
+type OperationFoundAfterRestore = DomainEvent<
+	"OperationFoundAfterRestore",
+	{
+		readonly operation: ProviderOperation;
+		readonly amountMinor: number;
+		readonly receiptId: string;
+	}
+>;
 type OperationUnresolved = DomainEvent<
 	"OperationUnresolved",
 	{ readonly operation: ProviderOperation }
@@ -65,6 +73,7 @@ export type ProviderPaymentEvent =
 	| SecondReceiptFound
 	| OperationRejected
 	| EffectFoundAfterRejection
+	| OperationFoundAfterRestore
 	| OperationUnresolved;
 
 type ProviderPaymentState = {
@@ -191,6 +200,27 @@ export class ProviderPayment extends EventSourcedAggregate<
 		);
 	}
 
+	/**
+	 * Records an effect whose operation a restore lost. Without this record, the
+	 * same operation could be issued again, and its effect would come twice.
+	 */
+	recordFoundAfterRestore(
+		operation: ProviderOperation,
+		effect: { readonly amountMinor: number; readonly receiptId: string },
+	): void {
+		if (this.state.operations[operation] !== undefined) {
+			this.recordAcceptance(operation, effect.receiptId);
+			return;
+		}
+		this.apply(
+			this.createEvent("OperationFoundAfterRestore", {
+				operation,
+				amountMinor: effect.amountMinor,
+				receiptId: effect.receiptId,
+			}),
+		);
+	}
+
 	/** Records the answer of the provider. It does not end an unresolved operation. */
 	recordRejection(operation: ProviderOperation, reason: string): void {
 		if (this.progressAfterStart(operation).step !== "started") return;
@@ -295,6 +325,17 @@ export class ProviderPayment extends EventSourcedAggregate<
 				step: "accepted",
 				receiptId: payload.receiptId,
 			}),
+		OperationFoundAfterRestore: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<OperationFoundAfterRestore>,
+		) =>
+			withProgress(
+				payload.operation === "RequestPayment"
+					? { ...state, amountMinor: payload.amountMinor }
+					: state,
+				payload.operation,
+				{ step: "accepted", receiptId: payload.receiptId },
+			),
 		OperationUnresolved: (
 			state: ProviderPaymentState,
 			{ payload }: UnstampedDomainEventOf<OperationUnresolved>,

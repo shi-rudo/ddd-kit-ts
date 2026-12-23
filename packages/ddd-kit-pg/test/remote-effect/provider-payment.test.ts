@@ -167,6 +167,50 @@ describe.each([
 	});
 });
 
+describe("an operation that a restore lost", () => {
+	const found: Operate = (payment, operation) =>
+		payment.recordFoundAfterRestore(operation, {
+			amountMinor: 4_200,
+			receiptId: "receipt-2",
+		});
+
+	it("is accepted with the amount and the receipt of the effect", () => {
+		const payment = ProviderPayment.bare(PAYMENT);
+
+		const result = resultOf(payment, () => found(payment, "RequestPayment"));
+
+		expect(result).toEqual(["OperationFoundAfterRestore"]);
+		expect(payment.amountMinor).toBe(4_200);
+		expect(payment.progressOf("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-2",
+		});
+	});
+
+	it("keeps the amount of the payment when the refund was lost", () => {
+		const payment = paymentIn("accepted");
+
+		payment.recordFoundAfterRestore("RefundPayment", {
+			amountMinor: 1,
+			receiptId: "receipt-2",
+		});
+
+		expect(payment.amountMinor).toBe(4_200);
+		expect(payment.progressOf("RefundPayment").step).toBe("accepted");
+	});
+
+	it.each(keysOf(STEPS))(
+		"is an ordinary receipt when the operation is known as %s",
+		(step) => {
+			const payment = paymentIn(step);
+
+			const result = resultOf(payment, () => found(payment, "RequestPayment"));
+
+			expect(result).toEqual(asList(EXPECTED[step]["receipt-2"]));
+		},
+	);
+});
+
 describe("a refund", () => {
 	it.each(keysOf(EXPECTED_REFUND))("of a payment that is %s", (step) => {
 		const payment = paymentIn(step);

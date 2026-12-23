@@ -477,6 +477,59 @@ the provider lists:
 Do not replace the reconciliation with the notifications of the provider. A
 notification can get lost.
 
+### After a restore of an older backup
+
+A restored database forgets what happened after the backup. The provider does
+not forget. A command that already moved money is new again in the copy, with no
+start, no receipt, and no acknowledgement of the queue. If the workers continue
+at once, they can send a request whose key the provider forgot.
+
+Keep the application out until the reconciliation ends:
+
+1. Stop all processes of the application. Wait until their last request to the
+   provider ended.
+2. Restore into a database that refuses the application, for example with
+   `CREATE DATABASE ... CONNECTION LIMIT 0`. PostgreSQL does not apply this limit
+   to a superuser. If your operator is no superuser, revoke `CONNECT` from
+   `PUBLIC` and from the role of the application.
+3. Run the reconciliation. If it fails, the database stays closed. Run it again.
+4. Read the result and the alerts, and then let the application connect.
+
+<<< ../../packages/ddd-kit-pg/test/remote-effect/reconcile-after-restore.ts#reconcile-after-restore{ts}
+
+An operation that the copy knows as `issued` can have left after the backup. The
+reconciliation starts it with the time of the backup, because no lost request is
+older. The next delivery then follows the rules of a started operation:
+
+| Evidence of the provider | Result |
+| --- | --- |
+| It lists an effect, or its lookup finds one | The receipt is recorded, and no request leaves |
+| It surely still remembers each request, and does not know the key | One request leaves, with the same key |
+| It can have forgotten the key, and lists no effect | `unresolved`, and no request leaves |
+
+An empty list alone does not prove that nothing happened. The provider can list
+an effect late, and it lists no rejection. So an operator decides about an
+`unresolved` operation.
+
+The copy can also miss an operation completely. The aggregate then records
+`OperationFoundAfterRestore`, so the same payment or refund cannot be issued
+again. Report this event to your alerts. The money moved, but the copy has no
+order for it, so a person must decide: restore the order, or refund the payment.
+
+The provider must supply this evidence:
+
+- The key of each effect, its receipt, and its amount.
+- A list of the effects since a given time, also for forgotten keys.
+- The time for which it surely remembers a key.
+
+Two rules must hold before the restore:
+
+- **Random ids.** A sequence goes back with the database, and gives an old id to a
+  new payment. The provider then takes the new payment for the old one.
+- **The queue in the same database.** The copy then holds the state and its
+  commands from one moment. A separate broker can hold commands that the copy
+  does not know, or miss commands that the copy marks as sent. Compare it too.
+
 The kit and your application share this work:
 
 | Concern | Owner |
@@ -488,6 +541,7 @@ The kit and your application share this work:
 | The request, its timeout, and the status lookup | Your adapter for the provider |
 | Recognize a repeated key, and for how long, and list the effects | The provider |
 | Run the reconciliation, and store the time of the last complete run | Your application |
+| Keep the application out of a restored database, and decide about lost operations | Your operators |
 | End an `unresolved` operation, reverse a second effect, and act on an effect after a rejection | Your operators |
 
 Know these limits:
@@ -512,6 +566,8 @@ Test files, in `packages/ddd-kit-pg/test/remote-effect/`:
 - `remote-effect.test.ts` kills a worker process before the request, after the
   answer, and after the record, for the payment and for the refund. It also
   loses the answer to a late request, and lets the reconciliation find the effect.
+- `restored-database.test.ts` replaces the database with an older copy after the
+  provider accepted a request.
 
 ## Timeouts are inputs
 

@@ -51,6 +51,7 @@ export type ProviderOutcome =
 export interface ProviderEffect {
 	readonly key: string;
 	readonly receiptId: string;
+	readonly amountMinor: number;
 }
 
 /** The provider. It has no part in a transaction of this application. */
@@ -59,7 +60,7 @@ export interface PaymentProvider {
 	send(request: ProviderRequest): Promise<ProviderOutcome>;
 	/** Returns no outcome for a key that the provider does not know, or forgot. */
 	findOutcome(key: string): Promise<ProviderOutcome | undefined>;
-	/** Returns each effect since that time, also for a key that it forgot. */
+	/** Returns each effect since that time, the oldest first, also for a key that it forgot. */
 	listEffects(acceptedSince: number): Promise<readonly ProviderEffect[]>;
 }
 
@@ -99,8 +100,10 @@ export interface ProviderPaymentsOptions {
 /** The transactions of a payment. None of them calls the provider. */
 export class ProviderPayments {
 	private readonly unitOfWork;
+	private readonly pool: Pool;
 
 	constructor({ pool, transport }: ProviderPaymentsOptions) {
+		this.pool = pool;
 		this.unitOfWork = new UnitOfWork({
 			// A worker and a notification can write one payment at the same time.
 			scope: new RetryingTransactionScope(new PgTransactionScope(pool)),
@@ -181,6 +184,48 @@ export class ProviderPayments {
 			repositories.payments.update(payment, { expectedVersion: versionAtLoad });
 			return result;
 		});
+	}
+
+	/** Records an operation that a restore lost, also if its payment is lost too. */
+	async recordFoundAfterRestore(
+		id: PaymentId,
+		operation: ProviderOperation,
+		effect: Pick<ProviderEffect, "amountMinor" | "receiptId">,
+	): Promise<void> {
+		await this.unitOfWork.run(async ({ repositories }) => {
+			const known = await repositories.payments.findById(id);
+			const payment = known ?? ProviderPayment.bare(id);
+			payment.recordFoundAfterRestore(operation, effect);
+			if (known === undefined) repositories.payments.add(payment);
+			else
+				repositories.payments.update(payment, {
+					expectedVersion: versionAtLoad,
+				});
+		});
+	}
+
+	/** The operations that this database knows as issued, and as nothing more. */
+	async operationsNotStarted(): Promise<
+		readonly {
+			readonly paymentId: PaymentId;
+			readonly operation: ProviderOperation;
+		}[]
+	> {
+		const { rows } = await this.pool.query(
+			`SELECT issued.aggregate_id AS "paymentId",
+				issued.payload->>'operation' AS operation
+			FROM ddd_kit_event_stream issued
+			WHERE issued.aggregate_type = 'ProviderPayment'
+				AND issued.event_type = 'OperationIssued'
+				AND NOT EXISTS (
+					SELECT FROM ddd_kit_event_stream later
+					WHERE later.aggregate_type = issued.aggregate_type
+						AND later.aggregate_id = issued.aggregate_id
+						AND later.position > issued.position
+						AND later.payload->>'operation' = issued.payload->>'operation'
+				)`,
+		);
+		return rows;
 	}
 }
 

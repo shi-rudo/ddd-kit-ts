@@ -43,6 +43,12 @@ export class WorkerProcess {
 		);
 	}
 
+	/** Waits for the end of the process, and returns what it wrote as errors. */
+	async untilExit(): Promise<string> {
+		await this.exited;
+		return this.errorOutput;
+	}
+
 	/** Lets the held delivery continue. */
 	release(): void {
 		this.child.send("release");

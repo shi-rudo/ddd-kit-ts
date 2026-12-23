@@ -631,8 +631,8 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 
 			expect(await storedAcceptances()).toEqual(["receipt-1", "receipt-2"]);
 			expect(provider.effects).toEqual([
-				{ key: PAYMENT_KEY, receiptId: "receipt-1" },
-				{ key: REFUND_KEY, receiptId: "receipt-2" },
+				{ key: PAYMENT_KEY, receiptId: "receipt-1", amountMinor: 4_200 },
+				{ key: REFUND_KEY, receiptId: "receipt-2", amountMinor: 4_200 },
 			]);
 		});
 
