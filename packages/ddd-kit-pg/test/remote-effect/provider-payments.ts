@@ -198,12 +198,7 @@ export async function performOperation(
 	{ payments, provider, evidenceMs }: OperationPerformerOptions,
 ): Promise<void> {
 	const key = operationKeyOf(paymentId, operation);
-	const record = (outcome: ProviderOutcome) =>
-		payments.change(paymentId, (payment) =>
-			outcome.result === "accepted"
-				? payment.recordAcceptance(operation, outcome.receiptId)
-				: payment.recordRejection(operation, outcome.reason),
-		);
+	const now = Date.now();
 
 	// This commit comes before the request. Without it, a later delivery could
 	// not know that a request already left.
@@ -211,20 +206,34 @@ export async function performOperation(
 		paymentId,
 		(payment) => {
 			const before = payment.progressOf(operation);
-			if (before.step === "issued") payment.start(operation, Date.now());
+			if (before.step === "issued") payment.start(operation, now);
 			return { before, amountMinor: payment.amountMinor };
 		},
 	);
 	if (before.step !== "issued" && before.step !== "started") return;
 
+	const startedAt = before.step === "started" ? before.startedAt : now;
+	const canHaveForgotten = () => Date.now() >= startedAt + evidenceMs;
+	const giveUpEvidence = () =>
+		payments.change(paymentId, (payment) => payment.giveUpEvidence(operation));
+	const record = (outcome: ProviderOutcome) => {
+		if (outcome.result === "accepted") {
+			return payments.change(paymentId, (payment) =>
+				payment.recordAcceptance(operation, outcome.receiptId),
+			);
+		}
+		// The rejection answers this request. The provider can have accepted an
+		// earlier one and forgotten it.
+		if (canHaveForgotten()) return giveUpEvidence();
+		return payments.change(paymentId, (payment) =>
+			payment.recordRejection(operation, outcome.reason),
+		);
+	};
+
 	if (before.step === "started") {
 		const outcome = await provider.findOutcome(key);
 		if (outcome !== undefined) return record(outcome);
-		if (Date.now() >= before.startedAt + evidenceMs) {
-			return payments.change(paymentId, (payment) =>
-				payment.giveUpEvidence(operation),
-			);
-		}
+		if (canHaveForgotten()) return giveUpEvidence();
 	}
 
 	await record(await provider.send({ key, operation, amountMinor }));

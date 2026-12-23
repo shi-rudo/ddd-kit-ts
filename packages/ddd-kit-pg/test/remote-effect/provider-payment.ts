@@ -125,7 +125,11 @@ export class ProviderPayment extends EventSourcedAggregate<
 		if (step !== "accepted") {
 			throw new OperationNotPossibleError(this.id, "refund", step);
 		}
-		if (this.state.operations.RefundPayment === undefined) {
+		const refund = this.state.operations.RefundPayment;
+		if (refund?.step === "rejected") {
+			throw new OperationNotPossibleError(this.id, "refund again", refund.step);
+		}
+		if (refund === undefined) {
 			this.issue("RefundPayment", this.state.amountMinor);
 		}
 	}

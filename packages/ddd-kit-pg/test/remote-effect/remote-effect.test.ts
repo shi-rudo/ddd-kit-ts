@@ -325,6 +325,51 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		});
 	});
 
+	it("stays unresolved when a late request is rejected after the provider forgot an accepted one", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const suspended = await startHeldOperator(
+			{ delivery: PAYMENT_KEY, at: "before the request" },
+			{ evidenceMs: 1 },
+		);
+		suspended.suspend();
+		const accepted = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "after the answer",
+		});
+		await accepted.kill();
+		provider.forget(PAYMENT_KEY);
+		provider.reject(PAYMENT_KEY, "insufficient funds");
+		await untilPerformed(startOperator({ evidenceMs: 1 }), PAYMENT_KEY);
+
+		suspended.resume();
+		suspended.release();
+		await untilPerformed(suspended, PAYMENT_KEY);
+
+		expect(provider.effects).toHaveLength(1);
+		expect(provider.requests.at(-1)).toBe(`send ${PAYMENT_KEY}`);
+		expect(await progress("RequestPayment")).toEqual({ step: "unresolved" });
+	});
+
+	it("refuses a second refund after the provider rejected the first one", async () => {
+		provider.reject(REFUND_KEY, "refund period ended");
+		await payments.request(PAYMENT, 4_200);
+		const worker = startOperator();
+		await untilPerformed(worker, PAYMENT_KEY);
+		const refund = () =>
+			payments.change(PAYMENT, (payment) => payment.refund());
+		await refund();
+		await refund();
+		await untilPerformed(worker, REFUND_KEY);
+
+		await expect(refund()).rejects.toMatchObject({
+			code: "OPERATION_NOT_POSSIBLE",
+		});
+		expect(await progress("RefundPayment")).toEqual({
+			step: "rejected",
+			reason: "refund period ended",
+		});
+	});
+
 	it("lets an operator end an unresolved operation that had no effect, and later evidence of an effect wins", async () => {
 		await payments.request(PAYMENT, 4_200);
 		const worker = await startHeldOperator({

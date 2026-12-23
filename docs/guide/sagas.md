@@ -408,12 +408,17 @@ first. The answer decides the next step:
 | The provider | Next step |
 | --- | --- |
 | Knows the key, and accepted the request | Record the receipt |
-| Knows the key, and rejected the request | Record `rejected` with the reason |
+| Knows the key, rejected the request, and surely still remembers each request | Record `rejected` with the reason |
+| Knows the key, rejected the request, and can have forgotten an earlier one | Record `unresolved` |
 | Does not know the key, and surely still remembers each request | Send again with the same key |
 | Does not know the key, and can have forgotten it | Record `unresolved`, and send nothing |
 
-A rejection is an answer: no money moved. A timeout or a server error is not an
-answer, so it changes no state, and the queue delivers the command again.
+A rejection proves that no money moved only while the provider surely remembers
+each request. After that time, it can have accepted an earlier request and
+forgotten it. The operation then becomes or stays `unresolved`.
+
+A timeout or a server error is not an answer, so it changes no state, and the
+queue delivers the command again.
 
 `unresolved` is a state, and not an error to retry. A second request could move
 the money a second time. Report this state to your operators. A late
@@ -421,6 +426,9 @@ notification of the provider ends it with `recordAcceptance`. An operator who
 finds no payment at the provider ends it with `recordRejection`. A refund must
 wait until then, because nobody knows if there is a payment to compensate. In
 the checkout process, let `unresolved` lead to a step that waits for an operator.
+
+If the provider rejects the refund, an operator must act too. A new try is a new
+operation with a key of its own.
 
 The payment is an ordinary aggregate, and so is the saga. The answer, the status
 lookup, and a notification call the same method, `recordAcceptance`. The same
