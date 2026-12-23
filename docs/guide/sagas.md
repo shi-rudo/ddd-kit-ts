@@ -391,7 +391,9 @@ Three facts must be durable to answer that question:
 - **A key for the operation.** It comes from the payment and the operation, and
   not from the delivery. Each attempt sends the same key, so the provider
   recognizes a repeated request. The refund is an operation of its own and has
-  its own key.
+  its own key. If more than one installation uses the provider account, start
+  each key with the name of the installation. Two installations can otherwise use
+  the same key, and one can take the payments of the other for its own.
 - **The start of the operation.** Commit it before the request leaves. A later
   delivery then knows that a request can be on its way.
 - **The receipt.** Commit it after the answer. A finished operation sends

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+	operationKeyOf,
+	operationOfKey,
 	type PaymentId,
 	type ProviderOperation,
 	ProviderPayment,
@@ -235,6 +237,29 @@ describe("an operation that a restore lost", () => {
 			expect(result).toEqual(asList(EXPECTED[step]["receipt-2"]));
 		},
 	);
+});
+
+describe("the key of an operation", () => {
+	it.each(["payment-1", "payment:with:colons"])(
+		"leads back to the operation of %s",
+		(id) => {
+			const paymentId = id as PaymentId;
+
+			expect(
+				operationOfKey(operationKeyOf(paymentId, "RefundPayment")),
+			).toEqual({ paymentId, operation: "RefundPayment" });
+		},
+	);
+
+	it.each([
+		["another installation", "shop-2:payment-1:RequestPayment"],
+		["an installation with a longer name", "shop-10:payment-1:RequestPayment"],
+		["no installation", "payment-1:RequestPayment"],
+		["no payment", "shop-1:RequestPayment"],
+		["an unknown operation", "shop-1:payment-1:Chargeback"],
+	])("leads to no operation with %s", (_, key) => {
+		expect(operationOfKey(key)).toBeUndefined();
+	});
 });
 
 describe("a refund", () => {

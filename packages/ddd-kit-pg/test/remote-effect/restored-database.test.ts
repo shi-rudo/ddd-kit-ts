@@ -408,16 +408,23 @@ describe("a database that is older than an effect at the provider", {
 
 	it("returns the effects of other systems, and records nothing for them", async () => {
 		const backupTakenAt = await backUp();
-		await httpPaymentProvider(provider.url).send({
-			key: "a key of another system",
-			operation: "RequestPayment",
-			amountMinor: 1,
-		});
+		const foreignKeys = [
+			"a key of another system",
+			"another-installation:payment-1:RequestPayment",
+			"payment-1:RequestPayment",
+		];
+		for (const key of foreignKeys) {
+			await httpPaymentProvider(provider.url).send({
+				key,
+				operation: "RequestPayment",
+				amountMinor: 1,
+			});
+		}
 		await restore();
 
 		const foreign = await reconcile(backupTakenAt);
 
-		expect(foreign.map(({ key }) => key)).toEqual(["a key of another system"]);
+		expect(foreign.map(({ key }) => key)).toEqual(foreignKeys);
 		await resume();
 		expect(await storedEventTypes()).toEqual([]);
 	});

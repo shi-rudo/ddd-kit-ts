@@ -100,27 +100,34 @@ export class OperationNotPossibleError extends DomainError<"OPERATION_NOT_POSSIB
 }
 
 /**
+ * Names this installation in each key. A real application reads it from its
+ * configuration. No other user of the same provider account can have this name.
+ */
+const INSTALLATION = "shop-1";
+
+/**
  * The key by which the provider recognizes a repeated request. It comes from
  * the payment and not from the delivery, so each attempt sends the same key.
  */
 export const operationKeyOf = (
 	paymentId: PaymentId,
 	operation: ProviderOperation,
-): string => `${paymentId}:${operation}`;
+): string => `${INSTALLATION}:${paymentId}:${operation}`;
 
-/** Returns no operation for a key that `operationKeyOf` did not make. */
+/** Returns no operation for a key that this installation did not make. */
 export function operationOfKey(
 	key: string,
 ):
 	| { readonly paymentId: PaymentId; readonly operation: ProviderOperation }
 	| undefined {
+	const start = INSTALLATION.length + 1;
 	const end = key.lastIndexOf(":");
 	const operation = key.slice(end + 1);
-	if (end < 1) return undefined;
+	if (!key.startsWith(`${INSTALLATION}:`) || end <= start) return undefined;
 	if (operation !== "RequestPayment" && operation !== "RefundPayment") {
 		return undefined;
 	}
-	return { paymentId: key.slice(0, end) as PaymentId, operation };
+	return { paymentId: key.slice(start, end) as PaymentId, operation };
 }
 
 // #region provider-payment
