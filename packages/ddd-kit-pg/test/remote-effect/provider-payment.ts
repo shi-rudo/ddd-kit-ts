@@ -90,6 +90,21 @@ export const operationKeyOf = (
 	operation: ProviderOperation,
 ): string => `${paymentId}:${operation}`;
 
+/** Returns no operation for a key that `operationKeyOf` did not make. */
+export function operationOfKey(
+	key: string,
+):
+	| { readonly paymentId: PaymentId; readonly operation: ProviderOperation }
+	| undefined {
+	const end = key.lastIndexOf(":");
+	const operation = key.slice(end + 1);
+	if (end < 1) return undefined;
+	if (operation !== "RequestPayment" && operation !== "RefundPayment") {
+		return undefined;
+	}
+	return { paymentId: key.slice(0, end) as PaymentId, operation };
+}
+
 // #region provider-payment
 export class ProviderPayment extends EventSourcedAggregate<
 	ProviderPaymentState,

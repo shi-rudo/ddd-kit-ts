@@ -47,12 +47,20 @@ export type ProviderOutcome =
 	| { readonly result: "accepted"; readonly receiptId: string }
 	| { readonly result: "rejected"; readonly reason: string };
 
+/** Money that moved at the provider. */
+export interface ProviderEffect {
+	readonly key: string;
+	readonly receiptId: string;
+}
+
 /** The provider. It has no part in a transaction of this application. */
 export interface PaymentProvider {
 	/** Returns the outcome of the first request while the provider knows the key. */
 	send(request: ProviderRequest): Promise<ProviderOutcome>;
 	/** Returns no outcome for a key that the provider does not know, or forgot. */
 	findOutcome(key: string): Promise<ProviderOutcome | undefined>;
+	/** Returns each effect since that time, also for a key that it forgot. */
+	listEffects(acceptedSince: number): Promise<readonly ProviderEffect[]>;
 }
 
 const paymentStream = (id: PaymentId): AggregateIdentity<PaymentId> => ({
@@ -233,9 +241,11 @@ export async function performOperation(
 	if (before.step === "started") {
 		const outcome = await provider.findOutcome(key);
 		if (outcome !== undefined) return record(outcome);
-		if (canHaveForgotten()) return giveUpEvidence();
 	}
 
+	// Directly before the request, also before the first one: this worker can
+	// have stopped since the commit, and another one can have sent the request.
+	if (canHaveForgotten()) return giveUpEvidence();
 	await record(await provider.send({ key, operation, amountMinor }));
 }
 // #endregion perform-operation

@@ -1,18 +1,18 @@
-import type { PaymentProvider, ProviderOutcome } from "./provider-payments";
+import type { PaymentProvider } from "./provider-payments";
 
 const REQUEST_TIMEOUT_MS = 5_000;
 
 export function httpPaymentProvider(baseUrl: string): PaymentProvider {
-	const outcomeIn = async (response: Response): Promise<ProviderOutcome> => {
+	const answerIn = async (response: Response) => {
 		if (!response.ok) {
 			throw new Error(`The provider answered with ${response.status}`);
 		}
-		return (await response.json()) as ProviderOutcome;
+		return response.json();
 	};
 	const timeLimit = () => AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 	return {
 		send: async (request) =>
-			outcomeIn(
+			answerIn(
 				await fetch(`${baseUrl}/operations`, {
 					method: "POST",
 					body: JSON.stringify(request),
@@ -28,7 +28,13 @@ export function httpPaymentProvider(baseUrl: string): PaymentProvider {
 				await response.body?.cancel();
 				return undefined;
 			}
-			return outcomeIn(response);
+			return answerIn(response);
 		},
+		listEffects: async (acceptedSince) =>
+			answerIn(
+				await fetch(`${baseUrl}/effects?acceptedSince=${acceptedSince}`, {
+					signal: timeLimit(),
+				}),
+			),
 	};
 }

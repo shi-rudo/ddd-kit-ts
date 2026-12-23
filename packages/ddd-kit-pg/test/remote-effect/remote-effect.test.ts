@@ -19,17 +19,21 @@ import {
 	type FakePaymentProvider,
 	startFakePaymentProvider,
 } from "./fake-payment-provider";
+import { httpPaymentProvider } from "./http-payment-provider";
 import { operationKeyOf, type PaymentId } from "./provider-payment";
 import {
 	PROVIDER_QUEUE,
 	type ProviderCommand,
 	ProviderPayments,
 } from "./provider-payments";
+import { reconcileEffects } from "./reconcile-effects";
 
 const PAYMENT = "payment-1" as PaymentId;
 const PAYMENT_KEY = operationKeyOf(PAYMENT, "RequestPayment");
 const REFUND_KEY = operationKeyOf(PAYMENT, "RefundPayment");
 const LONG_EVIDENCE_MS = 3_600_000;
+/** Long enough to reach the first request, and short enough to wait for. */
+const SHORT_EVIDENCE_MS = 3_000;
 
 describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 	let database: IsolatedSchema;
@@ -38,11 +42,13 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 	let payments: ProviderPayments;
 	let workers: WorkerProcess[];
 	let diagnostics: RecoveryDiagnostics;
+	let answersAllowed: Promise<void>;
 	let sessionsDuringRequests: { all: number; inTransaction: number }[];
 
 	beforeEach(async () => {
 		workers = [];
 		sessionsDuringRequests = [];
+		answersAllowed = Promise.resolve();
 		diagnostics = new RecoveryDiagnostics();
 		database = await openIsolatedSchema();
 		await database.applySql("event-stream.sql");
@@ -66,6 +72,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 				[`worker_${database.name}`],
 			);
 			sessionsDuringRequests.push(rows[0]);
+			await answersAllowed;
 		});
 		payments = new ProviderPayments({
 			pool: database.pool,
@@ -125,6 +132,20 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			async () => worker.hasReported({ type: "performed", delivery }),
 			Boolean,
 		);
+
+	/** The start of a held operation is older than the hold. */
+	const untilEvidenceRanOut = (heldAt: number) =>
+		diagnostics.waitFor(
+			"the evidence time ends",
+			async () => Date.now() >= heldAt + SHORT_EVIDENCE_MS,
+			Boolean,
+		);
+
+	const reconcile = (acceptedSince = 0) =>
+		reconcileEffects(acceptedSince, {
+			payments,
+			provider: httpPaymentProvider(provider.url),
+		});
 
 	const progress = (operation: "RequestPayment" | "RefundPayment") =>
 		payments.change(PAYMENT, (payment) => payment.progressOf(operation));
@@ -338,8 +359,9 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		await payments.request(PAYMENT, 4_200);
 		const suspended = await startHeldOperator(
 			{ delivery: PAYMENT_KEY, at: "before the request" },
-			{ evidenceMs: 1 },
+			{ evidenceMs: SHORT_EVIDENCE_MS },
 		);
+		const heldAt = Date.now();
 		suspended.suspend();
 		const accepted = await startHeldOperator({
 			delivery: PAYMENT_KEY,
@@ -349,6 +371,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		provider.forget(PAYMENT_KEY);
 		provider.reject(PAYMENT_KEY, "insufficient funds");
 		await untilPerformed(startOperator({ evidenceMs: 1 }), PAYMENT_KEY);
+		await untilEvidenceRanOut(heldAt);
 
 		suspended.resume();
 		suspended.release();
@@ -392,8 +415,9 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		await payments.request(PAYMENT, 4_200);
 		const suspended = await startHeldOperator(
 			{ delivery: PAYMENT_KEY, at: "before the request" },
-			{ evidenceMs: 1 },
+			{ evidenceMs: SHORT_EVIDENCE_MS },
 		);
+		const heldAt = Date.now();
 		suspended.suspend();
 		const accepted = await startHeldOperator({
 			delivery: PAYMENT_KEY,
@@ -401,6 +425,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		});
 		await accepted.kill();
 		provider.forget(PAYMENT_KEY);
+		await untilEvidenceRanOut(heldAt);
 
 		suspended.resume();
 		suspended.release();
@@ -413,6 +438,106 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			"OperationUnresolved",
 			"OperationAccepted",
 		]);
+	});
+
+	it("sends nothing when the evidence time ends before the first request", async () => {
+		await payments.request(PAYMENT, 4_200);
+
+		await untilPerformed(startOperator({ evidenceMs: 0 }), PAYMENT_KEY);
+
+		expect(provider.requests).toEqual([]);
+		expect(await progress("RequestPayment")).toEqual({ step: "unresolved" });
+	});
+
+	describe("the reconciliation with the provider", () => {
+		it.each([
+			{
+				recorded: "OperationAccepted",
+				found: "SecondReceiptFound",
+				prepare: () => {},
+			},
+			{
+				recorded: "OperationRejected",
+				found: "EffectFoundAfterRejection",
+				prepare: () => provider.reject(PAYMENT_KEY, "card declined"),
+			},
+		])(
+			"records $found for a late effect of a worker that died without a record, after $recorded",
+			async ({ recorded, found, prepare }) => {
+				await payments.request(PAYMENT, 4_200);
+				const suspended = await startHeldOperator({
+					delivery: PAYMENT_KEY,
+					at: "before the request",
+				});
+				suspended.suspend();
+				prepare();
+				await untilPerformed(startOperator(), PAYMENT_KEY);
+				provider.forget(PAYMENT_KEY);
+				const effects = provider.effects.length;
+				answersAllowed = new Promise(() => {});
+				suspended.resume();
+				suspended.release();
+				await diagnostics.waitFor(
+					"the provider accepts the late request",
+					async () => provider.effects.length,
+					(count) => count === effects + 1,
+				);
+				await suspended.kill();
+				answersAllowed = Promise.resolve();
+				const eventsWithoutTrace = [
+					"OperationIssued",
+					"OperationStarted",
+					recorded,
+				];
+				expect(await storedEventTypes()).toEqual(eventsWithoutTrace);
+
+				expect(await reconcile()).toEqual([]);
+				expect(await reconcile()).toEqual([]);
+
+				expect(await storedEventTypes()).toEqual([
+					...eventsWithoutTrace,
+					found,
+				]);
+			},
+		);
+
+		it("returns the effects that match no operation, and records the others", async () => {
+			const client = httpPaymentProvider(provider.url);
+			const sendDirectly = (key: string) =>
+				client.send({ key, operation: "RequestPayment", amountMinor: 1 });
+			await sendDirectly("a key of another system");
+			await sendDirectly("payment-unknown:RequestPayment");
+			await payments.request(PAYMENT, 4_200);
+			await sendDirectly(REFUND_KEY);
+			const worker = await startHeldOperator({
+				delivery: PAYMENT_KEY,
+				at: "after the answer",
+			});
+			await worker.kill();
+
+			const unmatched = await reconcile();
+
+			expect(unmatched.map(({ key }) => key)).toEqual([
+				"a key of another system",
+				"payment-unknown:RequestPayment",
+				REFUND_KEY,
+			]);
+			expect(await progress("RequestPayment")).toEqual({
+				step: "accepted",
+				receiptId: "receipt-4",
+			});
+		});
+
+		it("asks only for the effects since the given time", async () => {
+			await httpPaymentProvider(provider.url).send({
+				key: "a key of another system",
+				operation: "RequestPayment",
+				amountMinor: 1,
+			});
+
+			expect(await reconcile(Date.now() + 60_000)).toEqual([]);
+			expect(await reconcile()).toHaveLength(1);
+		});
 	});
 
 	it("refuses a second refund after the provider rejected the first one", async () => {
@@ -521,6 +646,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			provider.forget(PAYMENT_KEY);
 			const replacement = startOperator({ evidenceMs: 1 });
 			await untilPerformed(replacement, PAYMENT_KEY);
+			await replacement.kill();
 			const refund = () =>
 				payments.change(PAYMENT, (payment) => payment.refund());
 			await expect(refund()).rejects.toMatchObject({
@@ -529,7 +655,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 
 			await notify("RequestPayment", "receipt-1");
 			await refund();
-			await untilPerformed(replacement, REFUND_KEY);
+			await untilPerformed(startOperator(), REFUND_KEY);
 
 			expect(provider.effects.map(({ key }) => key)).toEqual([
 				PAYMENT_KEY,

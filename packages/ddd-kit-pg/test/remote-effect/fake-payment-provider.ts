@@ -1,18 +1,17 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { ProviderOutcome, ProviderRequest } from "./provider-payments";
-
-export interface ProviderEffect {
-	readonly key: string;
-	readonly receiptId: string;
-}
+import type {
+	ProviderEffect,
+	ProviderOutcome,
+	ProviderRequest,
+} from "./provider-payments";
 
 export interface FakePaymentProvider {
 	readonly url: string;
 	/** Money that moved. A second effect of one key stays visible here. */
 	readonly effects: readonly ProviderEffect[];
-	/** Each request, as `send <key>` or `find <key>`. */
+	/** Each request, as `send <key>`, `find <key>`, or `list`. */
 	readonly requests: readonly string[];
 	/** Rejects the next request with an unknown key, one time. No money moves. */
 	reject(key: string, reason: string): void;
@@ -26,15 +25,26 @@ export async function startFakePaymentProvider(
 	beforeAnswer: () => Promise<void>,
 ): Promise<FakePaymentProvider> {
 	const effects: ProviderEffect[] = [];
+	/** The time of each effect, at the same index. */
+	const acceptedAt: number[] = [];
 	const requests: string[] = [];
 	const known = new Map<string, ProviderOutcome>();
 	const rejections = new Map<string, string>();
 
-	const outcomeOf = async (
+	const answerTo = async (
 		request: IncomingMessage,
-	): Promise<ProviderOutcome | undefined> => {
+	): Promise<ProviderOutcome | readonly ProviderEffect[] | undefined> => {
+		const { pathname, searchParams } = new URL(
+			request.url ?? "/",
+			"http://fake",
+		);
+		if (pathname === "/effects") {
+			requests.push("list");
+			const since = Number(searchParams.get("acceptedSince"));
+			return effects.filter((_, index) => (acceptedAt[index] ?? 0) >= since);
+		}
 		if (request.method === "GET") {
-			const key = decodeURIComponent(request.url?.split("/").at(-1) ?? "");
+			const key = decodeURIComponent(pathname.split("/").at(-1) ?? "");
 			requests.push(`find ${key}`);
 			return known.get(key);
 		}
@@ -55,15 +65,16 @@ export async function startFakePaymentProvider(
 		const accepted = { result: "accepted", receiptId } as const;
 		known.set(key, accepted);
 		effects.push({ key, receiptId });
+		acceptedAt.push(Date.now());
 		return accepted;
 	};
 
 	const server = createServer(async (request, response) => {
 		try {
-			const outcome = await outcomeOf(request);
+			const answer = await answerTo(request);
 			await beforeAnswer();
-			response.writeHead(outcome === undefined ? 404 : 200);
-			response.end(JSON.stringify(outcome ?? {}));
+			response.writeHead(answer === undefined ? 404 : 200);
+			response.end(JSON.stringify(answer ?? {}));
 		} catch (error) {
 			response.writeHead(500);
 			response.end(String(error));

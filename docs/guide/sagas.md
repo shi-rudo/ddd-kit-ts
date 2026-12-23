@@ -421,6 +421,10 @@ proves one effect, but it does not exclude an earlier one. The aggregate records
 `OperationUnresolved` before `OperationAccepted`, so an operator looks for a
 second effect.
 
+Check the time directly before each request, also before the first one. A worker
+can stop between the commit and the request, and another worker can send in the
+meantime.
+
 A timeout or a server error is not an answer, so it changes no state, and the
 queue delivers the command again.
 
@@ -453,6 +457,26 @@ Report `OperationUnresolved`, `SecondReceiptFound`, and
 `EffectFoundAfterRejection` to your alerts. After an `OperationUnresolved`,
 compare the payments at the provider, also if a receipt arrived later.
 
+### Compare the effects regularly
+
+A late worker can cause a second effect and die before it records the receipt.
+The operation already ended, so no delivery asks again. Only the provider knows
+this effect. Run a reconciliation on a schedule, and give it each effect that
+the provider lists:
+
+<<< ../../packages/ddd-kit-pg/test/remote-effect/reconcile-effects.ts#reconcile-effects{ts}
+
+- Start each run at the start time of the last complete run, minus an overlap.
+  The overlap covers effects that the provider lists late. A known receipt
+  changes nothing.
+- If a run fails, repeat it from the same time.
+- Report the returned effects to your alerts. They match no operation of this
+  application.
+- The alert comes with the next run, so the schedule sets the longest delay.
+
+Do not replace the reconciliation with the notifications of the provider. A
+notification can get lost.
+
 The kit and your application share this work:
 
 | Concern | Owner |
@@ -462,7 +486,8 @@ The kit and your application share this work:
 | Let one of two concurrent writers win | The kit: the expected version, with `RetryingTransactionScope` |
 | The key, the start, the receipt, the rejection, and `unresolved` | Your aggregate |
 | The request, its timeout, and the status lookup | Your adapter for the provider |
-| Recognize a repeated key, and for how long | The provider |
+| Recognize a repeated key, and for how long, and list the effects | The provider |
+| Run the reconciliation, and store the time of the last complete run | Your application |
 | End an `unresolved` operation, reverse a second effect, and act on an effect after a rejection | Your operators |
 
 Know these limits:
@@ -476,13 +501,17 @@ Know these limits:
 - **`evidenceMs` needs a margin.** A worker can check the time, stop, and send
   its request later. Subtract the timeout of a request and the difference
   between the clocks. A worker that stops for longer than this margin can still
-  cause a second effect, unless the provider rejects an old request.
+  cause a second effect, unless the provider rejects an old request. The
+  reconciliation finds that effect.
+- **The provider must list its effects with their keys.** If it does not, a
+  second effect can stay unknown until a notification or a customer reports it.
 
 Test files, in `packages/ddd-kit-pg/test/remote-effect/`:
 
 - `provider-payment.test.ts` checks each step of an operation against each input.
 - `remote-effect.test.ts` kills a worker process before the request, after the
-  answer, and after the record, for the payment and for the refund.
+  answer, and after the record, for the payment and for the refund. It also
+  loses the answer to a late request, and lets the reconciliation find the effect.
 
 ## Timeouts are inputs
 
