@@ -382,7 +382,10 @@ end of their lease.
 
 If the codec of a dispatcher cannot decode a record, its poll fails with
 `PgEventDecodeError` and claims nothing. A dispatcher whose codec decodes the
-record can claim the records of that poll at once.
+record can claim the records of that poll at once. During a deployment, an older
+dispatcher meets this error at the first event of a new schema version. The event
+upcasting guide of the kit gives the order of a deployment and the steps before a
+rollback.
 
 If no deployed codec decodes a record, each poll that reads the record fails.
 The dispatchers then deliver nothing, for every aggregate. The attempt ceiling
