@@ -98,7 +98,10 @@ describe("an older and a newer application on one database", {
 		(await effects()).filter((text) => text.startsWith(source));
 
 	describe("the outbox", () => {
-		const outboxOf = ({ readTotal }: Application) => {
+		const outboxOf = (
+			{ readTotal }: Application,
+			onUndecodableEvent: (error: unknown) => void = () => {},
+		) => {
 			const codec: PgEventCodec<AnyDomainEvent> = {
 				encode: (event) => event,
 				decode: (stored) => ({
@@ -111,24 +114,25 @@ describe("an older and a newer application on one database", {
 				pool: database.pool,
 				claim: { leaseMs: 60_000 },
 				codec,
+				onUndecodableEvent,
 			});
 		};
 
 		function dispatcherOf(application: Application) {
-			const pollErrors: unknown[] = [];
+			const undecodable: unknown[] = [];
 			const dispatcher = new OutboxDispatcher<AnyDomainEvent>({
-				outbox: outboxOf(application),
+				outbox: outboxOf(application, (error) => undecodable.push(error)),
 				sink: {
 					publish: ({ event }) =>
 						applyOnce(event.eventId, event.payload as Total),
 				},
 				observers: {
-					onPollError: (error) => pollErrors.push(error),
+					onPollError: () => {},
 					onDispatchError: () => {},
 					onDeadLetter: () => {},
 				},
 			});
-			return { dispatcher, pollErrors };
+			return { dispatcher, undecodable };
 		}
 
 		/** Stores one event for each `[source, aggregate version, schema version]`. */
@@ -158,19 +162,29 @@ describe("an older and a newer application on one database", {
 			expect(await effects()).toEqual(["a-1 1 EUR", "a-2 2 USD"]);
 		});
 
-		it("stops the older dispatcher for each source at an event that it cannot read, and counts no attempt", async () => {
-			await store(["a", 1, 2], ["b", 1, 1]);
-			const { dispatcher, pollErrors } = dispatcherOf(older);
+		it("holds back only the source of an event that the older dispatcher cannot read, and counts no attempt", async () => {
+			await store(["a", 1, 2], ["b", 1, 1], ["a", 2, 1], ["b", 2, 1]);
+			const { dispatcher, undecodable } = dispatcherOf(older);
 
-			await dispatcher.drainOnce().catch(() => {});
+			await dispatcher.drainOnce();
 
-			expect(pollErrors).toMatchObject([
-				{ code: "PG_EVENT_DECODE_FAILED", eventId: "a-1", schemaVersion: 2 },
-			]);
-			expect(await effects()).toEqual([]);
+			expect(undecodable).toContainEqual(
+				expect.objectContaining({
+					code: "PG_EVENT_DECODE_FAILED",
+					eventId: "a-1",
+					schemaVersion: 2,
+				}),
+			);
+			expect(await effects()).toEqual(["b-1 1 EUR", "b-2 2 EUR"]);
 			expect(
-				(await outboxOf(newer).getPending()).map(({ attempts }) => attempts),
-			).toEqual([0, 0]);
+				(await outboxOf(newer).getPending()).map(({ dispatchId, attempts }) => [
+					dispatchId,
+					attempts,
+				]),
+			).toEqual([
+				["a-1", 0],
+				["a-2", 0],
+			]);
 		});
 
 		it("continues for each source, in order and with one effect, when a newer dispatcher joins the older one", async () => {
