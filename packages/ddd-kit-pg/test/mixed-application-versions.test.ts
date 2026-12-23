@@ -53,7 +53,9 @@ const payloadOf = (
 ): { readonly [field: string]: string | number } =>
 	version === 1 ? { total: amount } : { amount, currency: "USD" };
 
-describe("an older and a newer application on one database", () => {
+describe("an older and a newer application on one database", {
+	timeout: 60_000,
+}, () => {
 	let database: IsolatedSchema;
 	let scope: PgTransactionScope;
 

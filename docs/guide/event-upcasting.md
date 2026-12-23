@@ -412,13 +412,18 @@ both versions.
 
 Do not roll back to an application that reads only the old version while a
 record of the new version exists. One such record stops a `PgOutbox` for each
-source, and no newer dispatcher runs that could deliver it. Before that rollback:
+source, and no newer dispatcher runs that could deliver it. Go back in this
+order:
 
-1. Stop the processes that write the new version.
-2. Let the newer application drain the outbox, the queues, and the due
-   deadlines. Look at the dead letters too, because a later requeue brings them
-   back.
+1. Deploy the application of step 1 to each process. It reads both versions and
+   writes only the old one. Do not drain with the application of step 2: its
+   consumers and deadline handlers can write new records while they drain.
+2. When no process of step 2 runs, let the application of step 1 drain each
+   record of the new version from the outbox, the queues, and the due deadlines.
+   Look at the dead letters too, because a later requeue brings them back.
 3. For a deadline that is due later, schedule it again with the old payload.
+4. When no record of the new version is left, deploy the application that reads
+   only the old version.
 
 An event stream has no drain. When one event of the new version is in a stream,
 an older application cannot load that aggregate again. Then keep a version
