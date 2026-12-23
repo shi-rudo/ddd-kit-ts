@@ -180,7 +180,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 	] as const)("$operation", ({ operation, key, issue, earlier }) => {
 		it.each([
 			["before the request", 0],
-			["after the acceptance", 1],
+			["after the answer", 1],
 			["after the record", 1],
 		] as const)(
 			"has one effect when the worker dies %s",
@@ -207,7 +207,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			await issue();
 			const worker = await startHeldOperator({
 				delivery: key,
-				at: "after the acceptance",
+				at: "after the answer",
 			});
 			await worker.kill();
 			provider.forget(key);
@@ -226,7 +226,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		await payments.request(PAYMENT, 4_200);
 		const worker = await startHeldOperator({
 			delivery: PAYMENT_KEY,
-			at: "after the acceptance",
+			at: "after the answer",
 		});
 		await worker.kill();
 
@@ -263,6 +263,93 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 		expect(await storedAcceptances()).toEqual(["receipt-1"]);
 	});
 
+	it("keeps the receipt of a second effect that a suspended worker caused after the provider forgot the key", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const suspended = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "before the request",
+		});
+		suspended.suspend();
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+		provider.forget(PAYMENT_KEY);
+
+		suspended.resume();
+		suspended.release();
+		await untilPerformed(suspended, PAYMENT_KEY);
+
+		expect(provider.effects).toHaveLength(2);
+		expect(await progress("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-1",
+			secondReceiptIds: ["receipt-2"],
+		});
+	});
+
+	describe("an operation that the provider rejects", () => {
+		beforeEach(async () => {
+			provider.reject(PAYMENT_KEY, "card declined");
+			await payments.request(PAYMENT, 4_200);
+		});
+
+		it("ends as rejected, after one request", async () => {
+			await untilPerformed(startOperator(), PAYMENT_KEY);
+
+			expect(await progress("RequestPayment")).toEqual({
+				step: "rejected",
+				reason: "card declined",
+			});
+			expect(provider.requests).toEqual([`send ${PAYMENT_KEY}`]);
+			expect(provider.effects).toEqual([]);
+			await expect(
+				payments.change(PAYMENT, (payment) => payment.refund()),
+			).rejects.toMatchObject({ code: "OPERATION_NOT_POSSIBLE" });
+		});
+
+		it("ends as rejected when the worker dies before it records the answer", async () => {
+			const worker = await startHeldOperator({
+				delivery: PAYMENT_KEY,
+				at: "after the answer",
+			});
+			await worker.kill();
+
+			await untilPerformed(startOperator(), PAYMENT_KEY);
+
+			expect(await progress("RequestPayment")).toEqual({
+				step: "rejected",
+				reason: "card declined",
+			});
+			expect(provider.requests).toEqual([
+				`send ${PAYMENT_KEY}`,
+				`find ${PAYMENT_KEY}`,
+			]);
+		});
+	});
+
+	it("lets an operator end an unresolved operation that had no effect, and later evidence of an effect wins", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const worker = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "before the request",
+		});
+		await worker.kill();
+		await untilPerformed(startOperator({ evidenceMs: 1 }), PAYMENT_KEY);
+		expect(await progress("RequestPayment")).toEqual({ step: "unresolved" });
+
+		await payments.change(PAYMENT, (payment) =>
+			payment.recordRejection("RequestPayment", "no payment at the provider"),
+		);
+
+		expect(await progress("RequestPayment")).toEqual({
+			step: "rejected",
+			reason: "no payment at the provider",
+		});
+		await notify("RequestPayment", "receipt-1");
+		expect(await progress("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-1",
+		});
+	});
+
 	it("asks the provider nothing for a second delivery of a finished command", async () => {
 		await payments.request(PAYMENT, 4_200);
 		const worker = startOperator();
@@ -282,7 +369,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			await payments.request(PAYMENT, 4_200);
 			const worker = await startHeldOperator({
 				delivery: PAYMENT_KEY,
-				at: "after the acceptance",
+				at: "after the answer",
 			});
 
 			await notify("RequestPayment", "receipt-1");
@@ -318,7 +405,7 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			await payments.request(PAYMENT, 4_200);
 			const worker = await startHeldOperator({
 				delivery: PAYMENT_KEY,
-				at: "after the acceptance",
+				at: "after the answer",
 			});
 			await worker.kill();
 			provider.forget(PAYMENT_KEY);
@@ -340,14 +427,19 @@ describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
 			]);
 		});
 
-		it("fails loudly when it names a second receipt for one operation", async () => {
+		it("keeps a second receipt for one operation, one time", async () => {
 			await payments.request(PAYMENT, 4_200);
 			await untilPerformed(startOperator(), PAYMENT_KEY);
 
-			await expect(
-				notify("RequestPayment", "receipt-of-a-second-effect"),
-			).rejects.toMatchObject({ code: "SECOND_RECEIPT" });
-			expect(await storedAcceptances()).toEqual(["receipt-1"]);
+			await notify("RequestPayment", "receipt-of-a-second-effect");
+			await notify("RequestPayment", "receipt-of-a-second-effect");
+			await notify("RequestPayment", "receipt-1");
+
+			expect(await progress("RequestPayment")).toEqual({
+				step: "accepted",
+				receiptId: "receipt-1",
+				secondReceiptIds: ["receipt-of-a-second-effect"],
+			});
 		});
 	});
 });

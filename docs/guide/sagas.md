@@ -407,21 +407,30 @@ first. The answer decides the next step:
 
 | The provider | Next step |
 | --- | --- |
-| Knows the key | Record the receipt |
+| Knows the key, and accepted the request | Record the receipt |
+| Knows the key, and rejected the request | Record `rejected` with the reason |
 | Does not know the key, and surely still remembers each request | Send again with the same key |
 | Does not know the key, and can have forgotten it | Record `unresolved`, and send nothing |
 
+A rejection is an answer: no money moved. A timeout or a server error is not an
+answer, so it changes no state, and the queue delivers the command again.
+
 `unresolved` is a state, and not an error to retry. A second request could move
 the money a second time. Report this state to your operators. A late
-notification of the provider or a manual check ends it. A refund must wait until
-then, because nobody knows if there is a payment to compensate. In the checkout
-process, let `unresolved` lead to a step that waits for an operator.
+notification of the provider ends it with `recordAcceptance`. An operator who
+finds no payment at the provider ends it with `recordRejection`. A refund must
+wait until then, because nobody knows if there is a payment to compensate. In
+the checkout process, let `unresolved` lead to a step that waits for an operator.
 
 The payment is an ordinary aggregate, and so is the saga. The answer, the status
 lookup, and a notification call the same method, `recordAcceptance`. The same
-receipt changes nothing the second time, so their order does not matter. A
-different receipt for the same operation means a second effect, and the method
-throws.
+receipt changes nothing the second time, so their order does not matter.
+
+A different receipt for the same operation means a second effect. The aggregate
+keeps it in `secondReceiptIds`, and an operator must reverse that effect. Do not
+only throw an error: the transaction would store nothing, and the next delivery
+would find a finished operation. Report `SecondReceiptFound` and
+`OperationUnresolved` to your alerts.
 
 The kit and your application share this work:
 
@@ -430,24 +439,26 @@ The kit and your application share this work:
 | Commit the state and the next command together | The kit: `UnitOfWork` and the command outbox |
 | Deliver the command again after a crash | The queue, for example pg-boss |
 | Let one of two concurrent writers win | The kit: the expected version, with `RetryingTransactionScope` |
-| The key, the start, the receipt, and `unresolved` | Your aggregate |
+| The key, the start, the receipt, the rejection, and `unresolved` | Your aggregate |
 | The request, its timeout, and the status lookup | Your adapter for the provider |
 | Recognize a repeated key, and for how long | The provider |
-| End an `unresolved` operation | Your operators |
+| End an `unresolved` operation, and reverse a second effect | Your operators |
 
 Know these limits:
 
 - **The provider must recognize the key.** If it does not, a repeated request
   has a second effect. Then record `unresolved` for each started operation
-  without a receipt.
+  without an answer.
+- **The retries of the queue can end first.** The operation then stays
+  `started`, and no delivery continues it. Watch for operations that stay
+  `started` for too long, and send their command again.
 - **`evidenceMs` needs a margin.** A worker can check the time, stop, and send
   its request later. Subtract the timeout of a request and the difference
   between the clocks. A worker that stops for longer than this margin can still
   cause a second effect, unless the provider rejects an old request.
 
 Test file: `packages/ddd-kit-pg/test/remote-effect/remote-effect.test.ts`. It
-kills a worker process before the request, after the acceptance, and after the
-record, for the payment and for the refund.
+kills a worker process before the request, after the answer, and after the record, for the payment and for the refund.
 
 ## Timeouts are inputs
 

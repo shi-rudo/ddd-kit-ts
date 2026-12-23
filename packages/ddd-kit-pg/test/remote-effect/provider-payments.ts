@@ -42,12 +42,17 @@ export interface ProviderRequest {
 	readonly amountMinor: number;
 }
 
+/** The final answer of the provider. An error or a timeout is not one. */
+export type ProviderOutcome =
+	| { readonly result: "accepted"; readonly receiptId: string }
+	| { readonly result: "rejected"; readonly reason: string };
+
 /** The provider. It has no part in a transaction of this application. */
 export interface PaymentProvider {
-	/** Returns the receipt of the first request while the provider knows the key. */
-	send(request: ProviderRequest): Promise<string>;
-	/** Returns no receipt for a key that the provider does not know, or forgot. */
-	findReceipt(key: string): Promise<string | undefined>;
+	/** Returns the outcome of the first request while the provider knows the key. */
+	send(request: ProviderRequest): Promise<ProviderOutcome>;
+	/** Returns no outcome for a key that the provider does not know, or forgot. */
+	findOutcome(key: string): Promise<ProviderOutcome | undefined>;
 }
 
 const paymentStream = (id: PaymentId): AggregateIdentity<PaymentId> => ({
@@ -193,6 +198,12 @@ export async function performOperation(
 	{ payments, provider, evidenceMs }: OperationPerformerOptions,
 ): Promise<void> {
 	const key = operationKeyOf(paymentId, operation);
+	const record = (outcome: ProviderOutcome) =>
+		payments.change(paymentId, (payment) =>
+			outcome.result === "accepted"
+				? payment.recordAcceptance(operation, outcome.receiptId)
+				: payment.recordRejection(operation, outcome.reason),
+		);
 
 	// This commit comes before the request. Without it, a later delivery could
 	// not know that a request already left.
@@ -204,27 +215,18 @@ export async function performOperation(
 			return { before, amountMinor: payment.amountMinor };
 		},
 	);
-	if (before.step === "accepted" || before.step === "unresolved") return;
+	if (before.step !== "issued" && before.step !== "started") return;
 
 	if (before.step === "started") {
-		const receiptId = await provider.findReceipt(key);
-		if (receiptId !== undefined) {
-			await payments.change(paymentId, (payment) =>
-				payment.recordAcceptance(operation, receiptId),
-			);
-			return;
-		}
+		const outcome = await provider.findOutcome(key);
+		if (outcome !== undefined) return record(outcome);
 		if (Date.now() >= before.startedAt + evidenceMs) {
-			await payments.change(paymentId, (payment) =>
+			return payments.change(paymentId, (payment) =>
 				payment.giveUpEvidence(operation),
 			);
-			return;
 		}
 	}
 
-	const receiptId = await provider.send({ key, operation, amountMinor });
-	await payments.change(paymentId, (payment) =>
-		payment.recordAcceptance(operation, receiptId),
-	);
+	await record(await provider.send({ key, operation, amountMinor }));
 }
 // #endregion perform-operation

@@ -144,9 +144,9 @@ switch (task.role) {
 				...http,
 				send: async (request: Parameters<typeof http.send>[0]) => {
 					await holdAt("before the request", request.key);
-					const receiptId = await http.send(request);
-					await holdAt("after the acceptance", request.key);
-					return receiptId;
+					const outcome = await http.send(request);
+					await holdAt("after the answer", request.key);
+					return outcome;
 				},
 			},
 			evidenceMs: task.evidenceMs,

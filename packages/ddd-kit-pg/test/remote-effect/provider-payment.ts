@@ -15,7 +15,14 @@ export type OperationProgress =
 	| { readonly step: "issued" }
 	/** A request can be on its way, or the provider can have accepted it. */
 	| { readonly step: "started"; readonly startedAt: number }
-	| { readonly step: "accepted"; readonly receiptId: string }
+	| {
+			readonly step: "accepted";
+			readonly receiptId: string;
+			/** Receipts of further effects. An operator must reverse these effects. */
+			readonly secondReceiptIds?: readonly string[];
+	  }
+	/** The operation ended, and it had no effect. */
+	| { readonly step: "rejected"; readonly reason: string }
 	/** Nothing proves or excludes an effect. Only new evidence ends this step. */
 	| { readonly step: "unresolved" };
 
@@ -35,6 +42,14 @@ type OperationAccepted = DomainEvent<
 	"OperationAccepted",
 	{ readonly operation: ProviderOperation; readonly receiptId: string }
 >;
+type SecondReceiptFound = DomainEvent<
+	"SecondReceiptFound",
+	{ readonly operation: ProviderOperation; readonly receiptId: string }
+>;
+type OperationRejected = DomainEvent<
+	"OperationRejected",
+	{ readonly operation: ProviderOperation; readonly reason: string }
+>;
 type OperationUnresolved = DomainEvent<
 	"OperationUnresolved",
 	{ readonly operation: ProviderOperation }
@@ -43,6 +58,8 @@ export type ProviderPaymentEvent =
 	| OperationIssued
 	| OperationStarted
 	| OperationAccepted
+	| SecondReceiptFound
+	| OperationRejected
 	| OperationUnresolved;
 
 type ProviderPaymentState = {
@@ -55,21 +72,6 @@ export class OperationNotPossibleError extends DomainError<"OPERATION_NOT_POSSIB
 		super({
 			code: "OPERATION_NOT_POSSIBLE",
 			message: `Payment ${paymentId}: cannot ${attempted}, because the operation is ${current}`,
-		});
-	}
-}
-
-/** One effect of the provider has two receipts, so the provider acted twice. */
-export class SecondReceiptError extends DomainError<"SECOND_RECEIPT"> {
-	constructor(
-		paymentId: PaymentId,
-		operation: ProviderOperation,
-		first: string,
-		second: string,
-	) {
-		super({
-			code: "SECOND_RECEIPT",
-			message: `Payment ${paymentId}: ${operation} has the receipt ${first} and got a second receipt ${second}`,
 		});
 	}
 }
@@ -137,32 +139,49 @@ export class ProviderPayment extends EventSourcedAggregate<
 		this.apply(this.createEvent("OperationStarted", { operation, startedAt }));
 	}
 
-	/** Accepts the same evidence from an answer, a lookup, and a notification. */
+	/**
+	 * Accepts the same evidence from an answer, a lookup, and a notification. A
+	 * different receipt proves that the provider acted twice. It stays in the
+	 * state, because an error would leave no trace after the next delivery.
+	 */
 	recordAcceptance(operation: ProviderOperation, receiptId: string): void {
-		const progress = this.progressOf(operation);
-		if (progress.step === "issued") {
-			throw new OperationNotPossibleError(
-				this.id,
-				`accept ${operation}`,
-				progress.step,
+		const progress = this.progressAfterStart(operation);
+		if (progress.step !== "accepted") {
+			this.apply(
+				this.createEvent("OperationAccepted", { operation, receiptId }),
 			);
+			return;
 		}
-		if (progress.step === "accepted") {
-			if (progress.receiptId === receiptId) return;
-			throw new SecondReceiptError(
-				this.id,
-				operation,
-				progress.receiptId,
-				receiptId,
-			);
-		}
-		this.apply(this.createEvent("OperationAccepted", { operation, receiptId }));
+		const known = [progress.receiptId, ...(progress.secondReceiptIds ?? [])];
+		if (known.includes(receiptId)) return;
+		this.apply(
+			this.createEvent("SecondReceiptFound", { operation, receiptId }),
+		);
+	}
+
+	/** Ends an operation without an effect. A receipt outweighs a rejection. */
+	recordRejection(operation: ProviderOperation, reason: string): void {
+		const { step } = this.progressAfterStart(operation);
+		if (step === "accepted" || step === "rejected") return;
+		this.apply(this.createEvent("OperationRejected", { operation, reason }));
 	}
 
 	/** A receipt that arrived in the meantime wins. */
 	giveUpEvidence(operation: ProviderOperation): void {
 		if (this.progressOf(operation).step !== "started") return;
 		this.apply(this.createEvent("OperationUnresolved", { operation }));
+	}
+
+	private progressAfterStart(operation: ProviderOperation) {
+		const progress = this.progressOf(operation);
+		if (progress.step === "issued") {
+			throw new OperationNotPossibleError(
+				this.id,
+				`end ${operation}`,
+				progress.step,
+			);
+		}
+		return progress;
 	}
 
 	private issue(operation: ProviderOperation, amountMinor: number): void {
@@ -201,6 +220,28 @@ export class ProviderPayment extends EventSourcedAggregate<
 			withProgress(state, payload.operation, {
 				step: "accepted",
 				receiptId: payload.receiptId,
+			}),
+		SecondReceiptFound: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<SecondReceiptFound>,
+		) => {
+			const progress = state.operations[payload.operation];
+			if (progress?.step !== "accepted") return state;
+			return withProgress(state, payload.operation, {
+				...progress,
+				secondReceiptIds: [
+					...(progress.secondReceiptIds ?? []),
+					payload.receiptId,
+				],
+			});
+		},
+		OperationRejected: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<OperationRejected>,
+		) =>
+			withProgress(state, payload.operation, {
+				step: "rejected",
+				reason: payload.reason,
 			}),
 		OperationUnresolved: (
 			state: ProviderPaymentState,

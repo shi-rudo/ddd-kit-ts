@@ -5,7 +5,7 @@ export interface HoldPoint {
 		| "before the commit"
 		| "after the commit"
 		| "before the request"
-		| "after the acceptance"
+		| "after the answer"
 		| "after the record";
 }
 
