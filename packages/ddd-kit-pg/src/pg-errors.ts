@@ -253,6 +253,29 @@ export class PgTransactionNotOpenError extends InfrastructureError<"PG_TRANSACTI
 }
 
 /**
+ * The database does not have the tables or columns that this version of the
+ * package needs. A retry does not help: install or upgrade the tables first.
+ */
+export class PgSchemaMismatchError extends InfrastructureError<"PG_SCHEMA_MISMATCH"> {
+	/** Each missing table as `table`, and each missing column as `table.column`. */
+	readonly missing: ReadonlyArray<string>;
+
+	constructor(options: { readonly missing: ReadonlyArray<string> }) {
+		super({
+			code: "PG_SCHEMA_MISMATCH",
+			message:
+				"The database does not have the tables that this version of " +
+				`@shirudo/ddd-kit-pg needs. Missing: ${options.missing.join(", ")}. ` +
+				"If you did not install a table yet, run its file in sql/. If you did, " +
+				"run its files in sql/upgrades/ with a higher number than the version " +
+				"that you installed or upgraded to. If the table exists in another " +
+				"schema, correct the search_path of the connection.",
+		});
+		this.missing = options.missing;
+	}
+}
+
+/**
  * `PgEventStore.removeStream` ran at an isolation level with one snapshot for the
  * whole transaction. A retry does not help: begin the transaction at READ
  * COMMITTED.

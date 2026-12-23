@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The tables of PgOutbox. Run them in the schema of your aggregates, so that a
 -- write joins the transaction of the command.
 CREATE TABLE ddd_kit_outbox (

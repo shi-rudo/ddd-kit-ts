@@ -18,6 +18,7 @@ export {
 	PgEventStreamCorruptError,
 	PgRetryableTransactionFailureError,
 	PgRollbackFailedError,
+	PgSchemaMismatchError,
 	PgTransactionNotOpenError,
 	PgUnsupportedIsolationLevelError,
 } from "./pg-errors";
@@ -32,6 +33,7 @@ export {
 	type PgQueryExecutor,
 	type PgQueryResult,
 } from "./pg-query-executor";
+export { assertPgSchema, type PgSchemaFile } from "./pg-schema";
 export { PgSnapshotStore } from "./pg-snapshot-store";
 export {
 	type PgClientPool,
