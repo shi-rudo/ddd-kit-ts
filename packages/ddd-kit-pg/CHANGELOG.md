@@ -6,8 +6,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- The test suite runs in CI on Node 24 and Node 26 with PostgreSQL 18, and on
-  Bun 1.5 with PostgreSQL 19. The three runs include the pg-boss tests and the
+- The adapters are tested on PostgreSQL 18 and 19. CI runs the test suite on
+  Node 24 with PostgreSQL 18, and on Node 26 and Bun 1.5 with PostgreSQL 19. The three runs include the pg-boss tests and the
   tests that kill a worker process.
 - `PgQueryExecutor`, the seam that lets an adapter join the transaction of the
   caller, and the `fromPg` bridge for a `pg` client. `fromPg` passes each

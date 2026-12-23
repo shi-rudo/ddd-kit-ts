@@ -154,7 +154,7 @@ jobs:
       matrix:
         include:
           - { runtime: node, runtime-version: "24", postgres: 18 }
-          - { runtime: node, runtime-version: "26", postgres: 18 }
+          - { runtime: node, runtime-version: "26", postgres: 19 }
           - { runtime: bun, runtime-version: "1.5", postgres: 19 }
     env:
       KIT_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}-alpine

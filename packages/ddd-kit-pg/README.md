@@ -5,12 +5,13 @@ of the kit against a real database in CI.
 
 This package is not published yet.
 
-CI runs the whole suite in three configurations: Node 24 and Node 26 with
-PostgreSQL 18, and Bun 1.5 with PostgreSQL 19. To run the last one on your
-computer, use this command in the root of the repository:
+The adapters are tested on PostgreSQL 18 and 19. CI runs the whole suite in
+three configurations: Node 24 with PostgreSQL 18, Node 26 with PostgreSQL 19,
+and Bun 1.5 with PostgreSQL 19. A run on your computer uses PostgreSQL 19. To run
+the suite on PostgreSQL 18, use this command in the root of the repository:
 
 ```sh
-KIT_POSTGRES_IMAGE=postgres:19-alpine pnpm test:pg:bun
+KIT_POSTGRES_IMAGE=postgres:18-alpine pnpm test:pg
 ```
 
 ## The executor
@@ -257,8 +258,8 @@ not, the first write of the new application is the point of no return. After
 it, correct the problem with a newer version, or restore the backup and lose
 the writes since then.
 
-`test/schema-upgrade.test.ts` runs this procedure on PostgreSQL 18 and 19, with
-an earlier state of the tables. It compares the result with a new install, and
+`test/schema-upgrade.test.ts` runs this procedure with an earlier state of the
+tables. It compares the result with a new install, and
 it proves that pending events, claims, receipts, idempotency outcomes, deadlines
 and ended sources survive.
 
