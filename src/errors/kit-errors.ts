@@ -107,8 +107,8 @@ function logSafeValue(value: unknown): unknown {
  * throw `DomainError`-derived exceptions when a business rule is
  * violated. Consumers derive their own concrete errors (e.g.
  * `class OrderAlreadyShippedError extends DomainError<"ORDER_ALREADY_SHIPPED">`)
- * for `instanceof`-style catching at the App-Service boundary, where
- * they typically map to HTTP 400 / business-rule responses.
+ * for `instanceof`-style catching at the App-Service boundary. Map each
+ * one to a response by its `code`, not by this family.
  *
  * The library itself ships no business-rule `DomainError` subclass: the
  * kit can't know your invariants. (The domain-state-machine module's
@@ -267,12 +267,12 @@ export function isWiringError<TCode extends KitWiringErrorCode>(
 }
 
 /**
- * Abstract base for **infrastructure / persistence failures** that the
- * App-Service can recover from: typically by retrying, by returning
- * HTTP 404 / 409, or by surfacing a "please try again" UX. These are
- * not domain-invariant violations (the business rules were not
- * broken); they describe race conditions and missing rows at the
- * storage boundary.
+ * Abstract base for **infrastructure / persistence failures**. These are
+ * not domain-invariant violations: no business rule was broken. The
+ * family holds outcomes that a caller can act on, such as a missing
+ * aggregate or a lost race, and server faults, such as damaged data or a
+ * failed commit. So the family gives no response: decide by `code`, and
+ * read `retryable` before a retry.
  *
  * The `category` is fixed to `"INFRASTRUCTURE"`; `retryable` defaults
  * to `false` (opt in per subclass, see {@link ConcurrencyConflictError}).
