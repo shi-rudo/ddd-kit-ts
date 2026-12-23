@@ -333,13 +333,19 @@ abstract class InfrastructureError<Code>
 class KitWiringError<Code extends KitWiringErrorCode>
 ```
 
-Use them like this:
+The family tells who found the failure:
 
-| Error kind | Examples | Boundary mapping |
+| Family | Meaning | Examples |
 | --- | --- | --- |
-| `DomainError` | business invariant failed | 400-shaped domain response |
-| `InfrastructureError` | not found, duplicate id, OCC conflict | 404 or 409-shaped response |
-| `KitWiringError` | missing handler, closed transaction, deleted aggregate reused | rethrow, alert, 500 |
+| `DomainError` | A business rule refused the action | your own errors, `INVALID_DOMAIN_TRANSITION` |
+| `InfrastructureError` | The storage or the delivery failed, or found a conflict | `AGGREGATE_NOT_FOUND`, `CONCURRENCY_CONFLICT`, `SNAPSHOT_CORRUPTED`, `COMMIT_FAILED` |
+| `KitWiringError` | The program or its configuration has a defect | `MISSING_HANDLER`, `TRANSACTION_CLOSED` |
+
+**Map an error to a response by its code, never by its family.** The
+infrastructure family holds a missing aggregate (404), but also a damaged
+snapshot and a failed commit. These two are server faults, and a 4xx hides them
+from your alerts. [Public Error Views](#public-error-views) gives the status of
+each code.
 
 A wiring error is a programming or configuration bug, so the kit does not
 model each case as a class. One class, `KitWiringError`, carries every wiring
@@ -385,8 +391,10 @@ if (nearestRetryableMarker(error) === true) {
 
 The function walks from the error to its causes. It returns the marker of
 the first error that states one, and `undefined` when no error states one.
-`ConcurrencyConflictError` sets `retryable: true`, so an error without a
-marker that wraps it is retryable. An error that states `retryable: false`
+A `ConcurrencyConflictError` sets `retryable: true` for each reason except
+`version_unchanged`, which names a defect of the adapter. So read the marker,
+and not the class. An error without a marker that wraps a retryable conflict is
+retryable too. An error that states `retryable: false`
 overrules a retryable cause, because the wrapper knows more than its cause.
 A kit wiring error states `retryable: false`, so a wiring error with a
 retryable cause is not retried.
@@ -416,14 +424,21 @@ Client-safe messages are a presentation concern. Use the opt-in presentation
 entry point:
 
 ```ts
-import { toPublicErrorView } from "@shirudo/ddd-kit/public-errors";
-import { toProblem } from "@shirudo/base-error/public-error";
-
-const view = toPublicErrorView(error);
-const problem = toProblem({ status: 500 }, view);
-
-return Response.json(problem.body, { status: problem.status });
+import {
+  createKitPublicErrors,
+  toPublicErrorView,
+} from "@shirudo/ddd-kit/public-errors";
+import {
+  LocalizedMessageSet,
+  toProblem,
+} from "@shirudo/base-error/public-error";
 ```
+
+<<< ../../examples/error-responses/error-responses-example.ts#error-responses{ts}
+
+Pass the same catalog to both functions. `toPublicErrorView` takes the code and
+the message from it, and `toProblem` takes the status. If you want one status for
+every error, give `toProblem` a fixed one: `toProblem({ status: 500 }, view)`.
 
 `toPublicErrorView` maps known kit errors to stable public codes and safe
 messages. Extend the catalog with your own domain error codes when you need
@@ -457,9 +472,6 @@ Each other kit code gives `INTERNAL_ERROR` with status 500: a wiring error,
 damaged data, or a failed commit. The client cannot act on it. This includes a
 `CommitError`, also if its cause has a public code. An `IdempotentUnitOfWork`
 that loses its lease before the commit rejects with such an error.
-
-Pass the same catalog to both functions to use the statuses:
-`toPublicErrorView(error, { catalog })` and `toProblem(catalog, view)`.
 
 For validation errors specifically, use the HTTP shortcut:
 

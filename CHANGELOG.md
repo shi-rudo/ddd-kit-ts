@@ -1012,6 +1012,9 @@ immutable. Run one kit version per process during a cutover.
 
 #### Documentation and tooling
 
+- `examples/error-responses` shows the HTTP response for an error, with the
+  status of the catalog for each code. The guide about errors renders it. It
+  maps an error by its code, and no longer by its family.
 - `examples/conflict-handling` shows the two kinds of write. A rename states
   the version that the editor saw, and a stock reservation states
   `versionAtLoad` and retries. The concurrency guide renders both handlers.

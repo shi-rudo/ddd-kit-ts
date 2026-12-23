@@ -74,14 +74,18 @@ export interface PublicErrorViewOptions {
  *
  * @example
  * ```ts
- * import { toPublicErrorView } from "@shirudo/ddd-kit/public-errors";
+ * import {
+ *   createKitPublicErrors,
+ *   toPublicErrorView,
+ * } from "@shirudo/ddd-kit/public-errors";
  * import { toProblem } from "@shirudo/base-error/public-error";
  *
- * const { body, status } = toProblem(
- *   { status: 500 }, // or the catalog, for per-code type/status
- *   toPublicErrorView(error),
- * );
- * return Response.json(body, { status });
+ * const catalog = createKitPublicErrors();
+ *
+ * // The same catalog in both calls gives each code its own status.
+ * const view = toPublicErrorView(error, { catalog });
+ * const { body, status, headers } = toProblem(catalog, view);
+ * return Response.json(body, { status, headers });
  * ```
  */
 export function toPublicErrorView(
