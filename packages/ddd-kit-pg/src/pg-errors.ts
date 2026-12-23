@@ -266,9 +266,10 @@ export class PgSchemaMismatchError extends InfrastructureError<"PG_SCHEMA_MISMAT
 			message:
 				"The database does not have the tables that this version of " +
 				`@shirudo/ddd-kit-pg needs. Missing: ${options.missing.join(", ")}. ` +
-				"If the tables are new, run their files in sql/. If they exist, run " +
-				"the files in sql/upgrades/ that you did not run yet. If a table " +
-				"exists in another schema, correct the search_path of the connection.",
+				"If you did not install a table yet, run its file in sql/. If you did, " +
+				"run its files in sql/upgrades/ with a higher number than the version " +
+				"that you installed or upgraded to. If the table exists in another " +
+				"schema, correct the search_path of the connection.",
 		});
 		this.missing = options.missing;
 	}

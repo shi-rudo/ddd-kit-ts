@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The table of PgEventStore. Run it in the schema of your aggregates, so that an
 -- append joins the transaction of the command.
 CREATE TABLE ddd_kit_event_stream (

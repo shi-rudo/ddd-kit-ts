@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The table of PgProjectionCheckpointStore. Run it in the database of your read
 -- models, so that a read-model update and its checkpoint commit together.
 CREATE TABLE ddd_kit_projection_checkpoint (

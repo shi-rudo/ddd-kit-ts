@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The table of PgIdempotencyStore. Run it in the schema of your aggregates, so
 -- that the store writes in the transaction of the command.
 CREATE TABLE ddd_kit_idempotency (

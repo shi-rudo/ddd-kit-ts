@@ -224,11 +224,17 @@ install for an empty schema. A change of a released table also ships as
 `sql/upgrades/outbox/0002-claim-count.sql`. No upgrade ships before the first
 release of the package.
 
+The first line of a file in `sql/` states its version. That is the number of the
+last upgrade that the file already contains. Keep this line in your migration,
+because the database does not store the version.
+
 1. Make a backup, and prove that you can restore it.
 2. Read the first lines of each new file. They say if the older application can
    run during and after the upgrade. If it cannot, stop it first.
-3. Copy the new files of your tables into your migrations, in the order of their
-   numbers. Do not skip a number.
+3. Find the version of each table: the version that you installed, or the number
+   of the last upgrade that you ran. Copy each file with a higher number into
+   your migrations, in the order of the numbers. Do not run a file with the same
+   or a lower number, because your tables already contain its change.
 4. Set a `lock_timeout` for the migration. An `ALTER TABLE` waits for each open
    transaction on the table, and later statements wait behind it. A
    `CREATE INDEX` blocks the writes to the table while it runs.

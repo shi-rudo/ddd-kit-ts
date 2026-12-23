@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The table of PgDeadlineStore. Run it in the schema of your aggregates, so that
 -- schedule and cancel join the transaction of the command.
 CREATE TABLE ddd_kit_deadline (

@@ -1,3 +1,4 @@
+-- Version 0001.
 -- The table of PgSnapshotStore. A snapshot is derived data, so this table can
 -- live apart from the aggregates. One table serves every aggregate type.
 CREATE TABLE ddd_kit_snapshot (

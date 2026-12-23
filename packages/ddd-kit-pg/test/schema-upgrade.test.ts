@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import {
 	type AnyDomainEvent,
 	type CommandOutboxCommitCandidate,
@@ -42,6 +42,34 @@ import {
 const FIXTURE = new URL("./schema-upgrade/", import.meta.url);
 const UPGRADED = ["outbox", "deadline", "snapshot"] as const;
 const UNCHANGED = ["idempotency", "command-outbox"] as const;
+
+describe("the version of a file in sql/", () => {
+	const directory = new URL("../sql/", import.meta.url);
+
+	it("is the number of its last upgrade, so a new install knows what it contains", async () => {
+		const entries = await readdir(directory, { withFileTypes: true });
+		const files = entries.filter((entry) => entry.isFile());
+		const upgrades = entries.some(({ name }) => name === "upgrades")
+			? await readUpgradeFiles(new URL("upgrades/", directory))
+			: [];
+
+		const stated: Record<string, string | undefined> = {};
+		const expected: Record<string, string> = {};
+		for (const { name } of files) {
+			const sql = await readFile(new URL(name, directory), "utf8");
+			stated[name] = /^-- Version (\d{4})\./.exec(sql)?.[1];
+			const last = upgrades
+				.filter((upgrade) =>
+					upgrade.name.startsWith(`${name.replace(".sql", "")}/`),
+				)
+				.at(-1);
+			expected[name] = last?.name.split("/")[1]?.slice(0, 4) ?? "0001";
+		}
+
+		expect(files).not.toEqual([]);
+		expect(stated).toEqual(expected);
+	});
+});
 
 describe.each(["postgres:18-alpine", "postgres:19-alpine"])(
 	"an upgrade of the tables on %s",
