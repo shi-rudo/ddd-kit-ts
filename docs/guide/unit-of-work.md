@@ -25,6 +25,11 @@ One successful `run()` follows this order:
 8. Acknowledge exactly those event batches on the aggregates.
 9. Run the optional post-commit observer and in-process event bus.
 
+One instance runs one transaction at a time. A `run()` on the same instance
+during steps 1 to 7 throws `NESTED_UNIT_OF_WORK`. After step 7 the instance is
+free, so an event handler can write a follow-up through it. That follow-up has
+its own transaction: if it fails, the first commit stays.
+
 If any step through the outbox write fails, the transaction rolls back and no
 event is acknowledged. A retry starts a fresh unit of work, reloads the
 aggregate, and applies the command again.
@@ -431,7 +436,7 @@ code of a `KitWiringError`:
 | `INVALID_REPOSITORY_ADAPTER` | a repository factory returned no adapter object, or an adapter that defines `add`, `update`, or `remove` |
 | `CommitError` | work completed, and the transaction scope then rejected: a step after the work (such as the outbox write) failed and the rollback succeeded, or the commit failed. `commitOutcome` says if the writes can be durable |
 | `RollbackError` | a step inside the transaction failed (the work, or a step after it such as the outbox write) and the scope reported a different rollback failure |
-| `NESTED_UNIT_OF_WORK` | one instance was entered while already running |
+| `NESTED_UNIT_OF_WORK` | `run()` was called while the transaction of another run on the same instance was open |
 | `TRANSACTION_CLOSED` | a leaked context or tracking capability was used after close |
 
 Do not catch a concurrency conflict and continue inside the same `run()`. The
