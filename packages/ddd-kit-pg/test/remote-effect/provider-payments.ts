@@ -110,7 +110,8 @@ export class ProviderPayments {
 			outbox: routeEventsToCommandOutbox(
 				new PgCommandOutbox<ProviderCommand>({ transport }),
 				(event: ProviderPaymentEvent) =>
-					event.type === "OperationIssued"
+					event.type === "OperationIssued" ||
+					event.type === "OperationContinuedAfterRestore"
 						? [
 								{
 									destination: PROVIDER_QUEUE,
@@ -204,26 +205,29 @@ export class ProviderPayments {
 		});
 	}
 
-	/** The operations that this database knows as issued, and as nothing more. */
-	async operationsNotStarted(): Promise<
+	/** The operations that this database knows as issued or started. */
+	async openOperations(): Promise<
 		readonly {
 			readonly paymentId: PaymentId;
 			readonly operation: ProviderOperation;
 		}[]
 	> {
 		const { rows } = await this.pool.query(
-			`SELECT issued.aggregate_id AS "paymentId",
-				issued.payload->>'operation' AS operation
-			FROM ddd_kit_event_stream issued
-			WHERE issued.aggregate_type = 'ProviderPayment'
-				AND issued.event_type = 'OperationIssued'
-				AND NOT EXISTS (
-					SELECT FROM ddd_kit_event_stream later
-					WHERE later.aggregate_type = issued.aggregate_type
-						AND later.aggregate_id = issued.aggregate_id
-						AND later.position > issued.position
-						AND later.payload->>'operation' = issued.payload->>'operation'
-				)`,
+			`SELECT "paymentId", operation
+			FROM (
+				SELECT DISTINCT ON (aggregate_id, payload->>'operation')
+					aggregate_id AS "paymentId",
+					payload->>'operation' AS operation,
+					event_type
+				FROM ddd_kit_event_stream
+				WHERE aggregate_type = 'ProviderPayment'
+				ORDER BY aggregate_id, payload->>'operation', position DESC
+			) latest
+			WHERE event_type IN (
+				'OperationIssued',
+				'OperationStarted',
+				'OperationContinuedAfterRestore'
+			)`,
 		);
 		return rows;
 	}

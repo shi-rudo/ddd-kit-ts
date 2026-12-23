@@ -487,19 +487,34 @@ at once, they can send a request whose key the provider forgot.
 Keep the application out until the reconciliation ends:
 
 1. Stop all processes of the application. Wait until their last request to the
-   provider ended.
+   provider ended, and note this time.
 2. Restore into a database that refuses the application, for example with
    `CREATE DATABASE ... CONNECTION LIMIT 0`. PostgreSQL does not apply this limit
    to a superuser. If your operator is no superuser, revoke `CONNECT` from
    `PUBLIC` and from the role of the application.
-3. Run the reconciliation. If it fails, the database stays closed. Run it again.
-4. Read the result and the alerts, and then let the application connect.
+3. Wait until the provider lists each effect up to that time. The copy does not
+   know a lost operation, so it could issue one again whose effect is not in the
+   list.
+4. Run the reconciliation. If it fails, the database stays closed. Run it again.
+5. Read the result and the alerts, and then let the application connect.
 
 <<< ../../packages/ddd-kit-pg/test/remote-effect/reconcile-after-restore.ts#reconcile-after-restore{ts}
 
-An operation that the copy knows as `issued` can have left after the backup. The
-reconciliation starts it with the time of the backup, because no lost request is
-older. The next delivery then follows the rules of a started operation:
+Two times decide what the reconciliation finds:
+
+- `backupTakenAt` must not be later than the snapshot. For a dump, take the
+  start of `pg_dump`, and not its end. For a recovery to a point in time, take
+  that point.
+- `acceptedSince` is the start time of the last complete reconciliation that the
+  copy knows, minus the overlap. The time of the backup can be too late, because
+  an earlier effect can also be missing in the copy.
+
+A request for an operation that the copy knows as `issued` can have left after
+the backup. The reconciliation gives this operation the time of the backup as
+its start, because no lost request is older. It also sends the command of each
+open operation again. The queue can delete the restored command, because pg-boss
+measures its retention from the original time. The next delivery then follows the
+rules of a started operation:
 
 | Evidence of the provider | Result |
 | --- | --- |
@@ -507,19 +522,20 @@ older. The next delivery then follows the rules of a started operation:
 | It surely still remembers each request, and does not know the key | One request leaves, with the same key |
 | It can have forgotten the key, and lists no effect | `unresolved`, and no request leaves |
 
-An empty list alone does not prove that nothing happened. The provider can list
-an effect late, and it lists no rejection. So an operator decides about an
-`unresolved` operation.
+An empty list alone does not end an operation. The provider lists no rejection,
+and its list can have a longer delay than you expect. So an operator decides
+about an `unresolved` operation.
 
-The copy can also miss an operation completely. The aggregate then records
-`OperationFoundAfterRestore`, so the same payment or refund cannot be issued
-again. Report this event to your alerts. The money moved, but the copy has no
+The copy can also miss an operation completely. If the provider lists its effect,
+the aggregate records `OperationFoundAfterRestore`, and the same payment or
+refund cannot be issued again. Report this event to your alerts. The money moved, but the copy has no
 order for it, so a person must decide: restore the order, or refund the payment.
 
 The provider must supply this evidence:
 
 - The key of each effect, its receipt, and its amount.
 - A list of the effects since a given time, also for forgotten keys.
+- The longest time until an effect is in that list.
 - The time for which it surely remembers a key.
 
 Two rules must hold before the restore:

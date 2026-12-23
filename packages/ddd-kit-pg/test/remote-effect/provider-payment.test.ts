@@ -32,6 +32,9 @@ const STEPS = {
 } satisfies Record<string, Operate[]>;
 type Step = keyof typeof STEPS;
 
+const continueAfterRestore: Operate = (payment, operation) =>
+	payment.continueAfterRestore(operation, 2);
+
 const INPUTS = {
 	start,
 	"receipt-1": accept,
@@ -39,6 +42,7 @@ const INPUTS = {
 	rejection: reject,
 	"evidence ran out": giveUp,
 	"no effect confirmed": confirmNoEffect,
+	"continued after a restore": continueAfterRestore,
 } satisfies Record<string, Operate>;
 type Input = keyof typeof INPUTS;
 
@@ -51,6 +55,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: REFUSED,
 		"evidence ran out": REFUSED,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": "OperationContinuedAfterRestore",
 	},
 	started: {
 		start: REFUSED,
@@ -59,6 +64,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: "OperationRejected",
 		"evidence ran out": "OperationUnresolved",
 		"no effect confirmed": REFUSED,
+		"continued after a restore": "OperationContinuedAfterRestore",
 	},
 	accepted: {
 		start: REFUSED,
@@ -67,6 +73,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	"accepted twice": {
 		start: REFUSED,
@@ -75,6 +82,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	rejected: {
 		start: REFUSED,
@@ -83,6 +91,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": REFUSED,
+		"continued after a restore": undefined,
 	},
 	unresolved: {
 		start: REFUSED,
@@ -91,6 +100,7 @@ const EXPECTED: Record<Step, Record<Input, string | undefined>> = {
 		rejection: undefined,
 		"evidence ran out": undefined,
 		"no effect confirmed": "OperationRejected",
+		"continued after a restore": undefined,
 	},
 };
 
@@ -164,6 +174,22 @@ describe.each([
 		const result = resultOf(payment, () => INPUTS[input](payment, operation));
 
 		expect(result).toEqual(asList(expected));
+	});
+});
+
+describe("an operation that continues after a restore", () => {
+	it.each([
+		["issued", "of the backup", 2],
+		["started", "of its known start", 1],
+	] as const)("takes the time, when it is %s, %s", (step, _, startedAt) => {
+		const payment = paymentIn(step);
+
+		continueAfterRestore(payment, "RequestPayment");
+
+		expect(payment.progressOf("RequestPayment")).toEqual({
+			step: "started",
+			startedAt,
+		});
 	});
 });
 

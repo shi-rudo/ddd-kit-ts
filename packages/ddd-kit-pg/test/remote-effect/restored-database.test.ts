@@ -9,6 +9,7 @@ import {
 	type RestorableDatabase,
 } from "../restorable-database";
 import { WorkerProcess } from "../worker-process/worker-process";
+import type { HoldPoint } from "../worker-process/worker-protocol";
 import {
 	type FakePaymentProvider,
 	startFakePaymentProvider,
@@ -16,7 +17,10 @@ import {
 import { httpPaymentProvider } from "./http-payment-provider";
 import { operationKeyOf, type PaymentId } from "./provider-payment";
 import { PROVIDER_QUEUE, ProviderPayments } from "./provider-payments";
-import { reconcileAfterRestore } from "./reconcile-after-restore";
+import {
+	type RestoreReconcilerOptions,
+	reconcileAfterRestore,
+} from "./reconcile-after-restore";
 
 const PAYMENT = "payment-1" as PaymentId;
 const PAYMENT_KEY = operationKeyOf(PAYMENT, "RequestPayment");
@@ -103,7 +107,10 @@ describe("a database that is older than an effect at the provider", {
 		return application;
 	}
 
-	function startOperator(evidenceMs = LONG_EVIDENCE_MS): WorkerProcess {
+	function startOperator(
+		evidenceMs = LONG_EVIDENCE_MS,
+		hold?: HoldPoint,
+	): WorkerProcess {
 		const worker = new WorkerProcess({
 			role: "payment operator",
 			postgresUri: database.applicationUri,
@@ -111,6 +118,7 @@ describe("a database that is older than an effect at the provider", {
 			bossSchema: "pgboss",
 			providerUrl: provider.url,
 			evidenceMs,
+			...(hold && { hold }),
 		});
 		workers.push(worker);
 		return worker;
@@ -136,26 +144,34 @@ describe("a database that is older than an effect at the provider", {
 		await database.restore();
 	}
 
-	async function reconcile(backupTakenAt: number) {
+	async function reconcile(
+		backupTakenAt: number,
+		options: Partial<RestoreReconcilerOptions> = {},
+	) {
 		const pool = openPool(database.operatorUri);
+		const boss = new PgBoss({
+			connectionString: database.operatorUri,
+			supervise: false,
+			schedule: false,
+			migrate: false,
+		});
+		boss.on("error", (error) => diagnostics.sawError("pg-boss", error));
+		await boss.start();
 		try {
 			return await reconcileAfterRestore({
 				backupTakenAt,
 				acceptedSince: backupTakenAt,
+				applicationStoppedAt: Date.now(),
+				listingDelayMs: 0,
 				provider: httpPaymentProvider(provider.url),
 				payments: new ProviderPayments({
 					pool,
-					transport: {
-						send: async (commits) => {
-							if (commits.every(({ messages }) => messages.length === 0)) {
-								return;
-							}
-							throw new Error("the reconciliation sends no command");
-						},
-					},
+					transport: pgBossCommandTransport(boss),
 				}),
+				...options,
 			});
 		} finally {
+			await boss.stop({ graceful: false });
 			await pool.end();
 		}
 	}
@@ -240,13 +256,13 @@ describe("a database that is older than an effect at the provider", {
 		expect(sendsOf(PAYMENT_KEY)).toBe(1);
 		expect(await storedEventTypes()).toEqual([
 			"OperationIssued",
-			"OperationStarted",
+			"OperationContinuedAfterRestore",
 			"OperationUnresolved",
 		]);
 		const { rows } = await running().pool.query(
 			`SELECT (payload->>'startedAt')::float8 AS "startedAt"
 			FROM ddd_kit_event_stream
-			WHERE event_type = 'OperationStarted'`,
+			WHERE event_type = 'OperationContinuedAfterRestore'`,
 		);
 		expect(rows).toEqual([{ startedAt: backupTakenAt }]);
 	});
@@ -267,6 +283,79 @@ describe("a database that is older than an effect at the provider", {
 		await resume();
 		await untilPerformed(startOperator(), PAYMENT_KEY);
 		expect(provider.effects).toHaveLength(1);
+	});
+
+	it.each([
+		["issued", async () => {}],
+		[
+			"started",
+			async () => {
+				const worker = startOperator(LONG_EVIDENCE_MS, {
+					delivery: PAYMENT_KEY,
+					at: "before the request",
+				});
+				await diagnostics.waitFor(
+					"a worker started the operation",
+					async () => worker.hasReported({ type: "holds" }),
+					Boolean,
+				);
+			},
+		],
+	] as const)(
+		"continues an operation that is %s when the queue deleted its command",
+		async (step, reachStep) => {
+			await running().payments.request(PAYMENT, 4_200);
+			await reachStep();
+			expect((await progress("RequestPayment")).step).toBe(step);
+			// pg-boss does the same with a job that is older than its retention.
+			await running().boss.deleteAllJobs(PROVIDER_QUEUE);
+			const backupTakenAt = await backUp();
+			await restore();
+
+			await reconcile(backupTakenAt);
+			await resume();
+			await untilPerformed(startOperator(), PAYMENT_KEY);
+
+			expect(sendsOf(PAYMENT_KEY)).toBe(1);
+			expect((await progress("RequestPayment")).step).toBe("accepted");
+		},
+	);
+
+	it("changes nothing while the list of the provider can be incomplete", async () => {
+		await running().payments.request(PAYMENT, 4_200);
+		const backupTakenAt = await backUp();
+		await restore();
+
+		await expect(
+			reconcile(backupTakenAt, { listingDelayMs: 60_000 }),
+		).rejects.toMatchObject({ code: "PROVIDER_LIST_INCOMPLETE" });
+
+		expect(provider.requests).toEqual([]);
+		await resume();
+		expect(await storedEventTypes()).toEqual(["OperationIssued"]);
+	});
+
+	it("records an effect from before the backup that the copy does not know", async () => {
+		await running().payments.request(PAYMENT, 4_200);
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+		provider.forget(PAYMENT_KEY);
+		const lastCompleteRun = Date.now();
+		await httpPaymentProvider(provider.url).send({
+			key: PAYMENT_KEY,
+			operation: "RequestPayment",
+			amountMinor: 4_200,
+		});
+		const backupTakenAt = await backUp();
+		await restore();
+
+		await reconcile(backupTakenAt, { acceptedSince: lastCompleteRun });
+		await resume();
+
+		expect(await progress("RequestPayment")).toEqual({
+			step: "accepted",
+			receiptId: "receipt-1",
+			secondReceiptIds: ["receipt-2"],
+		});
 	});
 
 	it("records a payment and a refund that the restore lost, so nobody can repeat them", async () => {

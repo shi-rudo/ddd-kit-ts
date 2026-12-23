@@ -54,6 +54,14 @@ type EffectFoundAfterRejection = DomainEvent<
 	"EffectFoundAfterRejection",
 	{ readonly operation: ProviderOperation; readonly receiptId: string }
 >;
+type OperationContinuedAfterRestore = DomainEvent<
+	"OperationContinuedAfterRestore",
+	{
+		readonly paymentId: PaymentId;
+		readonly operation: ProviderOperation;
+		readonly startedAt: number;
+	}
+>;
 type OperationFoundAfterRestore = DomainEvent<
 	"OperationFoundAfterRestore",
 	{
@@ -73,6 +81,7 @@ export type ProviderPaymentEvent =
 	| SecondReceiptFound
 	| OperationRejected
 	| EffectFoundAfterRejection
+	| OperationContinuedAfterRestore
 	| OperationFoundAfterRestore
 	| OperationUnresolved;
 
@@ -201,6 +210,27 @@ export class ProviderPayment extends EventSourcedAggregate<
 	}
 
 	/**
+	 * Asks for a new delivery of an operation that is still open in a restored
+	 * copy. A request can have left since the backup, also if the copy knows no
+	 * start.
+	 */
+	continueAfterRestore(
+		operation: ProviderOperation,
+		backupTakenAt: number,
+	): void {
+		const progress = this.progressOf(operation);
+		if (progress.step !== "issued" && progress.step !== "started") return;
+		this.apply(
+			this.createEvent("OperationContinuedAfterRestore", {
+				paymentId: this.id,
+				operation,
+				startedAt:
+					progress.step === "started" ? progress.startedAt : backupTakenAt,
+			}),
+		);
+	}
+
+	/**
 	 * Records an effect whose operation a restore lost. Without this record, the
 	 * same operation could be issued again, and its effect would come twice.
 	 */
@@ -324,6 +354,14 @@ export class ProviderPayment extends EventSourcedAggregate<
 			withProgress(state, payload.operation, {
 				step: "accepted",
 				receiptId: payload.receiptId,
+			}),
+		OperationContinuedAfterRestore: (
+			state: ProviderPaymentState,
+			{ payload }: UnstampedDomainEventOf<OperationContinuedAfterRestore>,
+		) =>
+			withProgress(state, payload.operation, {
+				step: "started",
+				startedAt: payload.startedAt,
 			}),
 		OperationFoundAfterRestore: (
 			state: ProviderPaymentState,
