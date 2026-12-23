@@ -9,7 +9,7 @@ import {
 	type OutboxWriter,
 } from "@shirudo/ddd-kit";
 import { createOutboxContractTests } from "@shirudo/ddd-kit/testing";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { describe, expect, it } from "vite-plus/test";
 import {
 	type IsolatedSchema,
@@ -22,6 +22,7 @@ import {
 	type PgOutboxCodecOptions,
 	type PgOutboxOptions,
 } from "./pg-outbox";
+import type { PgPollPool } from "./pg-pool-executor";
 import { fromPg, type PgQueryExecutor } from "./pg-query-executor";
 import { PgTransactionScope } from "./pg-transaction-scope";
 
@@ -85,6 +86,32 @@ function codecWithout(...unreadable: string[]): PgEventCodec<ThingHappened> {
 			}
 			return stored as ThingHappened;
 		},
+	};
+}
+
+/** Calls `beforeRead` on the connection of a claim before each read of records. */
+function poolThatObservesReads(
+	pool: Pool,
+	beforeRead: (client: PoolClient) => Promise<void>,
+): PgPollPool {
+	const connect = async () => {
+		const client = await pool.connect();
+		return new Proxy(client, {
+			get(target, property) {
+				if (property === "query") {
+					return async (text: string, values?: unknown[]) => {
+						if (String(text).includes("SKIP LOCKED")) await beforeRead(target);
+						return target.query(text, values);
+					};
+				}
+				const value = Reflect.get(target, property);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+	};
+	return {
+		query: pool.query.bind(pool),
+		connect: connect as PgPollPool["connect"],
 	};
 }
 
@@ -279,6 +306,39 @@ describe("PgOutbox", () => {
 				await teardown();
 			},
 		);
+
+		it("is reported by a poll that its caller aborts, and that poll reads no further", async () => {
+			const caller = new AbortController();
+			const reported: string[] = [];
+			const decoded: string[] = [];
+			const { add, outbox, teardown } = await openOutbox({
+				claim,
+				codec: {
+					encode: (event) => event,
+					decode: (stored) => {
+						decoded.push(stored.eventId);
+						caller.abort(new Error("the dispatcher stops"));
+						throw new Error("unknown schema version");
+					},
+				},
+				onUndecodableEvent: ({ eventId }) => reported.push(eventId),
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
+
+			await expect(
+				outbox.getPending(1, {
+					signal: caller.signal,
+					deadlineAt: Date.now() + 5_000,
+				}),
+			).rejects.toThrow("the dispatcher stops");
+			expect(reported).toEqual(["a-1"]);
+			// A claim that ran on would hold the lock that this poll needs.
+			await outbox.getPending(1).catch(() => {});
+
+			expect(decoded.slice(0, 2)).toEqual(["a-1", "a-1"]);
+			await teardown();
+		});
 
 		it("releases the later events of its source when markDispatched skips it", async () => {
 			const { add, outbox, teardown } = await openOutbox({
@@ -1172,6 +1232,41 @@ describe("PgOutbox", () => {
 				await teardown();
 			},
 		);
+
+		it("gives each further read of a poll only the time that is left until the deadline", async () => {
+			const { add, database, teardown } = await openOutbox();
+			const timeoutsMs: number[] = [];
+			const outbox = new PgOutbox<ThingHappened>({
+				pool: poolThatObservesReads(database.pool, async (client) => {
+					const { rows } = await client.query(
+						"SELECT setting::int AS ms FROM pg_settings WHERE name = 'statement_timeout'",
+					);
+					timeoutsMs.push(rows[0].ms);
+				}),
+				claim: { leaseMs: 60_000 },
+				codec: {
+					encode: (event) => event,
+					decode: () => {
+						const end = Date.now() + 100;
+						while (Date.now() < end);
+						throw new Error("unknown schema version");
+					},
+				},
+				onUndecodableEvent: () => {},
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+
+			await outbox.getPending(1, {
+				signal: new AbortController().signal,
+				deadlineAt: Date.now() + 10_000,
+			});
+
+			expect(timeoutsMs).toHaveLength(2);
+			const [first = 0, second = 0] = timeoutsMs;
+			expect(second).toBeGreaterThan(0);
+			expect(second).toBeLessThanOrEqual(first - 100);
+			await teardown();
+		});
 
 		it("keeps the claim of another dispatcher when a failure report comes after the lease", async () => {
 			const { add, database, outbox, teardown } = await openOutbox({

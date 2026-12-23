@@ -113,6 +113,10 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   and the job completes. So the retry of the queue is not sufficient for this
   work. Keep a schedule that sends a drain job. The first job after the end of
   the delay delivers the work.
+- **An event that the codec cannot decode does not fail the job.** `PgOutbox`
+  holds back the event and reports it to `onUndecodableEvent`. The pass delivers
+  the other events, and the job completes. After you deploy a codec that decodes
+  the event, a later drain job delivers it. The schedule sends that job.
 - **The signal of the job ends the pass.** pg-boss aborts the signal when the
   job expires (`expireInSeconds`). It also aborts the signal when a shutdown
   uses up its grace time, and when the worker lost its claim on the job. A
@@ -234,7 +238,9 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-job-on-commit.test.ts`.
   transaction rolls back.
 - **A failed event needs a later job.** After a counted failure, the outbox
   holds back the event for its redelivery delay. If no commit follows, no job
-  arrives after that delay. Keep a schedule that sends a drain job as a net.
+  arrives after that delay. The same applies to an event that the codec cannot
+  decode, after the deployment of a newer codec. Keep a schedule that sends a
+  drain job as a net.
 - **One commit is one job.** Each job costs at least one read of the outbox.
   pg-boss deletes the completed jobs after `deleteAfterSeconds`.
 - **Keep the default `localConcurrency` of 1** for the worker of a dispatcher,

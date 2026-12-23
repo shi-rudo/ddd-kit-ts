@@ -388,8 +388,10 @@ field in it.
 
 First deploy the application that reads the new version. Then:
 
-- **`PgOutbox`** needs no other action. The next poll delivers the records in
-  their order.
+- **`PgOutbox`:** the next poll delivers the records in their order. If only drain
+  jobs start your polls, send one drain job after the deployment. The job of the
+  older worker completed, because a pass that finds only held records has no
+  work.
 - **An ordered pg-boss queue:** call `retry` with the id of the failed job. The
   later messages of the source follow. The dead letter queue keeps a copy of the
   job. Delete it, or send it back with `redrive`.

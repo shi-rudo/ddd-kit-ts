@@ -125,11 +125,6 @@ type ReadRows = (
 	held: HeldRows,
 ) => Promise<ReadonlyArray<OutboxRow>>;
 
-interface DecodedPage<Evt extends AnyDomainEvent> {
-	readonly records: ReadonlyArray<TrackedOutboxRecord<Evt>>;
-	readonly undecodable: ReadonlyArray<PgEventDecodeError>;
-}
-
 /**
  * The condition that leaves out the held events, and its values. It is empty
  * without a held event, so the planner sees the plain poll in the normal case.
@@ -322,18 +317,15 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		if (limit < 1) return [];
-		const { records, undecodable } =
-			this.leaseMs === undefined
-				? await this.readPending(limit, context)
-				: await this.claimPending(limit, this.leaseMs, context);
-		for (const error of undecodable) this.report(error);
-		return records;
+		return this.leaseMs === undefined
+			? this.readPending(limit, context)
+			: this.claimPending(limit, this.leaseMs, context);
 	}
 
 	private readPending(
 		limit: number,
 		context: ExecutionContext | undefined,
-	): Promise<DecodedPage<Evt>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
 		return this.decodedPage(limit, async (scanLimit, held) => {
 			const { condition, values } = withoutHeld(held, 2);
 			// statement_timestamp and not clock_timestamp: the clock moves between two
@@ -376,17 +368,23 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		limit: number,
 		leaseMs: number,
 		context: ExecutionContext | undefined,
-	): Promise<DecodedPage<Evt>> {
-		const claim = async (tx: PgQueryExecutor): Promise<DecodedPage<Evt>> => {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
+		// The statement timeout applies to each statement on its own.
+		const keepDeadline = async (tx: PgQueryExecutor) => {
+			if (context === undefined) return;
+			context.signal.throwIfAborted();
+			await setStatementDeadline(tx, context);
+		};
+		const claim = async (tx: PgQueryExecutor) => {
 			await tx.query(
 				`SELECT pg_advisory_xact_lock(${advisoryLockKey("ddd_kit_outbox")})`,
 			);
-			if (context !== undefined) await setStatementDeadline(tx, context);
-			const { records, undecodable } = await this.decodedPage(
-				limit,
-				(scanLimit, held) => lockClaimable(tx, scanLimit, held),
-			);
-			if (records.length === 0) return { records, undecodable };
+			const records = await this.decodedPage(limit, async (scanLimit, held) => {
+				await keepDeadline(tx);
+				return lockClaimable(tx, scanLimit, held);
+			});
+			if (records.length === 0) return records;
+			await keepDeadline(tx);
 			// clock_timestamp and not now: now is the start of the transaction, before
 			// the wait for the lock, and that wait would shorten the lease.
 			const { rows } = await tx.query<{
@@ -404,13 +402,10 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			const claimTokens = new Map(
 				rows.map((row) => [row.event_id, row.claim_count]),
 			);
-			return {
-				records: records.map((record) => ({
-					...record,
-					claimToken: claimTokens.get(record.dispatchId),
-				})),
-				undecodable,
-			};
+			return records.map((record) => ({
+				...record,
+				claimToken: claimTokens.get(record.dispatchId),
+			}));
 		};
 		return context === undefined
 			? this.claimScope.transactional(claim)
@@ -420,14 +415,14 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	/**
 	 * Reads again without the sources that it must hold back, until a page has
 	 * `limit` records or no event fails to decode. Each read doubles its size, so
-	 * a long run of unreadable events costs few reads.
+	 * a long run of unreadable events costs few reads. It reports each event when
+	 * it finds it, because a later read can fail and would then hide the report.
 	 */
 	private async decodedPage(
 		limit: number,
 		read: ReadRows,
-	): Promise<DecodedPage<Evt>> {
+	): Promise<ReadonlyArray<TrackedOutboxRecord<Evt>>> {
 		const held: OutboxRow[] = [];
-		const undecodable: PgEventDecodeError[] = [];
 		for (let scanLimit = limit; ; scanLimit *= 2) {
 			const records: TrackedOutboxRecord<Evt>[] = [];
 			// `read` leaves out the sources of the earlier rounds.
@@ -441,11 +436,11 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 					if (!(error instanceof PgEventDecodeError)) throw error;
 					held.push(row);
 					heldInThisRead.add(sourceKeyOf(row));
-					undecodable.push(error);
+					this.report(error);
 				}
 			}
 			if (records.length === limit || heldInThisRead.size === 0) {
-				return { records, undecodable };
+				return records;
 			}
 		}
 	}

@@ -396,7 +396,9 @@ a deployment and the steps before a rollback.
 option `codec` needs this option, because no other signal shows a held record. The
 dispatcher sees an empty outbox, and the attempt ceiling does not apply, because
 no delivery happens. Each poll that meets the record reports it again, so group
-your alerts by the `eventId`. To release the aggregate, do one of these two
+your alerts by the `eventId`. Each poll reads past every held record, so many held
+aggregates make a poll slow. With `claim`, the other dispatchers wait for that
+time. To release the aggregate, do one of these two
 actions:
 
 - Deploy a codec that decodes the event. The dispatchers then deliver the
