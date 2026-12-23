@@ -86,10 +86,11 @@ function validationErrorProjection(options: {
 }
 
 /**
- * Builds the kit's public-error catalog: one descriptor per public code
- * the kit itself can emit, ready for base-error's `project` / `localize`
+ * Builds the kit's public-error catalog: one descriptor per kit code that
+ * the client can act on, ready for base-error's `project` / `localize`
  * / `toProblem` pipeline, and the single source of truth behind
- * `toPublicErrorView`. Messages are client-safe and carry no occurrence
+ * `toPublicErrorView`. Every other kit code is a server fault and gives the
+ * `INTERNAL_ERROR` fallback. Messages are client-safe and carry no occurrence
  * data (no id, version, or technical detail).
  *
  * A FACTORY, deliberately not a shared instance: base-error's
@@ -162,6 +163,53 @@ export function createKitPublicErrors(options: KitPublicErrorsOptions = {}) {
 			status: 409,
 			userMessages: english(
 				"The resource changed after you read it. Reload it and decide again.",
+			),
+		})
+		.registerByCode("IDEMPOTENCY_IN_FLIGHT", {
+			publicCode: "IDEMPOTENCY_IN_FLIGHT",
+			status: 409,
+			retryable: true,
+			userMessages: english(
+				"An earlier request with this idempotency key is still in progress. Try again later with the same key.",
+			),
+		})
+		.registerByCode("IDEMPOTENCY_KEY_REUSE", {
+			publicCode: "IDEMPOTENCY_KEY_REUSE",
+			status: 422,
+			userMessages: english(
+				"This idempotency key was already used for a different request.",
+			),
+		})
+		.registerByCode("IDEMPOTENCY_CLAIM_LOST", {
+			publicCode: "IDEMPOTENCY_CLAIM_LOST",
+			// A server fault, as IDEMPOTENCY_RECONCILIATION_REQUIRED is, so the
+			// alerts must see a 5xx. The client still gets a code of its own,
+			// because a new key could run the command a second time.
+			status: 503,
+			retryable: true,
+			userMessages: english(
+				"The request could not be completed. Try again with the same idempotency key.",
+			),
+		})
+		.registerByCode("IDEMPOTENCY_RECONCILIATION_REQUIRED", {
+			publicCode: "IDEMPOTENCY_RECONCILIATION_REQUIRED",
+			status: 503,
+			userMessages: english(
+				"It is not yet known if an earlier request with this idempotency key took effect. Do not send the request with a new key.",
+			),
+		})
+		.registerByCode("INVALID_DOMAIN_TRANSITION", {
+			publicCode: "INVALID_DOMAIN_TRANSITION",
+			status: 409,
+			userMessages: english(
+				"This action is not possible in the current state of the resource.",
+			),
+		})
+		.registerByCode("DOMAIN_TRANSITION_GUARD_REJECTED", {
+			publicCode: "DOMAIN_TRANSITION_GUARD_REJECTED",
+			status: 409,
+			userMessages: english(
+				"The conditions for this action are not met in the current state of the resource.",
 			),
 		})
 		.registerByCode("INVALID_MONEY", {

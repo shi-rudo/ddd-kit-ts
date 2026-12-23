@@ -1,12 +1,25 @@
 import { ValidationError } from "@shirudo/base-error";
-import { LocalizedMessageSet, project } from "@shirudo/base-error/public-error";
+import {
+	LocalizedMessageSet,
+	project,
+	toProblem,
+} from "@shirudo/base-error/public-error";
 import { describe, expect, it } from "vite-plus/test";
+import {
+	DomainTransitionGuardRejectedError,
+	InvalidDomainTransitionError,
+} from "../../domain/state-machine/errors";
 import { moneyFromDto } from "../../domain/value-object/money/money";
 import {
 	AggregateNotFoundError,
 	ConcurrencyConflictError,
 	DomainError,
 	ExpectedVersionMismatchError,
+	IdempotencyClaimLostError,
+	IdempotencyInFlightError,
+	IdempotencyKeyReuseError,
+	IdempotencyReconciliationRequiredError,
+	type KitErrorCode,
 } from "../../errors/kit-errors";
 import { createKitPublicErrors } from "./kit-public-errors";
 import { toPublicErrorView } from "./public-error-view";
@@ -19,6 +32,185 @@ class OrderAlreadyShippedError extends DomainError<"ORDER_ALREADY_SHIPPED"> {
 		});
 	}
 }
+
+/**
+ * The status of each kit code. `undefined` means that the code falls back to
+ * INTERNAL_ERROR on purpose: the client cannot act on it.
+ */
+const STATUS_OF_KIT_CODE: Record<KitErrorCode, number | undefined> = {
+	ACKNOWLEDGED_RECORD_PENDING: undefined,
+	AGGREGATE_DELETED: undefined,
+	AGGREGATE_NOT_FOUND: 404,
+	AGGREGATE_TRACKING: undefined,
+	CHILD_ROW_COUNT_MISMATCH: undefined,
+	COMMIT_FAILED: undefined,
+	CONCURRENCY_CONFLICT: 409,
+	DIRECT_EVENT_RECORDING: undefined,
+	DIRECT_STATE_MUTATION: undefined,
+	DOMAIN_TRANSITION_GUARD_REJECTED: 409,
+	DUPLICATE_AGGREGATE: 409,
+	DUPLICATE_CHILD_ROW_KEY: undefined,
+	DUPLICATE_EVENT_ID: undefined,
+	DUPLICATE_HANDLER_REGISTRATION: undefined,
+	DUPLICATE_KIT_COPY: undefined,
+	ERROR_MAPPER_FAILED: undefined,
+	EVENT_AGGREGATE_IDENTITY_INVALID: undefined,
+	EVENT_BUS_CLOSED: undefined,
+	EVENT_COLLECTION_FAILED: undefined,
+	EVENT_ID_INVALID: undefined,
+	EVENT_ID_REQUIRED: undefined,
+	EVENT_OCCURRED_AT_INVALID: undefined,
+	EVENT_OCCURRED_AT_REQUIRED: undefined,
+	EVENT_PAYLOAD_INVALID: undefined,
+	EVENT_PAYLOAD_SCHEMA_ASYNC: undefined,
+	EVENT_SCHEMA_VERSION_INVALID: undefined,
+	EVENT_TYPE_INVALID: undefined,
+	EXPECTED_VERSION_MISMATCH: 409,
+	FOLD_RETURNED_NO_STATE: undefined,
+	FOREIGN_EVENT: undefined,
+	HAND_BUILT_EVENT: undefined,
+	IDEMPOTENCY_CLAIM_LOST: 503,
+	IDEMPOTENCY_COMPLETED_WITHOUT_CLAIM: undefined,
+	IDEMPOTENCY_IN_FLIGHT: 409,
+	IDEMPOTENCY_KEY_REUSE: 422,
+	IDEMPOTENCY_RECONCILIATION_REQUIRED: 503,
+	INVALID_CHILD_ROW_KEY: undefined,
+	INVALID_COMMAND_MESSAGE: undefined,
+	INVALID_DOMAIN_MACHINE_CONTEXT: undefined,
+	INVALID_DOMAIN_MACHINE_DEFINITION: undefined,
+	INVALID_DOMAIN_MACHINE_INPUT: undefined,
+	INVALID_DOMAIN_MACHINE_SNAPSHOT: undefined,
+	INVALID_DOMAIN_TRANSITION: 409,
+	INVALID_DOMAIN_TRANSITION_GUARD_RESULT: undefined,
+	INVALID_DOMAIN_TRANSITION_RESULT: undefined,
+	INVALID_EVENT_STREAM_PAGE: undefined,
+	INVALID_FLUSH_STATEMENT: undefined,
+	INVALID_INTEGRATION_MESSAGE: undefined,
+	INVALID_MONEY: 422,
+	INVALID_RELATIONAL_CHANGE_SET: undefined,
+	INVALID_RELATIONAL_ROWS: undefined,
+	INVALID_REPOSITORY_ADAPTER: undefined,
+	INVALID_REPOSITORY_DEFINITION: undefined,
+	INVALID_VERSION: undefined,
+	IN_MEMORY_CAPACITY_EXCEEDED: undefined,
+	MISATTRIBUTED_EVENT: undefined,
+	MISSING_ENTITY_ID: undefined,
+	MISSING_FOLD: undefined,
+	MISSING_HANDLER: undefined,
+	MISSING_REFERENCED_CHILD_ROW: undefined,
+	MONEY_CURRENCY_MISMATCH: 422,
+	MONEY_PRECISION_LOSS: 422,
+	MONEY_SCALE_MISMATCH: 422,
+	NESTED_UNIT_OF_WORK: undefined,
+	PENDING_EVENT_BATCH_MISMATCH: undefined,
+	PENDING_EVENT_LIMIT_EXCEEDED: undefined,
+	PROJECTION_GAP: undefined,
+	PROJECTION_IDENTITY_VIOLATION: undefined,
+	PROJECTION_ORDER_VIOLATION: undefined,
+	PROJECTION_RECEIPT_VIOLATION: undefined,
+	PROTOTYPE_POLLUTION: undefined,
+	PUBLISH_DEPTH_EXCEEDED: undefined,
+	REENTRANT_APPLY: undefined,
+	REENTRANT_DOMAIN_STATE_MACHINE_EVALUATION: undefined,
+	REENTRANT_EVENT_RECORDING: undefined,
+	REPLAY_REJECTED: undefined,
+	REPLAY_TARGET_MISMATCH: undefined,
+	REPOSITORY_ERROR_MAPPING_FAILED: undefined,
+	ROLLBACK_FAILED: undefined,
+	SNAPSHOT_CORRUPTED: undefined,
+	SNAPSHOT_SCHEMA_MISMATCH: undefined,
+	SNAPSHOT_TIME_INVALID: undefined,
+	SNAPSHOT_VERSION_NOT_RESTORED: undefined,
+	TRANSACTION_CLOSED: undefined,
+	UNKNOWN_CURRENCY: 422,
+	UNMANAGED_INSTANCE: undefined,
+	UNPROJECTABLE_EVENT: undefined,
+	UNREGISTERED_CHANGES: undefined,
+	UNREGISTERED_HANDLER: undefined,
+	UNREPLAYABLE_AGGREGATE: undefined,
+};
+
+describe("the public status of each kit code", () => {
+	it.each(Object.entries(STATUS_OF_KIT_CODE))("%s: %s", (code, status) => {
+		expect(createKitPublicErrors().transportFor(code)?.status).toBe(status);
+	});
+});
+
+describe("the public view of an outcome that the client can act on", () => {
+	const key = "secret-key";
+	const token = "secret-token";
+	const fingerprint = "secret-fingerprint";
+
+	it.each([
+		{
+			error: new IdempotencyInFlightError({ key }),
+			status: 409,
+			retryable: true,
+		},
+		{
+			error: new IdempotencyKeyReuseError({
+				key,
+				storedFingerprint: fingerprint,
+				receivedFingerprint: "secret-other",
+			}),
+			status: 422,
+			retryable: undefined,
+		},
+		{
+			error: new IdempotencyClaimLostError({ key, token }),
+			status: 503,
+			retryable: true,
+		},
+		{
+			error: new IdempotencyReconciliationRequiredError({
+				key,
+				fingerprint,
+				token,
+				expiredAt: "2026-01-01T00:00:00.000Z",
+			}),
+			status: 503,
+			retryable: undefined,
+		},
+		{
+			error: new InvalidDomainTransitionError("secret-state", "Cancel"),
+			status: 409,
+			retryable: undefined,
+		},
+		{
+			error: new DomainTransitionGuardRejectedError("secret-state", "Cancel"),
+			status: 409,
+			retryable: undefined,
+		},
+	])(
+		"answers $error.code with $status and no technical detail",
+		({ error, status, retryable }) => {
+			const catalog = createKitPublicErrors();
+
+			const view = toPublicErrorView(error, { catalog });
+			const problem = toProblem(catalog, view);
+
+			expect(view.code).toBe(error.code);
+			expect(view.retryable).toBe(retryable);
+			expect(problem.status).toBe(status);
+			expect(JSON.stringify(problem.body)).not.toContain("secret");
+		},
+	);
+
+	it("tells the client to keep the key while the outcome is unknown", () => {
+		const view = toPublicErrorView(
+			new IdempotencyReconciliationRequiredError({
+				key,
+				fingerprint,
+				token,
+				expiredAt: "2026-01-01T00:00:00.000Z",
+			}),
+		);
+
+		expect(view.message).toBe(
+			"It is not yet known if an earlier request with this idempotency key took effect. Do not send the request with a new key.",
+		);
+	});
+});
 
 describe("createKitPublicErrors catalog", () => {
 	const kitPublicErrors = createKitPublicErrors();

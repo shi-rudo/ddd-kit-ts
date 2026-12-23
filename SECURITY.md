@@ -41,8 +41,9 @@ only its two peer packages, `@shirudo/base-error` and `@shirudo/result`.
 Only the public error helpers write data for a client.
 
 - `toPublicErrorView` and a catalog from `createKitPublicErrors()` give
-  `code`, `message`, `locale`, `retryable` for `CONCURRENCY_CONFLICT`, and
-  `details.issues` for a validation error. The catalog messages are fixed
+  `code`, `message`, `locale`, `retryable` for `CONCURRENCY_CONFLICT`,
+  `IDEMPOTENCY_IN_FLIGHT`, and `IDEMPOTENCY_CLAIM_LOST`, and `details.issues`
+  for a validation error. The catalog messages are fixed
   English texts. They carry no id, no version, and no technical detail.
 - Every value without a catalog entry becomes `INTERNAL_ERROR`, and the
   wiring errors of the kit are such values. `toPublicErrorView` does not

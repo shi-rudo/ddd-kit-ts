@@ -999,6 +999,16 @@ immutable. Run one kit version per process during a cutover.
   message of each validation issue to `details.issues`.
 - `createKitPublicErrors()` maps `EXPECTED_VERSION_MISMATCH` to status 409
   without a retry hint.
+- `createKitPublicErrors()` maps six more kit codes, which gave
+  `INTERNAL_ERROR` with status 500 before. `IDEMPOTENCY_IN_FLIGHT`,
+  `INVALID_DOMAIN_TRANSITION`, and `DOMAIN_TRANSITION_GUARD_REJECTED` give 409.
+  `IDEMPOTENCY_KEY_REUSE` gives 422. `IDEMPOTENCY_CLAIM_LOST` and
+  `IDEMPOTENCY_RECONCILIATION_REQUIRED` give 503. `IDEMPOTENCY_IN_FLIGHT` and
+  `IDEMPOTENCY_CLAIM_LOST` carry `retryable: true`. If you registered one of
+  these codes yourself with `registerByCode`, remove that call: a second
+  registration of a code throws. The
+  [table of the public codes](docs/guide/result-vs-throw.md#public-error-views)
+  gives the reason for each status.
 
 #### Documentation and tooling
 

@@ -2239,3 +2239,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
     sure that each wrapper of a store forwards these methods.
   - A test that expects more than one delivery of a deadline with a
     permanent failure must change.
+- `createKitPublicErrors()` registers six more kit codes:
+  `IDEMPOTENCY_IN_FLIGHT`, `IDEMPOTENCY_KEY_REUSE`, `IDEMPOTENCY_CLAIM_LOST`,
+  `IDEMPOTENCY_RECONCILIATION_REQUIRED`, `INVALID_DOMAIN_TRANSITION`, and
+  `DOMAIN_TRANSITION_GUARD_REJECTED`. Before, they gave `INTERNAL_ERROR`.
+  Check these points:
+  - Remove your own `registerByCode` call for one of these codes. A second
+    registration throws when you build the catalog.
+  - A client or an alert that reads `INTERNAL_ERROR` or status 500 for these
+    cases must change. The [table of the public
+    codes](./result-vs-throw.md#public-error-views) gives each status.
