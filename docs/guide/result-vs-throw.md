@@ -431,6 +431,36 @@ localized client text. If your catalog or its messages fail, the view falls
 back to `INTERNAL_ERROR`. Pass `onCatalogError` to see that failure in your
 logs.
 
+The catalog of `createKitPublicErrors()` gives a status to each kit code that
+the client can act on:
+
+| Code | Status | `retryable` | Reason |
+| --- | --- | --- | --- |
+| `AGGREGATE_NOT_FOUND` | 404 | | The resource does not exist |
+| `CONCURRENCY_CONFLICT` | 409 | `true`, except for the reason `version_unchanged` | Another request changed the resource |
+| `EXPECTED_VERSION_MISMATCH` | 409 | | The client read an older version |
+| `DUPLICATE_AGGREGATE` | 409 | | The resource already exists |
+| `INVALID_DOMAIN_TRANSITION` | 409 | | The state has no transition for this action |
+| `DOMAIN_TRANSITION_GUARD_REJECTED` | 409 | | A guard rejected the action in this state |
+| `IDEMPOTENCY_IN_FLIGHT` | 409 | `true` | The first request with this key still runs |
+| `IDEMPOTENCY_KEY_REUSE` | 422 | | The key belongs to a different request |
+| `INVALID_MONEY`, `MONEY_*`, `UNKNOWN_CURRENCY` | 422 | | The amount is not valid |
+| `VALIDATION_FAILED` | 422 | | The submitted data is not valid |
+| `IDEMPOTENCY_CLAIM_LOST` | 503 | `true` | A second worker took the key over |
+| `IDEMPOTENCY_RECONCILIATION_REQUIRED` | 503 | | Nobody knows if the earlier request took effect |
+
+The two codes with status 503 are server faults, so your alerts must see them.
+They have a public code because the client must keep its key: a new key can run
+the command a second time.
+
+Each other kit code gives `INTERNAL_ERROR` with status 500: a wiring error,
+damaged data, or a failed commit. The client cannot act on it. This includes a
+`CommitError`, also if its cause has a public code. An `IdempotentUnitOfWork`
+that loses its lease before the commit rejects with such an error.
+
+Pass the same catalog to both functions to use the statuses:
+`toPublicErrorView(error, { catalog })` and `toProblem(catalog, view)`.
+
 For validation errors specifically, use the HTTP shortcut:
 
 ```ts

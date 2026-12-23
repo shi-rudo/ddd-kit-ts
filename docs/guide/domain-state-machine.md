@@ -656,6 +656,10 @@ Missing transitions and rejected guards are domain-rule violations:
 - `DomainTransitionGuardRejectedError extends DomainError`
 - a concrete `DomainError` returned by a guard is thrown unchanged
 
+`createKitPublicErrors()` maps the first two to HTTP 409, because the current
+state of the resource refuses the action. Register your own `DomainError` codes
+in the catalog.
+
 Broken definitions, invalid restored snapshots, malformed inputs, bad reducer
 results, and reentrant calls are wiring or reconstitution failures. They throw
 a `KitWiringError` with one of these codes:
