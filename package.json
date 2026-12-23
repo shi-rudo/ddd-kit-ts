@@ -50,6 +50,7 @@
 		"test:bun": "KIT_TEST_RUNTIME=bun bun --bun vitest run",
 		"test:edge-runtime": "pnpm build && node scripts/run-edge-runtime-smoke.mjs",
 		"test:pg": "pnpm --filter @shirudo/ddd-kit-pg test",
+		"test:pg:bun": "pnpm --filter @shirudo/ddd-kit-pg test:bun",
 		"audit:prod": "pnpm audit --prod",
 		"benchmark:aggregate-hot-path": "pnpm build && node --expose-gc benchmarks/aggregate-hot-path.mjs",
 		"benchmark:event-stamping": "pnpm build && node --expose-gc benchmarks/domain-event-stamping.mjs",

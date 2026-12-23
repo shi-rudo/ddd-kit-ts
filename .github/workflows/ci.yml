@@ -144,7 +144,20 @@ jobs:
           bun consumer.mts
 
   postgres-adapters:
+    # test/tested-versions.test.ts of the package prints the versions. It fails
+    # if the Bun entry runs its tests in Node, or if PostgreSQL has another
+    # major version than the entry names. pnpm needs Node in the Bun entry too.
+    name: postgres-adapters (${{ matrix.runtime }} ${{ matrix.runtime-version }}, PostgreSQL ${{ matrix.postgres }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runtime: node, runtime-version: "24", postgres: 18 }
+          - { runtime: node, runtime-version: "26", postgres: 18 }
+          - { runtime: bun, runtime-version: "1.5", postgres: 19 }
+    env:
+      KIT_POSTGRES_IMAGE: postgres:${{ matrix.postgres }}-alpine
     steps:
       - uses: actions/checkout@v7
 
@@ -154,11 +167,16 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ matrix.runtime == 'node' && matrix.runtime-version || '24' }}
           cache: pnpm
 
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.runtime == 'bun'
+        with:
+          bun-version: ${{ matrix.runtime-version }}.x
 
       # The package imports the kit from dist, like a consumer does.
       - name: Build the kit
@@ -168,14 +186,14 @@ jobs:
         run: pnpm --filter @shirudo/ddd-kit-pg typecheck
 
       - name: Contract suites against real PostgreSQL
-        run: pnpm test:pg
+        run: pnpm ${{ matrix.runtime == 'bun' && 'test:pg:bun' || 'test:pg' }}
 
       # The timeline tells a slow recovery from a container that failed.
       - name: Keep the timelines of the restart tests
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: postgres-restart-diagnostics
+          name: postgres-restart-diagnostics-${{ matrix.runtime }}-${{ matrix.runtime-version }}
           path: packages/ddd-kit-pg/test-diagnostics/
           if-no-files-found: ignore
 

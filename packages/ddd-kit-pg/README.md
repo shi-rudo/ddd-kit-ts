@@ -5,6 +5,14 @@ of the kit against a real database in CI.
 
 This package is not published yet.
 
+CI runs the whole suite in three configurations: Node 24 and Node 26 with
+PostgreSQL 18, and Bun 1.5 with PostgreSQL 19. To run the last one on your
+computer, use this command in the root of the repository:
+
+```sh
+KIT_POSTGRES_IMAGE=postgres:19-alpine pnpm test:pg:bun
+```
+
 ## The executor
 
 An adapter owns no connection. It runs its statements on a `PgQueryExecutor`, so
