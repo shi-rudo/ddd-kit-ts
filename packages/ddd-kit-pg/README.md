@@ -158,6 +158,8 @@ These rules make that possible:
   statements of your work. Set `retryLimit` and `retryDelay` so that the retries
   take longer than this time. The defaults of pg-boss are two retries without a
   delay, and they are used up before PostgreSQL frees the key.
+- A stable key protects your own database only. For an effect in a remote system,
+  see "An effect in a remote system" in the saga guide of the kit.
 - Run one poll loop per `PgDeadlineStore`. Two loops deliver a deadline two
   times. The key then keeps one effect, but the handler runs two times.
 

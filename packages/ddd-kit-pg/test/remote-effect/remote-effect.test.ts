@@ -1,0 +1,353 @@
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	inject,
+	it,
+} from "vite-plus/test";
+import { type IsolatedSchema, openIsolatedSchema } from "../isolated-schema";
+import {
+	type CommandMessageJob,
+	pgBossCommandTransport,
+} from "../pg-boss/pg-boss-command-transport";
+import { type RunningPgBoss, startPgBoss } from "../pg-boss/running-pg-boss";
+import { RecoveryDiagnostics } from "../recovery-diagnostics";
+import { WorkerProcess } from "../worker-process/worker-process";
+import type { HoldPoint } from "../worker-process/worker-protocol";
+import {
+	type FakePaymentProvider,
+	startFakePaymentProvider,
+} from "./fake-payment-provider";
+import { operationKeyOf, type PaymentId } from "./provider-payment";
+import {
+	PROVIDER_QUEUE,
+	type ProviderCommand,
+	ProviderPayments,
+} from "./provider-payments";
+
+const PAYMENT = "payment-1" as PaymentId;
+const PAYMENT_KEY = operationKeyOf(PAYMENT, "RequestPayment");
+const REFUND_KEY = operationKeyOf(PAYMENT, "RefundPayment");
+const LONG_EVIDENCE_MS = 3_600_000;
+
+describe("a remote effect of a worker that dies", { timeout: 60_000 }, () => {
+	let database: IsolatedSchema;
+	let running: RunningPgBoss;
+	let provider: FakePaymentProvider;
+	let payments: ProviderPayments;
+	let workers: WorkerProcess[];
+	let diagnostics: RecoveryDiagnostics;
+	let sessionsDuringRequests: { all: number; inTransaction: number }[];
+
+	beforeEach(async () => {
+		workers = [];
+		sessionsDuringRequests = [];
+		diagnostics = new RecoveryDiagnostics();
+		database = await openIsolatedSchema();
+		await database.applySql("event-stream.sql");
+		await database.applySql("command-outbox.sql");
+		running = await startPgBoss({
+			superviseIntervalSeconds: 1,
+			monitorIntervalSeconds: 1,
+		});
+		await running.boss.createQueue(PROVIDER_QUEUE, {
+			expireInSeconds: 2,
+			retryLimit: 30,
+			retryDelay: 1,
+		});
+		provider = await startFakePaymentProvider(async () => {
+			const { rows } = await database.pool.query(
+				`SELECT
+					count(*)::int AS all,
+					count(xact_start)::int AS "inTransaction"
+				FROM pg_stat_activity
+				WHERE application_name = $1`,
+				[`worker_${database.name}`],
+			);
+			sessionsDuringRequests.push(rows[0]);
+		});
+		payments = new ProviderPayments({
+			pool: database.pool,
+			transport: pgBossCommandTransport(running.boss),
+		});
+	});
+
+	afterEach(async ({ task }) => {
+		await Promise.all(workers.map((worker) => worker.kill()));
+		await diagnostics.writeTo(`${task.name.replaceAll(/\W+/g, "-")}.json`, {
+			state: task.result?.state,
+			requests: provider.requests,
+			effects: provider.effects,
+			reports: workers.map((worker) => worker.reports),
+		});
+		await provider.stop();
+		await running.teardown();
+		await database.teardown();
+	});
+
+	function startOperator({
+		hold,
+		evidenceMs = LONG_EVIDENCE_MS,
+	}: {
+		hold?: HoldPoint;
+		evidenceMs?: number;
+	} = {}): WorkerProcess {
+		const worker = new WorkerProcess({
+			role: "payment operator",
+			postgresUri: inject("postgresUri"),
+			schema: database.name,
+			bossSchema: running.schema,
+			providerUrl: provider.url,
+			evidenceMs,
+			...(hold && { hold }),
+		});
+		workers.push(worker);
+		return worker;
+	}
+
+	async function startHeldOperator(
+		hold: HoldPoint,
+		options: { evidenceMs?: number } = {},
+	): Promise<WorkerProcess> {
+		const worker = startOperator({ ...options, hold });
+		await diagnostics.waitFor(
+			`a worker holds ${hold.delivery} ${hold.at}`,
+			async () => worker.hasReported({ type: "holds" }),
+			Boolean,
+		);
+		return worker;
+	}
+
+	const untilPerformed = (worker: WorkerProcess, delivery: string) =>
+		diagnostics.waitFor(
+			`a worker performed ${delivery}`,
+			async () => worker.hasReported({ type: "performed", delivery }),
+			Boolean,
+		);
+
+	const progress = (operation: "RequestPayment" | "RefundPayment") =>
+		payments.change(PAYMENT, (payment) => payment.progressOf(operation));
+
+	/** What the endpoint for the notifications of the provider calls. */
+	const notify = (
+		operation: "RequestPayment" | "RefundPayment",
+		receiptId: string,
+	) =>
+		payments.change(PAYMENT, (payment) =>
+			payment.recordAcceptance(operation, receiptId),
+		);
+
+	const storedAcceptances = async (): Promise<string[]> =>
+		(
+			await database.pool.query(
+				`SELECT payload->>'receiptId' AS receipt
+				FROM ddd_kit_event_stream
+				WHERE event_type = 'OperationAccepted'
+				ORDER BY position`,
+			)
+		).rows.map(({ receipt }) => receipt);
+
+	/** Sends the stored command again, as a second delivery of the queue. */
+	async function sendCommandAgain(): Promise<void> {
+		const [job] =
+			await running.boss.findJobs<CommandMessageJob<ProviderCommand>>(
+				PROVIDER_QUEUE,
+			);
+		if (job === undefined) throw new Error("the queue holds no command");
+		await running.boss.send(PROVIDER_QUEUE, job.data);
+	}
+
+	describe.each([
+		{
+			operation: "RequestPayment",
+			key: PAYMENT_KEY,
+			issue: () => payments.request(PAYMENT, 4_200),
+			earlier: [],
+		},
+		{
+			operation: "RefundPayment",
+			key: REFUND_KEY,
+			issue: async () => {
+				await payments.request(PAYMENT, 4_200);
+				const worker = startOperator();
+				await untilPerformed(worker, PAYMENT_KEY);
+				await worker.kill();
+				await payments.change(PAYMENT, (payment) => payment.refund());
+			},
+			earlier: [PAYMENT_KEY],
+		},
+	] as const)("$operation", ({ operation, key, issue, earlier }) => {
+		it.each([
+			["before the request", 0],
+			["after the acceptance", 1],
+			["after the record", 1],
+		] as const)(
+			"has one effect when the worker dies %s",
+			async (at, effectsAtDeath) => {
+				await issue();
+				const worker = await startHeldOperator({ delivery: key, at });
+				expect(provider.effects).toHaveLength(earlier.length + effectsAtDeath);
+
+				await worker.kill();
+				await untilPerformed(startOperator(), key);
+
+				expect(provider.effects.map((effect) => effect.key)).toEqual([
+					...earlier,
+					key,
+				]);
+				expect(await progress(operation)).toEqual({
+					step: "accepted",
+					receiptId: provider.effects.at(-1)?.receiptId,
+				});
+			},
+		);
+
+		it("becomes unresolved, and sends nothing, when the provider forgot an effect that no worker recorded", async () => {
+			await issue();
+			const worker = await startHeldOperator({
+				delivery: key,
+				at: "after the acceptance",
+			});
+			await worker.kill();
+			provider.forget(key);
+
+			await untilPerformed(startOperator({ evidenceMs: 1 }), key);
+
+			expect(await progress(operation)).toEqual({ step: "unresolved" });
+			expect(provider.effects).toHaveLength(earlier.length + 1);
+			expect(
+				provider.requests.filter((request) => request === `send ${key}`),
+			).toHaveLength(1);
+		});
+	});
+
+	it("holds no transaction open while a request runs", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const worker = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "after the acceptance",
+		});
+		await worker.kill();
+
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+
+		expect(provider.requests).toEqual([
+			`send ${PAYMENT_KEY}`,
+			`find ${PAYMENT_KEY}`,
+		]);
+		expect(sessionsDuringRequests).toHaveLength(2);
+		for (const sessions of sessionsDuringRequests) {
+			expect(sessions.all).toBeGreaterThan(0);
+			expect(sessions.inTransaction).toBe(0);
+		}
+	});
+
+	it("has one effect when a suspended worker sends its request after its replacement", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const suspended = await startHeldOperator({
+			delivery: PAYMENT_KEY,
+			at: "before the request",
+		});
+		suspended.suspend();
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+
+		suspended.resume();
+		suspended.release();
+		await untilPerformed(suspended, PAYMENT_KEY);
+
+		expect(
+			provider.requests.filter((request) => request === `send ${PAYMENT_KEY}`),
+		).toHaveLength(2);
+		expect(provider.effects).toHaveLength(1);
+		expect(await storedAcceptances()).toEqual(["receipt-1"]);
+	});
+
+	it("asks the provider nothing for a second delivery of a finished command", async () => {
+		await payments.request(PAYMENT, 4_200);
+		const worker = startOperator();
+		await untilPerformed(worker, PAYMENT_KEY);
+		await worker.kill();
+		const requests = [...provider.requests];
+
+		await sendCommandAgain();
+		await untilPerformed(startOperator(), PAYMENT_KEY);
+
+		expect(provider.requests).toEqual(requests);
+		expect(await storedAcceptances()).toEqual(["receipt-1"]);
+	});
+
+	describe("a notification of the provider", () => {
+		it("is recorded one time when it comes before the record of the worker, and again after it", async () => {
+			await payments.request(PAYMENT, 4_200);
+			const worker = await startHeldOperator({
+				delivery: PAYMENT_KEY,
+				at: "after the acceptance",
+			});
+
+			await notify("RequestPayment", "receipt-1");
+			worker.release();
+			await untilPerformed(worker, PAYMENT_KEY);
+			await notify("RequestPayment", "receipt-1");
+
+			expect(await storedAcceptances()).toEqual(["receipt-1"]);
+			expect(await progress("RequestPayment")).toEqual({
+				step: "accepted",
+				receiptId: "receipt-1",
+			});
+		});
+
+		it("changes nothing when it comes late, after the refund", async () => {
+			await payments.request(PAYMENT, 4_200);
+			const worker = startOperator();
+			await untilPerformed(worker, PAYMENT_KEY);
+			await payments.change(PAYMENT, (payment) => payment.refund());
+			await untilPerformed(worker, REFUND_KEY);
+
+			await notify("RefundPayment", "receipt-2");
+			await notify("RequestPayment", "receipt-1");
+
+			expect(await storedAcceptances()).toEqual(["receipt-1", "receipt-2"]);
+			expect(provider.effects).toEqual([
+				{ key: PAYMENT_KEY, receiptId: "receipt-1" },
+				{ key: REFUND_KEY, receiptId: "receipt-2" },
+			]);
+		});
+
+		it("resolves an unresolved payment, which only then accepts a refund", async () => {
+			await payments.request(PAYMENT, 4_200);
+			const worker = await startHeldOperator({
+				delivery: PAYMENT_KEY,
+				at: "after the acceptance",
+			});
+			await worker.kill();
+			provider.forget(PAYMENT_KEY);
+			const replacement = startOperator({ evidenceMs: 1 });
+			await untilPerformed(replacement, PAYMENT_KEY);
+			const refund = () =>
+				payments.change(PAYMENT, (payment) => payment.refund());
+			await expect(refund()).rejects.toMatchObject({
+				code: "OPERATION_NOT_POSSIBLE",
+			});
+
+			await notify("RequestPayment", "receipt-1");
+			await refund();
+			await untilPerformed(replacement, REFUND_KEY);
+
+			expect(provider.effects.map(({ key }) => key)).toEqual([
+				PAYMENT_KEY,
+				REFUND_KEY,
+			]);
+		});
+
+		it("fails loudly when it names a second receipt for one operation", async () => {
+			await payments.request(PAYMENT, 4_200);
+			await untilPerformed(startOperator(), PAYMENT_KEY);
+
+			await expect(
+				notify("RequestPayment", "receipt-of-a-second-effect"),
+			).rejects.toMatchObject({ code: "SECOND_RECEIPT" });
+			expect(await storedAcceptances()).toEqual(["receipt-1"]);
+		});
+	});
+});

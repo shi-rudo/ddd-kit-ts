@@ -380,6 +380,75 @@ different failure. The process stream explains and replays decisions. The
 command outbox closes the commit-before-send window. The participant inbox
 absorbs duplicates after send and before acknowledgement.
 
+## An effect in a remote system
+
+The inbox protects writes to your own database. It cannot protect a payment at
+a provider. The provider can accept a request, and the worker can die before it
+stores the answer. The next delivery then does not know if the money moved.
+
+Three facts must be durable to answer that question:
+
+- **A key for the operation.** It comes from the payment and the operation, and
+  not from the delivery. Each attempt sends the same key, so the provider
+  recognizes a repeated request. The refund is an operation of its own and has
+  its own key.
+- **The start of the operation.** Commit it before the request leaves. A later
+  delivery then knows that a request can be on its way.
+- **The receipt.** Commit it after the answer. A finished operation sends
+  nothing again.
+
+Two short transactions surround the request. No transaction stays open while the
+request runs:
+
+<<< ../../packages/ddd-kit-pg/test/remote-effect/provider-payments.ts#perform-operation{ts}
+
+A delivery that finds a started operation asks the provider for its status
+first. The answer decides the next step:
+
+| The provider | Next step |
+| --- | --- |
+| Knows the key | Record the receipt |
+| Does not know the key, and surely still remembers each request | Send again with the same key |
+| Does not know the key, and can have forgotten it | Record `unresolved`, and send nothing |
+
+`unresolved` is a state, and not an error to retry. A second request could move
+the money a second time. Report this state to your operators. A late
+notification of the provider or a manual check ends it. A refund must wait until
+then, because nobody knows if there is a payment to compensate. In the checkout
+process, let `unresolved` lead to a step that waits for an operator.
+
+The payment is an ordinary aggregate, and so is the saga. The answer, the status
+lookup, and a notification call the same method, `recordAcceptance`. The same
+receipt changes nothing the second time, so their order does not matter. A
+different receipt for the same operation means a second effect, and the method
+throws.
+
+The kit and your application share this work:
+
+| Concern | Owner |
+| --- | --- |
+| Commit the state and the next command together | The kit: `UnitOfWork` and the command outbox |
+| Deliver the command again after a crash | The queue, for example pg-boss |
+| Let one of two concurrent writers win | The kit: the expected version, with `RetryingTransactionScope` |
+| The key, the start, the receipt, and `unresolved` | Your aggregate |
+| The request, its timeout, and the status lookup | Your adapter for the provider |
+| Recognize a repeated key, and for how long | The provider |
+| End an `unresolved` operation | Your operators |
+
+Know these limits:
+
+- **The provider must recognize the key.** If it does not, a repeated request
+  has a second effect. Then record `unresolved` for each started operation
+  without a receipt.
+- **`evidenceMs` needs a margin.** A worker can check the time, stop, and send
+  its request later. Subtract the timeout of a request and the difference
+  between the clocks. A worker that stops for longer than this margin can still
+  cause a second effect, unless the provider rejects an old request.
+
+Test file: `packages/ddd-kit-pg/test/remote-effect/remote-effect.test.ts`. It
+kills a worker process before the request, after the acceptance, and after the
+record, for the payment and for the refund.
+
 ## Timeouts are inputs
 
 A waiting saga needs a timeout input. Store the deadline in the transaction

@@ -1,7 +1,12 @@
 /** Where a worker holds its first delivery of `delivery` until a release. */
 export interface HoldPoint {
 	readonly delivery: string;
-	readonly at: "before the commit" | "after the commit";
+	readonly at:
+		| "before the commit"
+		| "after the commit"
+		| "before the request"
+		| "after the acceptance"
+		| "after the record";
 }
 
 interface WorkerSettings {
@@ -27,6 +32,13 @@ export type WorkerTask = WorkerSettings &
 				readonly failsHeldDelivery?: boolean;
 		  }
 		| { readonly role: "deadline poller" }
+		| {
+				/** Sends the operations of the payments to the provider. */
+				readonly role: "payment operator";
+				readonly bossSchema: string;
+				readonly providerUrl: string;
+				readonly evidenceMs: number;
+		  }
 	);
 
 /** What a worker tells the test. */
@@ -38,5 +50,6 @@ export type WorkerReport =
 			readonly delivery: string;
 			readonly replayed: boolean;
 	  }
+	| { readonly type: "performed"; readonly delivery: string }
 	| { readonly type: "delivery failed"; readonly message: string }
 	| { readonly type: "pass ended" };
