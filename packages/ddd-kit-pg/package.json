@@ -28,6 +28,7 @@
 	"scripts": {
 		"build": "vp pack",
 		"test": "vp test",
+		"test:bun": "KIT_TEST_RUNTIME=bun bun --bun vitest run",
 		"typecheck": "tsc -p tsconfig.json"
 	},
 	"license": "MIT",

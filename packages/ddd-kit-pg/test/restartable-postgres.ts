@@ -5,6 +5,7 @@ import {
 	type StartedPostgreSqlContainer,
 } from "@testcontainers/postgresql";
 import { getContainerRuntimeClient } from "testcontainers";
+import { POSTGRES_IMAGE } from "./postgres-image";
 
 export interface RestartablePostgres {
 	readonly uri: string;
@@ -66,7 +67,7 @@ export async function startRestartablePostgres(): Promise<RestartablePostgres> {
 
 /** Docker gives a started container a new random port, so this one is fixed. */
 async function startOnFixedPort(): Promise<StartedPostgreSqlContainer> {
-	return new PostgreSqlContainer("postgres:18-alpine")
+	return new PostgreSqlContainer(POSTGRES_IMAGE)
 		.withExposedPorts({ container: 5432, host: await freePort() })
 		.start();
 }

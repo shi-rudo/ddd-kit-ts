@@ -4,6 +4,10 @@ import type { WorkerReport, WorkerTask } from "./worker-protocol";
 
 const pathOf = (file: string) => fileURLToPath(new URL(file, import.meta.url));
 
+/** Bun runs TypeScript itself, and it has no `registerHooks`. */
+const TYPESCRIPT_LOADER =
+	"Bun" in globalThis ? [] : ["--import", pathOf("load-typescript.mjs")];
+
 /** A worker in an operating system process of its own. */
 export class WorkerProcess {
 	readonly reports: WorkerReport[] = [];
@@ -13,7 +17,7 @@ export class WorkerProcess {
 
 	constructor(task: WorkerTask) {
 		this.child = fork(pathOf("worker.ts"), [JSON.stringify(task)], {
-			execArgv: ["--import", pathOf("load-typescript.mjs")],
+			execArgv: TYPESCRIPT_LOADER,
 			stdio: ["ignore", "ignore", "pipe", "ipc"],
 		});
 		this.child.on("message", (report) =>
