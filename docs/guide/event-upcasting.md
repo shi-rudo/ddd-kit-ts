@@ -356,3 +356,72 @@ too opinionated for real event stores.
 
 Keep the seam at the adapter boundary. Read old events, turn them into the
 current event union, then hand them to the aggregate.
+
+## Deploy a new schema version
+
+During a deployment, an older and a newer application run at the same time. The
+older one cannot read a payload that only the newer one knows. So deploy the
+change in two steps:
+
+1. Deploy an application that reads both versions and still writes the old one.
+   Deploy it to each process that reads: the dispatchers, the consumers, the
+   deadline pollers, and each process that loads an aggregate from its events.
+2. When no older process runs, deploy the application that writes the new
+   version.
+
+If you skip step 1, this happens to a record that the older application cannot
+read:
+
+| Path | What you see | Other sources | Later records of the source |
+| --- | --- | --- | --- |
+| `PgOutbox` | Each poll of the older dispatcher fails with `PG_EVENT_DECODE_FAILED`, and it counts no attempt | Stop, until a newer dispatcher runs | Wait, and keep their order |
+| pg-boss, policy `key_strict_fifo` | A dead letter, if the classifier calls the version permanent, and a blocked key | Continue | Wait, and keep their order |
+| pg-boss, unordered queue | A dead letter, if the classifier calls the version permanent | Continue | Pass the unreadable message |
+| `PgDeadlineStore` | A counted failure for each delivery, then a dead letter | Continue | Not applicable |
+
+Reject an unknown version in each reader. A reader that ignores the version
+turns this visible failure into a wrong effect. An event and an integration
+message carry their version. A deadline payload does not, so put a version
+field in it.
+
+### Recover after the upgrade
+
+First deploy the application that reads the new version. Then:
+
+- **`PgOutbox`** needs no other action. The next poll delivers the records in
+  their order.
+- **An ordered pg-boss queue:** call `retry` with the id of the failed job. The
+  later messages of the source follow. The dead letter queue keeps a copy of the
+  job. Delete it, or send it back with `redrive`.
+- **An unordered pg-boss queue:** call `redrive` for the dead letter queue. The
+  message arrives after later messages of its source, so the consumer must accept
+  that order.
+- **`PgDeadlineStore`:** in one transaction, call `schedule` with the dead letter
+  and `markDelivered` with its `deliveryId`. If the address got a new pending
+  deadline in the meantime, `schedule` replaces it. Then only delete the dead
+  letter.
+
+A `redrive` gives the job a new id. So take the idempotency key from the message
+or from the business data, and not from the job. Each record then has one
+effect, also when you use `retry` and `redrive` for the same message.
+
+### Roll back
+
+You can roll back step 2 at any time, because the application of step 1 reads
+both versions.
+
+Do not roll back to an application that reads only the old version while a
+record of the new version exists. One such record stops a `PgOutbox` for each
+source, and no newer dispatcher runs that could deliver it. Before that rollback:
+
+1. Stop the processes that write the new version.
+2. Let the newer application drain the outbox, the queues, and the due
+   deadlines. Look at the dead letters too, because a later requeue brings them
+   back.
+3. For a deadline that is due later, schedule it again with the old payload.
+
+An event stream has no drain. When one event of the new version is in a stream,
+an older application cannot load that aggregate again. Then keep a version
+that reads both, and do not roll back past it.
+
+Test file: `packages/ddd-kit-pg/test/mixed-application-versions.test.ts`.
