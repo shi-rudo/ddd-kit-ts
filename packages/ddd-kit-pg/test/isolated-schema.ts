@@ -20,15 +20,12 @@ export interface IsolatedSchema {
  */
 export async function openIsolatedSchema({
 	defaultTransactionIsolation,
-	postgresUri = inject("postgresUri"),
 	...poolOptions
 }: Pick<PoolConfig, "max" | "query_timeout"> & {
 	/** The isolation level of a transaction that names none, as `repeatable read`. */
 	readonly defaultTransactionIsolation?: string;
-	/** Another PostgreSQL than the shared container. */
-	readonly postgresUri?: string;
 } = {}): Promise<IsolatedSchema> {
-	const connectionString = postgresUri;
+	const connectionString = inject("postgresUri");
 	const schema = `test_${randomUUID().replaceAll("-", "")}`;
 	const admin = new Pool({ connectionString, max: 1 });
 	await admin.query(`CREATE SCHEMA ${schema}`);
