@@ -283,6 +283,28 @@ describe("PgOutbox", () => {
 			await teardown();
 		});
 
+		it("is reported to options that are a class instance, on that instance", async () => {
+			const { database, scope, teardown } = await openOutbox();
+			class AlertingOptions {
+				readonly pool = database.pool;
+				readonly codec = codecWithout("a-1");
+				readonly reported: string[] = [];
+				onUndecodableEvent({ eventId }: PgEventDecodeError): void {
+					this.reported.push(eventId);
+				}
+			}
+			const options = new AlertingOptions();
+			const outbox = new PgOutbox<ThingHappened>(options);
+			await scope.transactional((tx) =>
+				outbox.add([candidate(eventNamed("a-1"), 1, "a")], tx),
+			);
+
+			await outbox.getPending(10);
+
+			expect(options.reported).toEqual(["a-1"]);
+			await teardown();
+		});
+
 		it.each([
 			[
 				"throws",

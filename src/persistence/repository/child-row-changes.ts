@@ -1,3 +1,4 @@
+import { boundMember } from "../../internal/member-function";
 import { deepEqual } from "../../internal/structural/deep-equal";
 import {
 	type ChildRowKey,
@@ -73,7 +74,7 @@ export interface ChildRowChanges<TRow> {
 export function childRowChanges<TRow>(
 	options: ChildRowChangesOptions<TRow>,
 ): ChildRowChanges<TRow> {
-	const equals = options.equals ?? deepEqual;
+	const equals = boundMember(options, "equals") ?? deepEqual;
 	const baselineRows = rowsByKey(options, "baseline", options.baseline ?? []);
 	const currentRows = rowsByKey(options, "current", options.current);
 

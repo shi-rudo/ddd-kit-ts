@@ -6,6 +6,7 @@ import {
 	ConcurrencyConflictError,
 	DuplicateAggregateError,
 } from "../../errors/kit-errors";
+import { boundMember } from "../../internal/member-function";
 import {
 	type FlushStatementReason,
 	invalidFlushStatementError,
@@ -170,7 +171,8 @@ function insertWriter<
 >(
 	statements: VersionedFlushStatements<TCtx, TAggregate, TChangeSet>,
 ): IntentWriter<TAggregate, TChangeSet, TCtx> {
-	const { insert, isDuplicate } = statements;
+	const insert = boundMember(statements, "insert");
+	const isDuplicate = boundMember(statements, "isDuplicate");
 
 	return async (transaction, write) => {
 		try {
@@ -256,7 +258,7 @@ function versionedWriter<
 		| undefined,
 	intent: "update" | "remove",
 ): IntentWriter<TAggregate, TChangeSet, TCtx> {
-	const statement = versionedWrites?.[intent];
+	const statement = versionedWrites && boundMember(versionedWrites, intent);
 	if (versionedWrites === undefined || statement === undefined) {
 		return async (_transaction, write) => {
 			throw invalidFlushStatementError({
@@ -269,7 +271,7 @@ function versionedWriter<
 	return compareAndSetWriter({
 		intent,
 		statement,
-		currentVersion: versionedWrites.currentVersion,
+		currentVersion: boundMember(versionedWrites, "currentVersion"),
 	});
 }
 
@@ -317,8 +319,8 @@ export function versionedLock<
 	return compareAndSetWriter({
 		intent: "remove",
 		statementName: "lock",
-		statement: options.lock,
-		currentVersion: options.currentVersion,
+		statement: boundMember(options, "lock"),
+		currentVersion: boundMember(options, "currentVersion"),
 	});
 }
 

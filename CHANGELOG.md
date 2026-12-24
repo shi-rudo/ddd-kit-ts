@@ -1130,6 +1130,18 @@ immutable. Run one kit version per process during a cutover.
   batch entry that is not an object, for example `null`, rejects too. Before,
   the store dropped the prototype of a class instance, ran accessors, and
   could keep part of a failed batch.
+- The options and dependencies of the kit can be a class instance with
+  methods. Before, the kit called many of these methods without the instance
+  as `this`, and the failure was often silent. A `RetryPolicy` with an
+  `isRetryable` method never retried, and its `onRetry` method saw no retry.
+  The `onPersisted`, `onPersistError`, and `onPublishError` methods of a
+  `UnitOfWork` or a `withIdempotentCommit` stayed silent or were lost. The
+  fix also covers `OutboxDispatcher`, `DeadlineProcessor`, `CommandBus`,
+  `QueryBus`, `createDomainEventFactory`, `createMoneyFactory`,
+  `projectionFromHandlers`, `childRowChanges`, `versionedFlush`,
+  `relationalPersistence`, and the clocks of the in-memory stores.
+  `defineRepository` still needs a plain object literal, and it throws for a
+  class instance.
 - `UnitOfWork` and `IdempotentUnitOfWork` accept a new `run()` on the same
   instance as soon as the transaction of the earlier run ended. Before, the
   instance stayed blocked while `onPersisted` and the event bus ran. An event

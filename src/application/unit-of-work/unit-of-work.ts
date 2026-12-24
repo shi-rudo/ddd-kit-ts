@@ -18,7 +18,7 @@ import {
 	commitOutcomeOf,
 	type TransactionScope,
 } from "../../persistence/repository/scope";
-import { withCheckedCommit } from "../cqrs/handler";
+import { copyCommitDeps, withCheckedCommit } from "../cqrs/handler";
 import {
 	CommitError,
 	invalidRepositoryDefinitionError,
@@ -837,16 +837,10 @@ export class UnitOfWorkRunner<
 		try {
 			return await withCheckedCommit<Evt, TOut, TCtx>(
 				{
-					outbox: this.deps.outbox,
-					bus: this.deps.bus,
+					...copyCommitDeps(this.deps),
 					scope: this.markActiveDuring(scope),
-					onPublishError: this.deps.onPublishError,
-					onPersisted: this.deps.onPersisted,
-					onPersistError: this.deps.onPersistError,
-					postCommitTimeoutMs: this.deps.postCommitTimeoutMs,
 					signal: options?.signal,
 					publishChain: options?.publishChain,
-					eventStampFactory: this.deps.eventStampFactory,
 					stampOptions: options?.stampOptions,
 				},
 				async (tx, registration, stamp) => {

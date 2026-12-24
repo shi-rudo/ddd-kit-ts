@@ -215,7 +215,8 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		this.codec = options.codec;
-		this.onUndecodableEvent = options.onUndecodableEvent;
+		// The options can be a class instance, and its method needs it as `this`.
+		this.onUndecodableEvent = options.onUndecodableEvent?.bind(options);
 	}
 
 	async add(

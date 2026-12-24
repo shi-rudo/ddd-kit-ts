@@ -9,6 +9,7 @@ import {
 	InMemoryCapacityExceededError,
 	type KitWiringError,
 } from "../../errors/kit-errors";
+import { boundMember } from "../../internal/member-function";
 import {
 	assertNonNegativeFinite,
 	assertPositiveInteger,
@@ -268,7 +269,8 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		}
 		this.maxRecords = options?.maxRecords;
 		this.maxSources = options?.maxSources;
-		this.clock = options?.clock ?? (() => new Date());
+		this.clock =
+			(options && boundMember(options, "clock")) ?? (() => new Date());
 	}
 
 	async add(events: ReadonlyArray<EventCommitCandidate<Evt>>): Promise<void> {

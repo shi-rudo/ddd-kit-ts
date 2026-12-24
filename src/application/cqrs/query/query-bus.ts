@@ -1,4 +1,5 @@
 import { ok, type Result } from "@shirudo/result";
+import { boundMember } from "../../../internal/member-function";
 import {
 	type ExpectedErrorMapper,
 	handlerOrThrow,
@@ -163,7 +164,7 @@ export class QueryBus<TMap extends object = Record<string, unknown>, E = string>
 	private readonly mapExpectedError: ExpectedErrorMapper<E> | undefined;
 
 	constructor(options?: QueryBusOptions<E>) {
-		this.mapExpectedError = options?.mapExpectedError;
+		this.mapExpectedError = options && boundMember(options, "mapExpectedError");
 	}
 
 	register<

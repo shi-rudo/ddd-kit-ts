@@ -1,4 +1,5 @@
 import type { Result } from "@shirudo/result";
+import { boundMember } from "../../../internal/member-function";
 import {
 	type ExpectedErrorMapper,
 	handlerOrThrow,
@@ -151,7 +152,7 @@ export class CommandBus<
 	private readonly mapExpectedError: ExpectedErrorMapper<E> | undefined;
 
 	constructor(options?: CommandBusOptions<E>) {
-		this.mapExpectedError = options?.mapExpectedError;
+		this.mapExpectedError = options && boundMember(options, "mapExpectedError");
 	}
 
 	register<

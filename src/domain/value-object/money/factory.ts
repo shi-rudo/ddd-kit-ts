@@ -1,3 +1,4 @@
+import { boundMember } from "../../../internal/member-function";
 import { UnknownCurrencyError } from "./errors";
 import {
 	assertValidScale,
@@ -58,7 +59,7 @@ export interface CreateMoneyFactoryOptions {
 export function createMoneyFactory(
 	options: CreateMoneyFactoryOptions,
 ): MoneyFactory {
-	const { scaleFor } = options;
+	const scaleFor = boundMember(options, "scaleFor");
 	const scaleOf = (currency: CurrencyCode): number => {
 		const scale = scaleFor(currency);
 		if (scale === undefined) throw new UnknownCurrencyError(currency);

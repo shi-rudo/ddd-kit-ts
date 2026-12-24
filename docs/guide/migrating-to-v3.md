@@ -2259,3 +2259,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   run, the next `run()` of the caller throws `NESTED_UNIT_OF_WORK`. Before,
   that `run()` succeeded. If a workaround already repeats the write of the
   handler, remove the workaround.
+- The kit calls the methods of an options object or a dependency object on
+  that object. Before, a class instance lost its `this`, often without an
+  error. Search for a `RetryPolicy`, a `UnitOfWorkDeps`, or other kit options
+  that you implement as a class. A retry, an observer, or a classifier that
+  had no effect now runs.

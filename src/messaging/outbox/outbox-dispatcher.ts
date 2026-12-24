@@ -21,6 +21,7 @@ import {
 	type DeliveryFailureAssessment,
 	type DeliveryFailureClassifier,
 } from "../../internal/delivery-failure";
+import { boundMember } from "../../internal/member-function";
 import {
 	captureObserverFunctions,
 	reportToObserver,
@@ -423,7 +424,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		this.trackingOutbox = trackingViewOf(options.outbox);
 		this.usesDispatchTracking = this.trackingOutbox !== undefined;
 		this.sink = options.sink;
-		this.classifyFailure = options.classifyFailure;
+		this.classifyFailure = boundMember(options, "classifyFailure");
 		this.deliveryTimeoutMs =
 			options.deliveryTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS;
 		this.storageTimeoutMs =
