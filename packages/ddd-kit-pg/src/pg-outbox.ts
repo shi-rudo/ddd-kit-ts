@@ -18,7 +18,7 @@ import {
 	admitToEventSource,
 	type EventSourceTables,
 } from "./event-source-head";
-import { replaceNulBytes } from "./nul-byte";
+import { lastErrorColumn } from "./last-error-column";
 import { PgEventDecodeError } from "./pg-errors";
 import type { PgEventCodec } from "./pg-event-codec";
 import {
@@ -518,7 +518,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				UPDATE ddd_kit_outbox
 				SET
 					attempts = attempts + 1,
-					last_error = $2,
+					last_error = coalesce($2, last_error),
 					status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END,
 					claimed_until = NULL,
 					deliverable_at = CASE
@@ -535,7 +535,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			FROM failed AS outbox`,
 			[
 				dispatchId,
-				lastErrorOf(failure),
+				lastErrorColumn(failure.error),
 				this.maxDeliveryAttempts,
 				claimToken ?? null,
 				redeliveryDelayMs,
@@ -560,7 +560,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 				UPDATE ddd_kit_outbox
 				SET
 					attempts = attempts + 1,
-					last_error = $2,
+					last_error = coalesce($2, last_error),
 					status = 'dead',
 					claimed_until = NULL,
 					deliverable_at = NULL
@@ -571,7 +571,12 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			)
 			SELECT ${OUTBOX_COLUMNS}
 			FROM moved AS outbox`,
-			[dispatchId, lastErrorOf(failure), claimToken ?? null],
+			[
+				dispatchId,
+				// A caller without types can pass no failure at all.
+				lastErrorColumn((failure as typeof failure | undefined)?.error),
+				claimToken ?? null,
+			],
 			context,
 		);
 		const row = rows[0];
@@ -841,17 +846,6 @@ type FailedDeliveryCall =
 	| "failure report"
 	| "postponement"
 	| "move to the dead letters";
-
-/** Returns the text that the table keeps as the last error of a record. */
-function lastErrorOf(
-	// A caller without types can pass no failure at all.
-	failure: Pick<FailedOutboxDelivery, "error"> | undefined,
-): string {
-	const error = failure?.error;
-	return replaceNulBytes(
-		error instanceof Error ? error.message : String(error ?? "unknown"),
-	);
-}
 
 /**
  * Returns the redelivery delay of a failure report or of a postponement.

@@ -163,6 +163,21 @@ export async function assertClassInstanceRejected(
 	);
 }
 
+/** A failed delivery, and the last error that a dead letter keeps for it. */
+export function namedDeliveryError(): {
+	readonly error: Error;
+	readonly lastError: string;
+} {
+	const error = new Error("the broker is down");
+	error.name = "BROKER_UNAVAILABLE";
+	return { error, lastError: "BROKER_UNAVAILABLE: the broker is down" };
+}
+
+/** A thrown value for which `String(value)` throws. */
+export function errorWithoutText(): object {
+	return Object.create(null);
+}
+
 /**
  * Default bound for the overlapping `run` calls of the contract suites, in
  * milliseconds. On an environment that gives each `run` call its own

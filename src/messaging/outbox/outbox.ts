@@ -9,6 +9,7 @@ import {
 	InMemoryCapacityExceededError,
 	type KitWiringError,
 } from "../../errors/kit-errors";
+import { lastErrorText } from "../../internal/last-error-text";
 import { boundMember } from "../../internal/member-function";
 import {
 	assertNonNegativeFinite,
@@ -960,6 +961,7 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 				attempts: 0,
 				postponements: 0,
 				deliverableAt: undefined,
+				lastError: undefined,
 			});
 			moved = true;
 		}
@@ -978,8 +980,7 @@ function countFailedDelivery<Evt extends AnyDomainEvent>(
 	error: unknown,
 ): void {
 	record.attempts += 1;
-	record.lastError =
-		error instanceof Error ? error.message : String(error ?? "unknown");
+	record.lastError = lastErrorText(error) ?? record.lastError;
 }
 
 /** The public view of a dead letter, without the bookkeeping of the adapter. */

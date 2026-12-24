@@ -308,6 +308,9 @@ idempotent; the idempotency store with the `deliveryId` as the key is the
 ready-made answer, and if the handler feeds a saga, the saga's own inbox
 already covers it.
 
+Each dead letter has the last reported error in `lastError`, as the name and the
+message of the error. The outbox keeps the same text (`lastErrorText`).
+
 `deadLetters()` is the set to wire into durable alerting. A growing dead-letter
 set means processes that stopped waking up. The required `onDeadLetter`
 observer gives an immediate signal from the exact ceiling-crossing

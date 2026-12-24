@@ -2286,3 +2286,15 @@ The root entry no longer exports `capturePersistenceBaseline`,
   suite checks the rule. `InMemoryDeadlineStore` kept such a deadline without
   an error before and never returned it. So a test that schedules with a wrong
   date calculation can now fail.
+- An outbox and a deadline store keep the text of `lastErrorText(error)` as
+  `lastError`: the name and the message of the error. `InMemoryOutbox` kept the
+  message only. Make these changes:
+  - Search for an alert, a query, or a test that compares the `lastError` of an
+    outbox record. The text `boom` is now `Error: boom`, and the text `unknown`
+    is gone: a dead letter without a reported error has no `lastError`.
+  - In a custom `DispatchTrackingOutbox` or `DeadlineStore`, store
+    `lastErrorText(error)`. If it returns `undefined`, keep the stored text, for
+    example with `last_error = coalesce($2, last_error)`. In
+    `requeueDeadLetters`, clear the text.
+
+  The two contract suites have a test for each rule.

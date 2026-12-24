@@ -52,7 +52,7 @@ export interface DeadLetterRecord<Evt extends AnyDomainEvent>
 	dispatchId: string;
 	/** Failed delivery attempts when the record was dead-lettered. */
 	attempts: number;
-	/** Human-readable rendering of the last delivery error, if recorded. */
+	/** The text of the last reported error (see {@link FailedOutboxDelivery.error}), if any. */
 	lastError?: string;
 }
 
@@ -222,7 +222,11 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
  * {@link DispatchTrackingOutbox.markFailed}.
  */
 export interface FailedOutboxDelivery {
-	/** The outbox keeps a text form of it as the last error of the record. */
+	/**
+	 * The outbox keeps the text that `lastErrorText` returns for it as the last
+	 * error of the record. A report without an error keeps the earlier text. A
+	 * requeue clears the text.
+	 */
 	readonly error?: unknown;
 
 	/**

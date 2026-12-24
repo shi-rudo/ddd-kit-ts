@@ -6,7 +6,7 @@ import {
 	type DueDeadline,
 	type ExecutionContext,
 } from "@shirudo/ddd-kit";
-import { replaceNulBytes } from "./nul-byte";
+import { lastErrorColumn } from "./last-error-column";
 import type { PgQueryExecutor } from "./pg-query-executor";
 
 const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
@@ -157,7 +157,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
 			WHERE delivery_id = $1 AND status = 'pending'
 			RETURNING ${DEADLINE_COLUMNS}, status`,
-			[deliveryId, lastErrorOf(error), this.maxDeliveryAttempts],
+			[deliveryId, lastErrorColumn(error), this.maxDeliveryAttempts],
 			context,
 		);
 		const row = rows[0];
@@ -178,7 +178,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				status = 'dead'
 			WHERE delivery_id = $1 AND status = 'pending'
 			RETURNING ${DEADLINE_COLUMNS}`,
-			[deliveryId, lastErrorOf(error)],
+			[deliveryId, lastErrorColumn(error)],
 			context,
 		);
 		const row = rows[0];
@@ -212,15 +212,6 @@ export class PgDeadlineStore<TPayload = unknown>
 		);
 		return rows.map((row) => toDeadLetter<TPayload>(row));
 	}
-}
-
-/**
- * Returns the text that the table keeps as the last error of a deadline, or
- * `null` when the call has no error. The statement then keeps the text of an
- * earlier call.
- */
-function lastErrorOf(error: unknown): string | null {
-	return error === undefined ? null : replaceNulBytes(String(error));
 }
 
 function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {

@@ -1242,6 +1242,15 @@ immutable. Run one kit version per process during a cutover.
   deadline, and no poll ever returned it. The port states this rule for every
   adapter, and the deadline contract suite checks it. The new export
   `assertValidDueAt` is the check for an adapter of your own.
+- `InMemoryOutbox` and `InMemoryDeadlineStore` keep the same text as the last
+  error of a failed delivery: the name and the message, for example
+  `Error: boom`. Before, the outbox kept the message only. A report without an
+  error now keeps the earlier text in the outbox too, and it no longer writes
+  `unknown`. `InMemoryOutbox.requeueDeadLetters` clears the text. A thrown
+  value that `String()` cannot convert now counts as a failed attempt. Before,
+  the store threw, counted nothing, and the delivery repeated without end. The
+  new export `lastErrorText` is the rule for an adapter of your own, and the
+  two contract suites check it.
 
 ## [2.2.0] - 2026-07-04
 

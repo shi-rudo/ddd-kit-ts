@@ -1,4 +1,5 @@
 import { InMemoryCapacityExceededError } from "../../../errors/kit-errors";
+import { lastErrorText } from "../../../internal/last-error-text";
 import { copyPlainData } from "../../../internal/structural/plain-data";
 import {
 	assertPositiveInteger,
@@ -299,8 +300,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 			this.committedVersionByDeliveryId(deliveryId);
 		if (deadline === undefined) return undefined;
 		deadline.attempts += 1;
-		// A call without an error must not erase an earlier recorded reason.
-		if (error !== undefined) deadline.lastError = String(error);
+		deadline.lastError = lastErrorText(error) ?? deadline.lastError;
 		return deadline;
 	}
 

@@ -258,6 +258,7 @@ const INDEX_SURFACE = [
 	"isInfrastructureErrorLike",
 	"isPositionAfter",
 	"isWiringErrorLike",
+	"lastErrorText",
 	"mergeMetadata",
 	"nearestRetryableMarker",
 	"outboxWriterAcceptingEventLoss",

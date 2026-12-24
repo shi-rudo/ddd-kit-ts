@@ -26,7 +26,7 @@ export interface DueDeadline<TPayload = unknown> {
 /** A deadline of the dead-letter set; see {@link DeadlineStore.deadLetters}. */
 export interface DeadLetterDeadline<TPayload = unknown>
 	extends DueDeadline<TPayload> {
-	/** Human-readable rendering of the last delivery error, if recorded. */
+	/** The text of the last reported error (see `markFailed`), if any. */
 	readonly lastError?: string;
 }
 
@@ -164,6 +164,8 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * increments its `attempts` and, once the store's ceiling is
 	 * reached, moves it to the dead-letter set that `due` no longer
 	 * returns. A no-op for unknown, delivered, or replaced ids.
+	 * The store keeps the text that `lastErrorText` returns for `error` as
+	 * the last error. A call without an error keeps the earlier text.
 	 * Returns the exact dead-letter record only on the call that performs
 	 * that transition; retries below the ceiling and no-ops return
 	 * `undefined`. A late completion may count that original delivery attempt; it
