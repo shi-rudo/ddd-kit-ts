@@ -39,7 +39,7 @@ export type VersionedWrite<
  *
  * A definition that updates or removes carries `currentVersion`. A definition
  * that never does, for example an append-only one, carries `insert` and
- * `isDuplicate` only.
+ * `isDuplicateIdentity` only.
  *
  * {@link versionedFlush} reads every statement once, when it builds the flush.
  * A statements object that changes later has no effect.
@@ -58,12 +58,17 @@ export type VersionedFlushStatements<
 		write: AggregatePersistenceWrite<TAggregate, TChangeSet>,
 	) => void | Promise<void>;
 	/**
-	 * Tells whether an error from `insert` is the store's unique-violation
-	 * signal. The helper then raises {@link DuplicateAggregateError} with the
-	 * error as cause. Every other error propagates unchanged. It classifies
+	 * Tells whether an error from `insert` says that the identity of the
+	 * aggregate already exists. The helper then raises
+	 * {@link DuplicateAggregateError} with the error as cause. It classifies
 	 * errors of `insert` only.
+	 *
+	 * Return `false` for a unique violation of a business key, for example an
+	 * email address: no aggregate with this identity exists. That error, like
+	 * every other one, propagates unchanged to `mapError`. So check the
+	 * constraint, not only the unique-violation code of the driver.
 	 */
-	readonly isDuplicate: (error: unknown) => boolean;
+	readonly isDuplicateIdentity: (error: unknown) => boolean;
 } & (
 	| {
 			/**
@@ -119,7 +124,7 @@ type VersionedWriteStatements<
  * Builds the `flush` of a repository definition from store statements and
  * owns the error branches of the optimistic-concurrency contract.
  *
- * An `add` runs `insert`; a unique violation becomes
+ * An `add` runs `insert`; an identity that already exists becomes
  * {@link DuplicateAggregateError}. An `update` or `remove` runs the matching
  * statement. Zero matched rows becomes {@link ConcurrencyConflictError}, whose
  * reason names what the version read found. A stale update never becomes an
@@ -127,7 +132,7 @@ type VersionedWriteStatements<
  *
  * A defect in the statements becomes `INVALID_FLUSH_STATEMENT`: an
  * absent statement, a statement that returns no row count, and an
- * `isDuplicate` that throws. Statements that update or remove without
+ * `isDuplicateIdentity` that throws. Statements that update or remove without
  * `currentVersion` fail here, when the flush is built.
  */
 export function versionedFlush<
@@ -172,15 +177,15 @@ function insertWriter<
 	statements: VersionedFlushStatements<TCtx, TAggregate, TChangeSet>,
 ): IntentWriter<TAggregate, TChangeSet, TCtx> {
 	const insert = boundMember(statements, "insert");
-	const isDuplicate = boundMember(statements, "isDuplicate");
+	const isDuplicateIdentity = boundMember(statements, "isDuplicateIdentity");
 
 	return async (transaction, write) => {
 		try {
 			await insert(transaction, write);
 		} catch (error) {
-			let duplicate: boolean;
+			let duplicateIdentity: boolean;
 			try {
-				duplicate = isDuplicate(error);
+				duplicateIdentity = isDuplicateIdentity(error);
 			} catch (classifierCause) {
 				throw invalidFlushStatementError({
 					identity: write.aggregateIdentity,
@@ -190,7 +195,7 @@ function insertWriter<
 					classifierCause,
 				});
 			}
-			if (!duplicate) throw error;
+			if (!duplicateIdentity) throw error;
 			throw new DuplicateAggregateError({
 				identity: write.aggregateIdentity,
 				cause: error,

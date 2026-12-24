@@ -46,7 +46,12 @@ import { serializedCalls } from "./serialized-calls";
  */
 
 type OrderId = Id<"ContractOrderId">;
-type OrderState = { name: string; items: string[] };
+type OrderState = {
+	/** The business key. It is unique across all orders. */
+	orderNumber: string;
+	name: string;
+	items: string[];
+};
 type OrderEvent =
 	| DomainEvent<"OrderRenamed", { name: string }>
 	| DomainEvent<"ItemAdded", { item: string }>;
@@ -65,8 +70,8 @@ class ContractOrder extends StateStoredAggregate<
 		super(id, state);
 	}
 
-	static create(id: OrderId): ContractOrder {
-		return new ContractOrder(id, { name: "initial", items: [] });
+	static create(id: OrderId, orderNumber: string): ContractOrder {
+		return new ContractOrder(id, { orderNumber, name: "initial", items: [] });
 	}
 
 	static reconstitute(
@@ -77,6 +82,10 @@ class ContractOrder extends StateStoredAggregate<
 		const order = new ContractOrder(id, state);
 		order.markReconstituted(version);
 		return order;
+	}
+
+	get orderNumber(): string {
+		return this.state.orderNumber;
 	}
 
 	get name(): string {
@@ -112,7 +121,11 @@ type RowChange = Readonly<Row> | undefined;
 
 function rowFor(order: ContractOrder): Readonly<Row> {
 	return Object.freeze({
-		state: { name: order.name, items: [...order.items] },
+		state: {
+			orderNumber: order.orderNumber,
+			name: order.name,
+			items: [...order.items],
+		},
 		version: order.version,
 	});
 }
@@ -391,20 +404,28 @@ function createInMemoryHarness(
 ): RepositoryContractHarness<ContractOrder, OrderEvent> {
 	let mutationCounter = 0;
 	let idCounter = 0;
+	let orderNumberCounter = 0;
+	const nextId = () => `contract-order-${idCounter++}` as OrderId;
+	const nextOrderNumber = () => `number-${orderNumberCounter++}`;
 
 	return {
 		createEnvironment: async () =>
 			createInMemoryEnvironment((db) =>
 				defineOrderRepository(db, repoFactory, flushFor),
 			),
-		createAggregate: () =>
-			ContractOrder.create(`contract-order-${idCounter++}` as OrderId),
-		createAggregateWithId: (id) => ContractOrder.create(id),
+		createAggregate: () => ContractOrder.create(nextId(), nextOrderNumber()),
+		createAggregateWithId: (id) => ContractOrder.create(id, nextOrderNumber()),
+		createAggregateWithBusinessKeyOf: (order) =>
+			ContractOrder.create(nextId(), order.orderNumber),
 		mutate: (order) => order.rename(`renamed-${mutationCounter++}`),
 		mutateVersionOnly: (order) => order.touch(),
 		mutateChildCollection: (order) =>
 			order.addItem(`item-${mutationCounter++}`),
-		snapshotState: (order) => ({ name: order.name, items: [...order.items] }),
+		snapshotState: (order) => ({
+			orderNumber: order.orderNumber,
+			name: order.name,
+			items: [...order.items],
+		}),
 		removesAreSupported: true,
 		removesAreVersionChecked: true,
 		insertsAreDuplicateChecked: true, // explicit; true is also the default
@@ -422,25 +443,36 @@ function createAppendOnlyInMemoryHarness(): RepositoryContractHarness<
 > {
 	let mutationCounter = 0;
 	let idCounter = 0;
+	let orderNumberCounter = 0;
+	const nextId = () => `append-only-order-${idCounter++}` as OrderId;
+	const nextOrderNumber = () => `number-${orderNumberCounter++}`;
 
 	return {
 		createEnvironment: async () =>
 			createInMemoryEnvironment(defineAppendOnlyOrderRepository),
-		createAggregate: () =>
-			ContractOrder.create(`append-only-order-${idCounter++}` as OrderId),
-		createAggregateWithId: (id) => ContractOrder.create(id),
+		createAggregate: () => ContractOrder.create(nextId(), nextOrderNumber()),
+		createAggregateWithId: (id) => ContractOrder.create(id, nextOrderNumber()),
+		createAggregateWithBusinessKeyOf: (order) =>
+			ContractOrder.create(nextId(), order.orderNumber),
 		mutate: (order) => order.rename(`renamed-${mutationCounter++}`),
-		snapshotState: (order) => ({ name: order.name, items: [...order.items] }),
+		snapshotState: (order) => ({
+			orderNumber: order.orderNumber,
+			name: order.name,
+			items: [...order.items],
+		}),
 		updatesAreSupported: false,
 	};
 }
 
 /** The store's unique-constraint signal, as a driver raises it. */
 class UniqueViolation extends Error {
-	constructor(id: string) {
-		super(`duplicate key: ${id}`);
+	constructor(readonly constraint: "orders_pkey" | "orders_order_number_key") {
+		super(`duplicate key: ${constraint}`);
 	}
 }
+
+const isDuplicateOrderId = (error: unknown): boolean =>
+	error instanceof UniqueViolation && error.constraint === "orders_pkey";
 
 type OrderVersionRead = (
 	transaction: InMemoryTransaction,
@@ -451,28 +483,35 @@ type OrderVersionRead = (
  * The reference flush: the store statements, with `versionedFlush` owning
  * the error branches of the OCC contract. `update` and `remove` report the
  * affected rows, like a SQL statement with a version predicate.
- * `currentVersion` is a parameter for the mutant tests, which pass a
- * defective version read. A flush of your own states its statement in place.
+ * `currentVersion` and `isDuplicateIdentity` are parameters for the mutant
+ * tests, which pass a defective one. A flush of your own states both in place.
  */
 function flushOrder(
 	db: InMemoryDb,
 	currentVersion: OrderVersionRead = (_transaction, id) =>
 		db.rows.get(id)?.version,
+	isDuplicateIdentity: (error: unknown) => boolean = isDuplicateOrderId,
 ): OrderFlush {
 	return versionedFlush({
 		insert: (transaction: InMemoryTransaction, write) => {
 			if (db.rows.has(write.aggregateIdentity.aggregateId)) {
-				throw new UniqueViolation(write.aggregateIdentity.aggregateId);
+				throw new UniqueViolation("orders_pkey");
 			}
 			const inserted = write.changes.value;
 			if (!inserted) throw new Error("add produced an empty change set");
+			const { orderNumber } = inserted.state;
+			for (const { state } of db.rows.values()) {
+				if (state.orderNumber === orderNumber) {
+					throw new UniqueViolation("orders_order_number_key");
+				}
+			}
 			transaction.mutated = true;
 			db.rows.set(
 				write.aggregateIdentity.aggregateId,
 				structuredClone(inserted),
 			);
 		},
-		isDuplicate: (error) => error instanceof UniqueViolation,
+		isDuplicateIdentity,
 		update: (transaction, write) => {
 			if (
 				db.rows.get(write.aggregateIdentity.aggregateId)?.version !==
@@ -525,6 +564,7 @@ describe("repository contract test suite (in-memory reference adapter)", () => {
 		minimal.mutateVersionOnly = undefined;
 		minimal.mutateChildCollection = undefined;
 		minimal.createAggregateWithId = undefined;
+		minimal.createAggregateWithBusinessKeyOf = undefined;
 		minimal.snapshotState = undefined;
 		minimal.removesAreVersionChecked = false;
 
@@ -535,6 +575,7 @@ describe("repository contract test suite (in-memory reference adapter)", () => {
 		expect(minimalTests).toHaveLength(tests.length);
 		const skipped = minimalTests.filter((t) => t.skipped);
 		expect(skipped.map((t) => t.skipped?.capability).sort()).toEqual([
+			"createAggregateWithBusinessKeyOf",
 			"createAggregateWithId",
 			"mutateChildCollection",
 			"mutateVersionOnly",
@@ -676,6 +717,25 @@ describe("repository contract test suite (in-memory reference adapter)", () => {
 			lastWriteWins,
 			"duplicate add rejects",
 			/duplicate add must reject/,
+		);
+	});
+
+	const takenBusinessKeyProof = "an add with a taken business key rejects";
+
+	it("the suite EXPOSES a classifier that takes each unique violation for a duplicate identity", async () => {
+		await expectMutantFails(
+			(db) =>
+				flushOrder(db, undefined, (error) => error instanceof UniqueViolation),
+			takenBusinessKeyProof,
+			/must not reject with DuplicateAggregateError, because no aggregate with this identity exists; isDuplicateIdentity must check the constraint of the identity/,
+		);
+	});
+
+	it("the suite EXPOSES a store without a unique constraint on the business key", async () => {
+		await expectMutantFails(
+			lastWriteWins,
+			takenBusinessKeyProof,
+			/the store needs a unique constraint on the business key/,
 		);
 	});
 

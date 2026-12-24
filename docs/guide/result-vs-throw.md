@@ -374,7 +374,8 @@ Common repository errors:
 - `ConcurrencyConflictError`: optimistic concurrency failed; retry in a fresh
   unit of work or return conflict.
 - `DuplicateAggregateError`: insert collided with an existing id; do not retry
-  the same insert.
+  the same insert. A taken business key, for example an email address, is not
+  this error. Map it in `mapError` to an error of the application.
 
 ### Retry classification
 

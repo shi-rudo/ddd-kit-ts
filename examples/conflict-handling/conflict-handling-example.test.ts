@@ -79,7 +79,7 @@ function createCatalog() {
 			insert: (_tx: undefined, write) => {
 				rows.set(write.aggregateIdentity.aggregateId, write.changes.value);
 			},
-			isDuplicate: () => false,
+			isDuplicateIdentity: () => false,
 			update: (_tx, write) => {
 				const id = write.aggregateIdentity.aggregateId;
 				if (rows.get(id)?.version !== write.expectedVersion) return 0;

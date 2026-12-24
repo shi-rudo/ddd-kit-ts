@@ -761,8 +761,8 @@ immutable. Run one kit version per process during a cutover.
     compiler rejects a reference to an unknown table, a table that
     references itself, and a function of `references` whose result is no
     key.
-  - `isDuplicate` classifies the errors of the root insert only. The error
-    of a child statement reaches `mapError` unchanged.
+  - `isDuplicateIdentity` classifies the errors of the root insert only. The
+    error of a child statement reaches `mapError` unchanged.
   - The `update` statement and the `remove` statement of a child table
     return the count of the rows that they matched. The `insert` statement
     returns no value. If the count is not the count of the rows that the
@@ -1230,6 +1230,18 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- An `add` with a taken business key, for example an email address, no longer
+  becomes `DuplicateAggregateError` with an id that no aggregate has.
+  `versionedFlush` and the root statements of `relationalPersistence` take
+  `isDuplicateIdentity` in place of `isDuplicate`. It tells only if the
+  identity already exists. The violation of another unique constraint reaches
+  `mapError` unchanged, as on an update. The guides and the JSDoc now check the
+  constraint name in PostgreSQL, `SQLITE_CONSTRAINT_PRIMARYKEY` in SQLite, and
+  the key `PRIMARY` in MySQL.
+- The repository contract suite proves that a taken business key does not
+  become `DuplicateAggregateError`. The harness provides
+  `createAggregateWithBusinessKeyOf` for it. Without it, the test is a visible
+  skip.
 
 ## [2.2.0] - 2026-07-04
 

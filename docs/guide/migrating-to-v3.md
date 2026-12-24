@@ -318,7 +318,8 @@ owns the branches below. The
 For `add`:
 
 - Insert unconditionally for that identity.
-- Map a uniqueness violation to `DuplicateAggregateError`.
+- Map a violation of the identity constraint to `DuplicateAggregateError`.
+- Leave a violation of another unique constraint to `mapError`.
 - Do not turn the insert into an upsert.
 
 For `update`:
@@ -2271,3 +2272,19 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `createIntegrationMessage` that can give a blank relationship id, and omit
   the id there. A consumer rejects such a message that is already in the
   broker, so drain the queue first if a producer sent blank ids.
+- `isDuplicate` of `versionedFlush` and of the root statements of
+  `relationalPersistence` is now `isDuplicateIdentity`. It must return `true`
+  only if the identity already exists. Before, the guide showed a check of the
+  unique-violation code alone. A taken email address then gave
+  `DuplicateAggregateError` with an id that no aggregate has. Do these steps:
+  - Rename the property. The compiler reports each site.
+  - Check the constraint of the identity, for example `users_pkey`. The
+    [repository guide](./repository.md#a-duplicate-identity-and-a-taken-business-key)
+    has a table of the stores.
+  - Map the violation of a business key in `mapError` to an error of the
+    application. Then search for a handler of `DuplicateAggregateError` or
+    `DUPLICATE_AGGREGATE` that expected a taken business key.
+- `createRepositoryContractTests` has a new test for a taken business key. It
+  is a visible skip until the harness provides
+  `createAggregateWithBusinessKeyOf`. A test that expects no skips must
+  change.

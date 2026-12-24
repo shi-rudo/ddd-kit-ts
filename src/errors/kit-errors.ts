@@ -1813,16 +1813,22 @@ export class AggregateNotFoundError extends InfrastructureError<"AGGREGATE_NOT_F
 
 /**
  * Thrown by a repository's `add()` flush when a row with the
- * aggregate's id already exists (unique-constraint violation): two
- * concurrent creators raced on the same business-derived id, or the
- * id generator collided. Same delegation model as
- * {@link ConcurrencyConflictError}: the kit ships the class, the
- * consumer repository maps its driver's unique-violation signal to it
- * instead of letting a raw driver error escape -
+ * aggregate's id already exists: two concurrent creators raced on the same
+ * business-derived id, or the id generator collided. Same delegation model
+ * as {@link ConcurrencyConflictError}: the kit ships the class, and the
+ * consumer repository maps the driver error that names the constraint of the
+ * identity. For an identity that is the primary key:
  *
- * - Postgres: SQLSTATE `23505` (`unique_violation`)
- * - MySQL/MariaDB: errno `1062` (`ER_DUP_ENTRY`)
- * - SQLite: `SQLITE_CONSTRAINT_UNIQUE` (extended code 2067)
+ * - PostgreSQL: SQLSTATE `23505` and the constraint name, for example
+ *   `users_pkey`
+ * - MySQL and MariaDB: errno `1062`, and a message that ends with the key
+ *   `PRIMARY`. MySQL 8.0.19 and later put the table name before it, for
+ *   example `users.PRIMARY`
+ * - SQLite: `SQLITE_CONSTRAINT_PRIMARYKEY` (extended code 1555)
+ *
+ * A unique violation of a business key, for example an email address, is not
+ * this error: no aggregate with `identity` exists. Map it in `mapError` to an
+ * error of the application.
  *
  * `InfrastructureError` because the storage boundary detects the
  * collision. NOT retryable: re-running the same INSERT cannot succeed.

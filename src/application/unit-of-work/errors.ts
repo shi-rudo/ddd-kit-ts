@@ -300,7 +300,7 @@ function flushStatementReasonMessage(
 			);
 		case "duplicate_check_failed":
 			return (
-				`The isDuplicate check of the ${site} threw. It must classify the ` +
+				`The isDuplicateIdentity check of the ${site} threw. It must classify the ` +
 				"error of insert, never fail. The insert failure is the cause; the " +
 				"failure of the check is the secondaryCause."
 			);

@@ -188,7 +188,10 @@ const matchEachRow = (
 ): number => rows.length;
 
 /** The root statements of a definition whose test runs no flush. */
-const noRootStatements = { insert: noStatement, isDuplicate: () => false };
+const noRootStatements = {
+	insert: noStatement,
+	isDuplicateIdentity: () => false,
+};
 
 /**
  * The definition under test. The table "order_lines" uses the default row
@@ -745,7 +748,7 @@ function recordingOrderPersistence(options: RecordingStatementOptions = {}) {
 		rows: orderRows,
 		root: {
 			insert: () => record("insert", "orders"),
-			isDuplicate: (error) => error instanceof UniqueViolation,
+			isDuplicateIdentity: (error) => error instanceof UniqueViolation,
 			update: () => {
 				record("update", "orders");
 				return options.matchedRows ?? 1;
@@ -1485,7 +1488,7 @@ describe("relationalPersistence: the statement order of the flush", () => {
 			insert: (): void => {
 				calls.push("insert orders");
 			},
-			isDuplicate: () => false,
+			isDuplicateIdentity: () => false,
 		};
 		const linesTable = {
 			key: (row: OrderLine) => row.lineId,
@@ -2943,7 +2946,7 @@ describe("relationalPersistence: the types of the definition", () => {
 					void write.changes.value.root.total;
 					read.push(customer, rootChanged, sku, baselineSku);
 				},
-				isDuplicate: () => false,
+				isDuplicateIdentity: () => false,
 				update: (_transaction, write) => {
 					const customer: string = write.changes.value.root.customer;
 					const rootChanged: boolean = write.changes.value.rootChanged;

@@ -31,7 +31,11 @@ interface Transaction {
 const transaction: Transaction = { name: "transaction" };
 const orderId = "order-1" as OrderId;
 
-class UniqueViolation extends Error {}
+class UniqueViolation extends Error {
+	constructor(readonly constraint: "orders_pkey" | "orders_name_key") {
+		super(`duplicate key: ${constraint}`);
+	}
+}
 
 function writeFor(
 	intent: AggregateWriteIntent,
@@ -73,7 +77,8 @@ function recordingStatements(
 			calls.push(`insert ${tx.name} ${write.intent}`);
 			answers.insert?.();
 		},
-		isDuplicate: (error) => error instanceof UniqueViolation,
+		isDuplicateIdentity: (error) =>
+			error instanceof UniqueViolation && error.constraint === "orders_pkey",
 		update: (tx, write) => {
 			calls.push(`update ${tx.name} ${write.intent}`);
 			return (answers.update ? answers.update() : 1) as number;
@@ -99,8 +104,8 @@ describe("versionedFlush", () => {
 		expect(calls).toEqual(["insert transaction add"]);
 	});
 
-	it("turns the store's unique violation on insert into DuplicateAggregateError with the cause", async () => {
-		const violation = new UniqueViolation("duplicate key");
+	it("turns a duplicate identity on insert into DuplicateAggregateError with the cause", async () => {
+		const violation = new UniqueViolation("orders_pkey");
 		const { statements } = recordingStatements({
 			insert: () => {
 				throw violation;
@@ -119,7 +124,20 @@ describe("versionedFlush", () => {
 		});
 	});
 
-	it("passes an insert error that is not a duplicate through untouched", async () => {
+	it("passes the unique violation of a business key through untouched", async () => {
+		const violation = new UniqueViolation("orders_name_key");
+		const { statements } = recordingStatements({
+			insert: () => {
+				throw violation;
+			},
+		});
+
+		await expect(
+			versionedFlush(statements)(transaction, writeFor("add", undefined)),
+		).rejects.toBe(violation);
+	});
+
+	it("passes an insert error that is no unique violation through untouched", async () => {
 		const outage = new Error("connection reset");
 		const { statements } = recordingStatements({
 			insert: () => {
@@ -416,7 +434,7 @@ describe("versionedFlush", () => {
 		});
 	});
 
-	it("fails an add whose isDuplicate throws, and keeps the insert failure as cause", async () => {
+	it("fails an add whose isDuplicateIdentity throws, and keeps the insert failure as cause", async () => {
 		const outage = new Error("connection reset");
 		const classifierFailure = new TypeError("cannot read code of undefined");
 		const { statements } = recordingStatements({
@@ -426,7 +444,7 @@ describe("versionedFlush", () => {
 		});
 		const brokenClassifier = {
 			...statements,
-			isDuplicate: () => {
+			isDuplicateIdentity: () => {
 				throw classifierFailure;
 			},
 		};
@@ -438,6 +456,9 @@ describe("versionedFlush", () => {
 
 		expect(rejection).toMatchObject({ code: "INVALID_FLUSH_STATEMENT" });
 		expect(rejection).toMatchObject({
+			message: expect.stringContaining(
+				"The isDuplicateIdentity check of the add of",
+			),
 			cause: outage,
 			secondaryCause: classifierFailure,
 			details: { reason: "duplicate_check_failed", intent: "add" },
@@ -445,7 +466,7 @@ describe("versionedFlush", () => {
 	});
 
 	it("awaits an insert that rejects, and still classifies the duplicate", async () => {
-		const violation = new UniqueViolation("duplicate key");
+		const violation = new UniqueViolation("orders_pkey");
 		const { statements } = recordingStatements();
 		const asyncInsert = {
 			...statements,
@@ -484,7 +505,7 @@ describe("versionedFlush", () => {
 			insert: () => {
 				calls.push("insert");
 			},
-			isDuplicate: () => false,
+			isDuplicateIdentity: () => false,
 		});
 
 		await flush(transaction, writeFor("add", undefined));

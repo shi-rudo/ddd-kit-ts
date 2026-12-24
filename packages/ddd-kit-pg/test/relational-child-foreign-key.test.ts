@@ -129,6 +129,14 @@ const UNIQUE_VIOLATION = "23505";
 /** SQLSTATE `foreign_key_violation`. */
 const FOREIGN_KEY_VIOLATION = "23503";
 
+const isDuplicateOrderId = (error: unknown): boolean => {
+	const { code, constraint } = error as {
+		readonly code?: unknown;
+		readonly constraint?: unknown;
+	};
+	return code === UNIQUE_VIOLATION && constraint === "orders_pkey";
+};
+
 class PgShippedOrderReadAdapter {
 	constructor(
 		private readonly executor: PgQueryExecutor,
@@ -214,8 +222,7 @@ const shippedOrdersWith = (
 						[write.aggregateIdentity.aggregateId, write.version],
 					);
 				},
-				isDuplicate: (error) =>
-					(error as { code?: unknown }).code === UNIQUE_VIOLATION,
+				isDuplicateIdentity: isDuplicateOrderId,
 				update: async (executor, write) => {
 					const { rows } = await executor.query(
 						`UPDATE orders SET version = $1

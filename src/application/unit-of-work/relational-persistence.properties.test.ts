@@ -340,7 +340,7 @@ function orderPersistence({
 				}
 				store.orders.set(root.orderId, { ...root, version: write.version });
 			},
-			isDuplicate: (error) =>
+			isDuplicateIdentity: (error) =>
 				error instanceof ConstraintViolation &&
 				error.constraint === "orders_pkey",
 			update: (store, write) => {
