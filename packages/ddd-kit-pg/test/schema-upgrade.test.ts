@@ -125,6 +125,7 @@ describe("an upgrade of the tables", () => {
 				"ddd_kit_outbox.deliverable_at",
 				"ddd_kit_deadline.postponements",
 				"ddd_kit_snapshot.ended",
+				"ddd_kit_snapshot.last_event_id",
 			],
 		});
 

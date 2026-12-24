@@ -112,6 +112,7 @@ const TABLES = {
 			"version",
 			"snapshot_at",
 			"schema_version",
+			"last_event_id",
 		],
 	},
 } as const satisfies Record<string, Record<string, readonly string[]>>;

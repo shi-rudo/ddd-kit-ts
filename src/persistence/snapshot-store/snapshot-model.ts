@@ -3,6 +3,10 @@ import {
 	toVersion,
 	type Version,
 } from "../../domain/aggregate/aggregate";
+import {
+	lastFoldedEventIdAt,
+	recordLastFoldedEvent,
+} from "../../domain/aggregate/last-folded-event";
 import { pendingEventLifecycleReadViewFor } from "../../domain/aggregate/pending-event-lifecycle";
 import { SnapshotTimeValidationError } from "../../domain/event/domain-event-errors";
 import type { Id } from "../../domain/identity/id";
@@ -103,6 +107,9 @@ export function defineSnapshotModel<
  *
  * An aggregate with pending events throws `SNAPSHOT_WITH_PENDING_EVENTS`: its
  * version counts events whose commit can still fail. Capture after the commit.
+ *
+ * For an event-sourced aggregate, the envelope carries the `lastEventId` of the
+ * last event that the aggregate replayed or committed.
  */
 export function captureAggregateSnapshot<
 	TAggregate extends SnapshotAggregate,
@@ -121,11 +128,13 @@ export function captureAggregateSnapshot<
 			subject: "captureAggregateSnapshot: state",
 		}),
 	);
+	const lastEventId = lastFoldedEventIdAt(aggregate, aggregate.version);
 	return deepFreeze({
 		state,
 		version: aggregate.version,
 		snapshotAt: recordedAt,
 		schemaVersion: model.schemaVersion,
+		...(lastEventId === undefined ? {} : { lastEventId }),
 	});
 }
 
@@ -145,6 +154,9 @@ export function captureAggregateSnapshot<
  * including an `INVALID_VERSION` the factory itself throws. A factory
  * that returns an aggregate at a version other than the snapshot version
  * fails with a `SNAPSHOT_VERSION_NOT_RESTORED`.
+ *
+ * The call cannot see the stream, so it does not check `lastEventId`. Pass it
+ * to `readStreamPages` as `fromEventId`.
  */
 export function reconstituteAggregateFromSnapshot<
 	TAggregate extends SnapshotAggregate,
@@ -224,6 +236,7 @@ export function reconstituteAggregateFromSnapshot<
 			restoredVersion: aggregate.version,
 		});
 	}
+	recordLastFoldedEvent(aggregate, version, snapshot.lastEventId ?? undefined);
 	return aggregate;
 }
 

@@ -31,6 +31,7 @@ import type {
 import type { Id } from "../identity/id";
 import { type Aggregate, toVersion, type Version } from "./aggregate";
 import type { AggregateIdentity } from "./aggregate-identity";
+import { recordLastFoldedEvent } from "./last-folded-event";
 import { registerPendingEventLifecycleCapability } from "./pending-event-lifecycle";
 import {
 	type PendingEventStampFactory,
@@ -245,6 +246,8 @@ export abstract class BaseAggregate<
 		// concurrent work that mutates the instance in the post-commit window
 		// desync the marker.
 		this._persistedVersion = persisted;
+		const last = events.at(-1) as AnyDomainEvent | undefined;
+		recordLastFoldedEvent(this, persisted, last?.eventId);
 	}
 
 	/**
