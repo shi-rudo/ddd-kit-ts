@@ -3,7 +3,9 @@ import {
 	type AggregateIdentity,
 	encodeAggregateIdentity,
 } from "../../../domain/aggregate/aggregate-identity";
+import { describeAggregateIdentity } from "../../../errors/kit-errors";
 import { boundMember } from "../../../internal/member-function";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import { assertPositiveSafeInteger } from "../../../internal/validate";
 import type {
 	InMemoryTransaction,
@@ -26,11 +28,29 @@ interface StoredSnapshot<TState> {
 }
 
 /**
+ * Copies the state on its own, so that the nesting limit counts from the
+ * state, as it does in `SnapshotModel`.
+ */
+function copySnapshot<TState>(
+	snapshot: AggregateSnapshot<TState>,
+	subject: string,
+): AggregateSnapshot<TState> {
+	return {
+		state: copyPlainData(snapshot.state, { subject }),
+		version: snapshot.version,
+		snapshotAt: new Date(snapshot.snapshotAt),
+		...(snapshot.schemaVersion === undefined
+			? {}
+			: { schemaVersion: snapshot.schemaVersion }),
+	};
+}
+
+/**
  * In-memory reference implementation of {@link SnapshotStore}: defines
  * the port's semantics and serves tests and demos. Snapshots are
- * deep-copied on save AND load (`structuredClone`; snapshot state is
- * serialisable data by the `SnapshotModel` contract), so neither the caller
- * nor the store can mutate the other's copy.
+ * deep-copied on save AND load, so neither the caller nor the store can mutate
+ * the other's copy. `save` rejects a state that is not plain data with a
+ * `TypeError`.
  *
  * Unconfigured retention is intended only for finite-lifetime tests and
  * demos. Unlike event history, receipts, or checkpoints, snapshots are
@@ -113,16 +133,19 @@ export class InMemorySnapshotStore<TState = unknown>
 		// deliberately preserves its original expiry.
 		this.snapshots.delete(key);
 		this.snapshots.set(key, stored);
-		return structuredClone(stored.snapshot);
+		return copySnapshot(stored.snapshot, "InMemorySnapshotStore.load: state");
 	}
 
 	async save(
 		identity: AggregateIdentity,
 		snapshot: AggregateSnapshot<TState>,
 	): Promise<void> {
-		// Clone before changing retention state: an unsupported snapshot value
+		// Copy before changing retention state: an unsupported snapshot value
 		// must not evict a valid entry.
-		const ownedSnapshot = structuredClone(snapshot);
+		const ownedSnapshot = copySnapshot(
+			snapshot,
+			`InMemorySnapshotStore.save (${describeAggregateIdentity(identity)}): state`,
+		);
 		const key = encodeAggregateIdentity(identity);
 		if (this.endedKeys.has(key)) return;
 		let expiresAtMs: number | undefined;

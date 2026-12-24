@@ -61,8 +61,11 @@ identity-map cover, because the map keys by class and id only. When a use
 case adds an aggregate and then queries it by a secondary key in the same
 `run()`, the finder returns `undefined`. Branch on the tracked instance you
 already hold instead of re-reading it, and protect uniqueness with a
-database constraint: a violating `add` fails at flush with
-`DuplicateAggregateError`.
+database constraint. A violating `add` or `update` then fails at flush, and
+the driver error reaches `mapError`. Map it there to an error of the
+application, for example `EmailAlreadyTakenError`. Only an `add` whose id
+already exists is `DuplicateAggregateError`. See
+[A duplicate identity and a taken business key](./repository.md#a-duplicate-identity-and-a-taken-business-key).
 
 ## Wiring a repository
 

@@ -21,6 +21,7 @@ import {
 	bindContractEnvironment,
 	type ContractTest,
 	captureRejection,
+	chainContainsErrorNamed,
 	chainContainsRetryable,
 	describeError,
 	gatedContractTest,
@@ -72,8 +73,19 @@ export interface RepositoryContractHarness<
 	createAggregate(): TAggregate;
 	/** One version-bumping decision that records at least one event. */
 	mutate(aggregate: TAggregate): void;
-	/** Required for duplicate-add and same-UoW deletion-finality proofs. */
+	/**
+	 * Required for duplicate-add and same-UoW deletion-finality proofs. If the
+	 * store holds a unique business key, give the aggregate a free one: a
+	 * store reports only one of two violated constraints.
+	 */
 	createAggregateWithId?(id: TAggregate["id"]): TAggregate;
+	/**
+	 * A fresh aggregate with a unique id that takes the business key of
+	 * `aggregate`, for example its email address. Provide it when the store
+	 * holds a unique constraint beside the identity. The suite then proves
+	 * that the violation does not become `DuplicateAggregateError`.
+	 */
+	createAggregateWithBusinessKeyOf?(aggregate: TAggregate): TAggregate;
 	/**
 	 * A version-bumping decision with no event whose resulting state is
 	 * deep-equal to the previous state (`setState({ ...state })`). The
@@ -149,6 +161,8 @@ export function createRepositoryContractTests<
 	);
 	const snapshotState = harness.snapshotState;
 	const createAggregateWithId = harness.createAggregateWithId;
+	const createAggregateWithBusinessKeyOf =
+		harness.createAggregateWithBusinessKeyOf;
 	const mutateVersionOnly = harness.mutateVersionOnly;
 	const mutateChildCollection = harness.mutateChildCollection;
 	const insertsAreDuplicateChecked =
@@ -514,18 +528,18 @@ export function createRepositoryContractTests<
 						}),
 					);
 					// Exactly DUPLICATE_AGGREGATE, not a retryable conflict:
-					// the docs instruct mapping uniqueness violations
-					// (Postgres 23505, MySQL 1062, SQLite
-					// SQLITE_CONSTRAINT_UNIQUE) to DuplicateAggregateError,
-					// and a duplicate add is deterministic and must not be
-					// retried unchanged.
+					// a duplicate add is deterministic and must not be retried
+					// unchanged.
 					assertChainContainsKitError(
 						rejection,
 						["DUPLICATE_AGGREGATE"],
 						`duplicate add must reject with (or wrap) ` +
-							`DuplicateAggregateError; map your driver's ` +
-							`unique-violation signal instead of a retryable ` +
-							`conflict; got ${describeError(rejection)}`,
+							`DuplicateAggregateError; map the driver error that ` +
+							`names the constraint of the identity (PostgreSQL ` +
+							`23505 with the primary key constraint, MySQL 1062 ` +
+							`with the key PRIMARY, SQLite ` +
+							`SQLITE_CONSTRAINT_PRIMARYKEY) instead of a ` +
+							`retryable conflict; got ${describeError(rejection)}`,
 					);
 					// The existing row is untouched by the rejected insert:
 					// version and (capability permitting) state.
@@ -547,6 +561,64 @@ export function createRepositoryContractTests<
 								"rejected duplicate add",
 						);
 					}
+				}),
+			},
+		),
+	);
+
+	tests.push(
+		gatedContractTest(
+			{
+				capability: "createAggregateWithBusinessKeyOf",
+				satisfiedBy: Boolean(createAggregateWithBusinessKeyOf),
+			},
+			{
+				name: "an add with a taken business key rejects, but not as a duplicate aggregate",
+				run: inEnvironment(async (environment) => {
+					assert(
+						createAggregateWithBusinessKeyOf !== undefined,
+						"capability gate",
+					);
+					const seeded = await seed(environment);
+					const outboxBefore = await environment.committedOutboxEvents();
+					const rival = createAggregateWithBusinessKeyOf.call(harness, seeded);
+					assert(
+						rival.id !== seeded.id,
+						"createAggregateWithBusinessKeyOf must create an aggregate " +
+							"with an id of its own",
+					);
+					const rejection = await captureRejection(
+						environment.run(async ({ repository }) => {
+							repository.add(rival);
+						}),
+					);
+					assert(
+						rejection !== undefined,
+						"an add with a taken business key must reject; the store " +
+							"needs a unique constraint on the business key",
+					);
+					assert(
+						!chainContainsErrorNamed(rejection, "DUPLICATE_AGGREGATE"),
+						"an add with a taken business key must not reject with " +
+							"DuplicateAggregateError, because no aggregate with this " +
+							"identity exists; isDuplicateIdentity must check the " +
+							"constraint of the identity, not only the " +
+							`unique-violation code; got ${describeError(rejection)}`,
+					);
+					const absent = await environment.run(({ repository }) =>
+						repository.findById(rival.id),
+					);
+					assert(
+						absent === undefined,
+						"an add with a taken business key must leave no row",
+					);
+					assert(
+						deepEqual(
+							eventIds(await environment.committedOutboxEvents()),
+							eventIds(outboxBefore),
+						),
+						"an add with a taken business key must add no outbox records",
+					);
 				}),
 			},
 		),

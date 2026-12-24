@@ -149,8 +149,8 @@ Freezing makes that failure loud. If a handler needs a derived shape, it should 
 
 ## One rule for plain data
 
-Event payloads and metadata, value object props, snapshot states, and the data
-of the state machine follow one rule. The kit copies such a value with one
+Event payloads and metadata, value object props, snapshot states, idempotency
+outcomes, deadline payloads, and the data of the state machine follow one rule. The kit copies such a value with one
 walk. The walk builds the copy and checks each value as it copies it. If a
 value is not plain data, the walk throws a `TypeError` that names the path.
 
@@ -194,8 +194,15 @@ Every walk of the kit stops at 100 levels of nesting: the plain-data copy, the
 JSON rule, `deepFreeze`, and `deepEqual`. A recursive walk overflows the stack
 of Node.js and workerd after about 1,100 levels, and the stack that the caller
 already uses lowers that number. A fixed limit therefore fails the same way on
-every runtime, with an error that names the path. The log of
-`@shirudo/base-error` keeps the same depth.
+every runtime. The copy and the JSON rule name the path in the error. The log
+of `@shirudo/base-error` keeps the same depth.
+
+The limit counts from the root of the data. An event payload, its metadata, and
+a snapshot state can each have 100 levels, as the props of a value object can.
+The event or the snapshot around them does not count. A `Date` is a leaf and
+adds no level. For a message, the root is the JSON value that the kit checks:
+the envelope of an integration message, and the command in a command message.
+The payload of each can therefore have 99 levels.
 
 ## Identity ids are branded strings, generated app-side
 

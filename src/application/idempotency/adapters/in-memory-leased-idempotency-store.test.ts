@@ -1,3 +1,4 @@
+import { ok } from "@shirudo/result";
 import { describe, expect, it } from "vite-plus/test";
 import { IdempotencyInFlightError } from "../../../errors/kit-errors";
 import { InMemoryTransactionScope } from "../../../persistence/repository/adapters/in-memory-transaction-scope";
@@ -176,6 +177,17 @@ describe("InMemoryLeasedIdempotencyStore claims", () => {
 		}
 		const again = await store.claim(undefined, "k", "fp");
 		expect(again).toEqual({ status: "completed", outcome: { items: ["a"] } });
+	});
+
+	it("rejects an outcome with a class instance and names its path", async () => {
+		const store = new InMemoryLeasedIdempotencyStore<undefined>();
+		const handle = await claimHandle(store, "k", "fp");
+
+		await expect(
+			store.complete(undefined, handle, { result: ok("o-1") }),
+		).rejects.toThrow(
+			/^InMemoryLeasedIdempotencyStore\.complete \(key "k"\): outcome\.result is a class instance/,
+		);
 	});
 
 	it("throws the wiring error on complete without a claim", async () => {

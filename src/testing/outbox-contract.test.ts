@@ -1142,10 +1142,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the twenty-nine tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the thirty-two tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 29);
+		expect(plainTests).toHaveLength(tests.length - 32);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 
@@ -1181,10 +1181,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const skipped = immediateTests.filter((test) => test.skipped);
 		// A single markFailed dead-letters the record before any re-poll
 		// could observe its counts or its redelivery delay, and before a
-		// move to the dead letters could add to its attempts. The other
-		// tracking tests run.
+		// move to the dead letters could add to its attempts or keep its last
+		// error. The other tracking tests run.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 8 }, () => "failuresToDeadLetter >= 2"),
+			Array.from({ length: 9 }, () => "failuresToDeadLetter >= 2"),
 		);
 	});
 

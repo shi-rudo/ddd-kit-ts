@@ -31,13 +31,22 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   executor when the transaction ends. Its executor runs statements that start
   together, for example from `Promise.all`, one after another, and `COMMIT` and
   `ROLLBACK` wait for them. The option `isolationLevel` begins each
-  transaction at that level. After a `COMMIT` that PostgreSQL answered with an
-  error, the connection returns to the pool. It sends the `BEGIN` when the
+  transaction at that level. After a `COMMIT` that PostgreSQL answered with the
+  severity `ERROR`, the connection returns to the pool. After a `FATAL`, a
+  `PANIC`, or a translated severity, the scope destroys the connection. It sends the `BEGIN` when the
   callback runs its first statement. On the JavaScript client of `pg`, a first
   statement with values carries the `BEGIN` in the same round trip. For a
   callback that runs no statement, it sends no statement to PostgreSQL. If the
   client reports no open transaction after such a `BEGIN`, the run fails with
   `PgTransactionNotOpenError`.
+- The stores do not depend on the type parsers of the pool. `occurredAt`,
+  `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
+  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
+  time that a `Date` cannot hold, for example `infinity`, gives a deadline the
+  nearest valid `Date` and a snapshot an invalid `Date`. An event with such a time
+  gives a `PgEventDecodeError`. `PgOutbox` accepts `onUndecodableEvent` without a
+  `codec`: a poll then holds back only the source of the event. Without the
+  option, the poll rejects.
 - `PgIdempotencyStore`, the transactional `IdempotencyStore`, with its table in
   `sql/idempotency.sql`. A claim of a key that another open transaction holds
   throws `IdempotencyInFlightError` at once and blocks no connection, also for
@@ -73,7 +82,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
-  an attempt. A partial index supports the order check of the claim. A second
+  an attempt. `PgOutbox` and `PgDeadlineStore` keep the name and the message of
+  the last error, and a report without an error keeps the earlier text. A partial index supports the order check of the claim. A second
   partial index supports the check for a redelivery delay, so a poll without
   `claim` does not read the backlog of a source. A
   dispatcher deadline cancels a poll in the database, and a claim that its
@@ -109,9 +119,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   transaction. `PgSnapshotStore.endSnapshots` marks the row of a removed aggregate as
   ended, and a save that lands later stores nothing. The checkpoint locks name their table, like the other locks. One
   statement takes the checkpoint locks of a batch, in an order that cannot
-  deadlock. A deadline failure whose message holds a NUL byte still counts as
-  an attempt. A deadline failure report without an error keeps the reason of an
-  earlier report. A postponed deadline rejoins the poll order at the end of its
+  deadlock. `PgDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. A deadline failure whose message holds a NUL byte still counts as
+  an attempt. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a
   deadline, and the count stops at the largest value of the column. The tenth
@@ -119,6 +129,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `maxDeliveryAttempts` sets another ceiling. `moveToDeadLetters` moves a
   pending deadline to the dead letters, whatever its attempt count, and counts
   one attempt.
+  `PgSnapshotStore.load` returns a corrupt stored version, for example `-1`, as it
+  is, so that the snapshot recipe of the kit can discard the snapshot.
 - `assertPgSchema`, a check for the start of an application. It rejects with a
   `PgSchemaMismatchError` that names each missing table and column. The README
   describes how a change of a released table ships in `sql/upgrades/`, and how

@@ -40,6 +40,8 @@ interface OrderLine {
 
 /** The place of a note in `notes` is its position. The lines have no order. */
 interface OrderState {
+	/** The business key. It is unique across all orders. */
+	readonly orderNumber: string;
 	readonly name: string;
 	readonly remark: string | null;
 	readonly lines: readonly OrderLine[];
@@ -62,8 +64,9 @@ class ContractOrder extends StateStoredAggregate<
 > {
 	protected readonly aggregateType = "ContractOrder";
 
-	static create(id: OrderId): ContractOrder {
+	static create(id: OrderId, orderNumber: string): ContractOrder {
 		return new ContractOrder(id, {
+			orderNumber,
 			name: "initial",
 			remark: null,
 			lines: [],
@@ -155,6 +158,7 @@ class ContractOrder extends StateStoredAggregate<
 const orderTables = `
 	CREATE TABLE orders (
 		order_id text PRIMARY KEY,
+		order_number text NOT NULL UNIQUE,
 		name text NOT NULL,
 		remark text,
 		version integer NOT NULL
@@ -182,6 +186,14 @@ const orderTables = `
 /** SQLSTATE `unique_violation`. */
 const UNIQUE_VIOLATION = "23505";
 
+const isDuplicateOrderId = (error: unknown): boolean => {
+	const { code, constraint } = error as {
+		readonly code?: unknown;
+		readonly constraint?: unknown;
+	};
+	return code === UNIQUE_VIOLATION && constraint === "orders_pkey";
+};
+
 class PgOrderReadAdapter {
 	constructor(
 		private readonly executor: PgQueryExecutor,
@@ -200,10 +212,15 @@ class PgOrderReadAdapter {
 		const {
 			rows: [root],
 		} = await this.executor.query<{
+			orderNumber: string;
 			name: string;
 			remark: string | null;
 			version: number;
-		}>(`SELECT name, remark, version FROM orders WHERE order_id = $1`, [id]);
+		}>(
+			`SELECT order_number AS "orderNumber", name, remark, version
+			FROM orders WHERE order_id = $1`,
+			[id],
+		);
 		if (!root) return undefined;
 		const { rows: lines } = await this.executor.query<{
 			lineId: string;
@@ -232,6 +249,7 @@ class PgOrderReadAdapter {
 		const order = ContractOrder.reconstitute(
 			id,
 			{
+				orderNumber: root.orderNumber,
 				name: root.name,
 				remark: root.remark,
 				lines: lines.map((line) => ({
@@ -278,9 +296,9 @@ function orderRepository({
 		aggregate: ContractOrder,
 		...relationalPersistence<ContractOrder, PgQueryExecutor>()({
 			rows: (order) => {
-				const { name, remark, lines, notes } = order.contents;
+				const { orderNumber, name, remark, lines, notes } = order.contents;
 				return {
-					root: { name, remark },
+					root: { orderNumber, name, remark },
 					children: {
 						order_lines: lines.map(({ lineId, sku, quantity }) => ({
 							orderId: order.id,
@@ -302,18 +320,19 @@ function orderRepository({
 			root: {
 				insert: async (executor, write) => {
 					await executor.query(
-						`INSERT INTO orders (order_id, name, remark, version)
-						VALUES ($1, $2, $3, $4)`,
+						`INSERT INTO orders
+							(order_id, order_number, name, remark, version)
+						VALUES ($1, $2, $3, $4, $5)`,
 						[
 							write.aggregateIdentity.aggregateId,
+							write.changes.value.root.orderNumber,
 							write.changes.value.root.name,
 							write.changes.value.root.remark,
 							write.version,
 						],
 					);
 				},
-				isDuplicate: (error) =>
-					(error as { code?: unknown }).code === UNIQUE_VIOLATION,
+				isDuplicateIdentity: isDuplicateOrderId,
 				update: async (executor, write) => {
 					const { rows } = await executor.query(
 						`UPDATE orders SET name = $1, remark = $2, version = $3
@@ -546,7 +565,13 @@ const byText = (first: string, second: string): number =>
 	first < second ? -1 : first > second ? 1 : 0;
 
 let createdOrders = 0;
+let orderNumbers = 0;
 let mutations = 0;
+
+const nextOrderNumber = (): string => {
+	orderNumbers += 1;
+	return `number-${orderNumbers}`;
+};
 
 const tests = createRepositoryContractTests<ContractOrder, OrderEvent>({
 	createEnvironment: async () => {
@@ -560,9 +585,19 @@ const tests = createRepositoryContractTests<ContractOrder, OrderEvent>({
 	},
 	createAggregate: () => {
 		createdOrders += 1;
-		return ContractOrder.create(`order-${createdOrders}` as OrderId);
+		return ContractOrder.create(
+			`order-${createdOrders}` as OrderId,
+			nextOrderNumber(),
+		);
 	},
-	createAggregateWithId: (id) => ContractOrder.create(id),
+	createAggregateWithId: (id) => ContractOrder.create(id, nextOrderNumber()),
+	createAggregateWithBusinessKeyOf: (order) => {
+		createdOrders += 1;
+		return ContractOrder.create(
+			`order-${createdOrders}` as OrderId,
+			order.contents.orderNumber,
+		);
+	},
 	mutate: (order) => {
 		mutations += 1;
 		order.rename(`renamed-${mutations}`);
@@ -602,7 +637,7 @@ async function storeOrder(
 	id: OrderId,
 	arrange: (order: ContractOrder) => void,
 ): Promise<void> {
-	const order = ContractOrder.create(id);
+	const order = ContractOrder.create(id, nextOrderNumber());
 	arrange(order);
 	await store.run(async (orders) => orders.add(order));
 }
@@ -643,6 +678,43 @@ describe("relationalPersistence behind a PostgreSQL repository", () => {
 
 	it("runs with zero skips", () => {
 		expect(tests.filter((test) => test.skipped)).toEqual([]);
+	});
+
+	it("rejects an add with a taken id as a duplicate aggregate", async () => {
+		const store = await openOrderStore();
+		await storeOrder(store, orderId, () => {});
+
+		const rejection = await store
+			.run(async (orders) =>
+				orders.add(ContractOrder.create(orderId, nextOrderNumber())),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "DUPLICATE_AGGREGATE",
+			identity: { aggregateType: "ContractOrder", aggregateId: orderId },
+			cause: { code: "23505", constraint: "orders_pkey" },
+		});
+		await store.teardown();
+	});
+
+	it("passes the driver error of an add with a taken order number to mapError", async () => {
+		const store = await openOrderStore();
+		await store.run(async (orders) =>
+			orders.add(ContractOrder.create(orderId, "taken")),
+		);
+
+		const rejection = await store
+			.run(async (orders) =>
+				orders.add(ContractOrder.create(otherOrderId, "taken")),
+			)
+			.catch((error: unknown) => error);
+
+		expect(rejection).toMatchObject({
+			code: "CONTRACT_PERSISTENCE",
+			cause: { code: "23505", constraint: "orders_order_number_key" },
+		});
+		await store.teardown();
 	});
 
 	it("stores a root column that changes to NULL", async () => {

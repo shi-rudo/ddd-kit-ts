@@ -122,7 +122,7 @@ function isStandardSchema(value: unknown): value is StandardSchemaV1 {
 /**
  * The payload of an event of `definition`: the schema output, checked for
  * plain data and copied, so that freezing the event never reaches the
- * caller's objects. The caller freezes the copy with the event.
+ * caller's objects. The caller freezes the copy.
  */
 export function ownDefinedPayload(
 	definition: DomainEventDefinition,

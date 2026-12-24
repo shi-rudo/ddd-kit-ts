@@ -1,12 +1,17 @@
 import {
 	assertJsonSafe,
+	assertValidDueAt,
 	type DeadLetterDeadline,
 	type DeadlineStore,
 	type DueDeadline,
 	type ExecutionContext,
 } from "@shirudo/ddd-kit";
-import { replaceNulBytes } from "./nul-byte";
+import { lastErrorColumn } from "./last-error-column";
 import type { PgQueryExecutor } from "./pg-query-executor";
+import {
+	dateClampedToValidRange,
+	selectMilliseconds,
+} from "./timestamp-milliseconds";
 
 const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 
@@ -19,7 +24,8 @@ interface DeadlineRow {
 	readonly delivery_id: string;
 	readonly process_name: string;
 	readonly key: string;
-	readonly due_at: Date;
+	/** `timestamptz` as milliseconds since 1970. */
+	readonly due_at_ms: string;
 	/** `jsonb` as text, because `pg` parses SQL NULL and JSON null to the same value. */
 	readonly payload: string | null;
 	readonly attempts: number;
@@ -28,8 +34,8 @@ interface DeadlineRow {
 }
 
 const DEADLINE_COLUMNS = `
-	delivery_id, process_name, key, due_at, payload::text AS payload, attempts,
-	postponements, last_error`;
+	delivery_id, process_name, key, ${selectMilliseconds("due_at")} AS due_at_ms,
+	payload::text AS payload, attempts, postponements, last_error`;
 
 /**
  * Durable deadlines. The store runs every statement on its executor. So build one
@@ -39,6 +45,10 @@ const DEADLINE_COLUMNS = `
  *
  * The table keeps JSON. `schedule` rejects a payload that JSON does not keep
  * exactly. Map such a value before the call.
+ *
+ * Each read returns a valid `dueAt`. A stored time that a `Date` cannot hold, for
+ * example `-infinity`, gives the earliest or the latest valid `Date`. So such a
+ * deadline is delivered, and it does not block the others.
  *
  * `due` does not claim its records, so run one poll loop per store. A second loop
  * delivers each deadline twice.
@@ -68,11 +78,10 @@ export class PgDeadlineStore<TPayload = unknown>
 		dueAt: Date;
 		payload: TPayload;
 	}): Promise<void> {
+		const subject = `PgDeadlineStore.schedule (${deadline.processName}/${deadline.key})`;
+		assertValidDueAt(deadline.dueAt, subject);
 		if (deadline.payload !== undefined) {
-			assertJsonSafe(
-				deadline.payload,
-				`PgDeadlineStore.schedule ${deadline.processName}/${deadline.key} payload`,
-			);
+			assertJsonSafe(deadline.payload, `${subject}: payload`);
 		}
 		// A new delivery id makes a late acknowledgement of the replaced
 		// incarnation a no-op.
@@ -157,7 +166,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				status = CASE WHEN attempts + 1 >= $3 THEN 'dead' ELSE 'pending' END
 			WHERE delivery_id = $1 AND status = 'pending'
 			RETURNING ${DEADLINE_COLUMNS}, status`,
-			[deliveryId, lastErrorOf(error), this.maxDeliveryAttempts],
+			[deliveryId, lastErrorColumn(error), this.maxDeliveryAttempts],
 			context,
 		);
 		const row = rows[0];
@@ -178,7 +187,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				status = 'dead'
 			WHERE delivery_id = $1 AND status = 'pending'
 			RETURNING ${DEADLINE_COLUMNS}`,
-			[deliveryId, lastErrorOf(error)],
+			[deliveryId, lastErrorColumn(error)],
 			context,
 		);
 		const row = rows[0];
@@ -214,21 +223,12 @@ export class PgDeadlineStore<TPayload = unknown>
 	}
 }
 
-/**
- * Returns the text that the table keeps as the last error of a deadline, or
- * `null` when the call has no error. The statement then keeps the text of an
- * earlier call.
- */
-function lastErrorOf(error: unknown): string | null {
-	return error === undefined ? null : replaceNulBytes(String(error));
-}
-
 function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {
 	return {
 		deliveryId: row.delivery_id,
 		processName: row.process_name,
 		key: row.key,
-		dueAt: row.due_at,
+		dueAt: dateClampedToValidRange(row.due_at_ms),
 		payload: (row.payload === null
 			? undefined
 			: JSON.parse(row.payload)) as TPayload,

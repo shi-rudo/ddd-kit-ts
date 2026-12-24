@@ -466,8 +466,8 @@ describe("a class instance as options keeps its `this`", () => {
 				this.calls.push("insert");
 				throw new Error("duplicate key");
 			}
-			isDuplicate(): boolean {
-				this.calls.push("isDuplicate");
+			isDuplicateIdentity(): boolean {
+				this.calls.push("isDuplicateIdentity");
 				return true;
 			}
 			update(): number {
@@ -504,7 +504,7 @@ describe("a class instance as options keeps its `this`", () => {
 
 			expect(statements.calls).toEqual([
 				"insert",
-				"isDuplicate",
+				"isDuplicateIdentity",
 				"update",
 				"currentVersion",
 				"remove",
@@ -550,7 +550,7 @@ describe("a class instance as options keeps its `this`", () => {
 			class RootStatements {
 				readonly calls: string[] = [];
 				insert(): void {}
-				isDuplicate(): boolean {
+				isDuplicateIdentity(): boolean {
 					return false;
 				}
 				update(): number {

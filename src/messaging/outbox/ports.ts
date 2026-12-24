@@ -52,7 +52,7 @@ export interface DeadLetterRecord<Evt extends AnyDomainEvent>
 	dispatchId: string;
 	/** Failed delivery attempts when the record was dead-lettered. */
 	attempts: number;
-	/** Human-readable rendering of the last delivery error, if recorded. */
+	/** The text of the last reported error (see {@link FailedOutboxDelivery.error}), if any. */
 	lastError?: string;
 }
 
@@ -207,7 +207,13 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
 
 	/**
 	 * Marks the given dispatch records as delivered so subsequent
-	 * `getPending` calls don't return them. Must be idempotent on
+	 * `getPending` calls don't return them. After this call resolves, no
+	 * poll returns one of the records again, at any later time: not after the
+	 * end of a claim or of a redelivery delay, and not from a replica that
+	 * lags behind. The bundled dispatcher ends its pass with an
+	 * `AcknowledgedRecordPendingError` when it sees such a record. It
+	 * remembers a bounded number of acknowledged records, so it does not see
+	 * each one. Must be idempotent on
 	 * already-marked ids, including a late completion after the caller's
 	 * storage deadline. The bundled dispatcher always supplies `context`.
 	 */
@@ -222,7 +228,11 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
  * {@link DispatchTrackingOutbox.markFailed}.
  */
 export interface FailedOutboxDelivery {
-	/** The outbox keeps a text form of it as the last error of the record. */
+	/**
+	 * The outbox keeps the text that `lastErrorText` returns for it as the last
+	 * error of the record. A report without an error keeps the earlier text. A
+	 * requeue clears the text.
+	 */
 	readonly error?: unknown;
 
 	/**

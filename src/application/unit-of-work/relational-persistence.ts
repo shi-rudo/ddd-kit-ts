@@ -495,7 +495,7 @@ function referenceCycleError<TTable extends ReadChildTable<never, string>>(
  * a remove throws `INVALID_FLUSH_STATEMENT` and runs no statement.
  *
  * The error of a child statement reaches `mapError` unchanged:
- * `isDuplicate` classifies the errors of the root insert only.
+ * `isDuplicateIdentity` classifies the errors of the root insert only.
  *
  * The update statement and the remove statement of a child table return
  * the count of the rows that they matched. If that count is not the count

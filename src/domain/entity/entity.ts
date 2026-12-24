@@ -61,6 +61,8 @@
  */
 import {
 	assertNoOwnProtoKey,
+	duplicateEntityIdError,
+	entityIdMismatchError,
 	missingEntityIdError,
 	unmanagedInstanceError,
 } from "../../errors/kit-errors";
@@ -610,6 +612,8 @@ export function removeEntityById<
  * @param id - The ID of the entity to update
  * @param updater - Function that takes the entity and returns the updated entity
  * @returns A new array with the updated entity
+ * @throws `ENTITY_ID_MISMATCH` when the updated entity has another id.
+ * @throws `DUPLICATE_ENTITY_ID` when more than one entity has the id.
  *
  * @example
  * ```typescript
@@ -632,14 +636,7 @@ export function updateEntityById<
 	id: TId,
 	updater: (entity: T) => T,
 ): ReadonlyArray<T> {
-	let changed = false;
-	const mapped = entities.map((entity) => {
-		if (entity.id !== id) return entity;
-		const next = updater(entity);
-		if (next !== entity) changed = true;
-		return next;
-	});
-	return changed ? mapped : entities;
+	return exchangeEntity(entities, id, updater, "updateEntityById");
 }
 
 /**
@@ -657,6 +654,9 @@ export function updateEntityById<
  * @param id - The ID of the entity to replace
  * @param replacement - The replacement entity
  * @returns A new array with the replaced entity
+ * @throws `ENTITY_ID_MISMATCH` when the replacement has another id, also
+ *   when no entity has the id that it looks up.
+ * @throws `DUPLICATE_ENTITY_ID` when more than one entity has the id.
  *
  * @example
  * ```typescript
@@ -675,13 +675,39 @@ export function replaceEntityById<
 	TId extends Id<string>,
 	T extends Identifiable<TId>,
 >(entities: ReadonlyArray<T>, id: TId, replacement: T): ReadonlyArray<T> {
-	let changed = false;
-	const mapped = entities.map((entity) => {
-		if (entity.id !== id) return entity;
-		if (replacement !== entity) changed = true;
-		return replacement;
-	});
-	return changed ? mapped : entities;
+	assertSameEntityId(replacement, id, "replaceEntityById");
+	return exchangeEntity(entities, id, () => replacement, "replaceEntityById");
+}
+
+function exchangeEntity<TId extends Id<string>, T extends Identifiable<TId>>(
+	entities: ReadonlyArray<T>,
+	id: TId,
+	nextOf: (entity: T) => T,
+	operation: string,
+): ReadonlyArray<T> {
+	const [current, duplicate] = entities.filter((entity) => entity.id === id);
+	if (current === undefined) return entities;
+	if (duplicate !== undefined) {
+		throw duplicateEntityIdError({ operation, entityId: id });
+	}
+	const next = nextOf(current);
+	assertSameEntityId(next, id, operation);
+	if (next === current) return entities;
+	return entities.map((entity) => (entity === current ? next : entity));
+}
+
+function assertSameEntityId<TId extends Id<string>>(
+	entity: Identifiable<TId>,
+	id: TId,
+	operation: string,
+): void {
+	if (entity.id !== id) {
+		throw entityIdMismatchError({
+			operation,
+			expectedId: id,
+			actualId: entity.id,
+		});
+	}
 }
 
 /**

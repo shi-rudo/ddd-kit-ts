@@ -318,7 +318,8 @@ owns the branches below. The
 For `add`:
 
 - Insert unconditionally for that identity.
-- Map a uniqueness violation to `DuplicateAggregateError`.
+- Map a violation of the identity constraint to `DuplicateAggregateError`.
+- Leave a violation of another unique constraint to `mapError`.
 - Do not turn the insert into an upsert.
 
 For `update`:
@@ -374,7 +375,7 @@ const order = reconstituteAggregateFromSnapshot(
 );
 ```
 
-For event sourcing, read the events after `snapshot.version` with
+For event sourcing, read the events after `order.version` with
 `readStreamPages` and replay them onto the restored aggregate with
 `reconstituteAggregateFromStreamPages`. See
 [Event Sourcing -> Snapshots](./event-sourcing.md#snapshots). Snapshot
@@ -2271,3 +2272,63 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `createIntegrationMessage` that can give a blank relationship id, and omit
   the id there. A consumer rejects such a message that is already in the
   broker, so drain the queue first if a producer sent blank ids.
+- `isDuplicate` of `versionedFlush` and of the root statements of
+  `relationalPersistence` is now `isDuplicateIdentity`. It must return `true`
+  only if the identity already exists. Before, the guide showed a check of the
+  unique-violation code alone. A taken email address then gave
+  `DuplicateAggregateError` with an id that no aggregate has. Do these steps:
+  - Rename the property. The compiler reports each site.
+  - Check the constraint of the identity, for example `users_pkey`. The
+    [repository guide](./repository.md#a-duplicate-identity-and-a-taken-business-key)
+    has a table of the stores.
+  - Map the violation of a business key in `mapError` to an error of the
+    application. Then search for a handler of `DuplicateAggregateError` or
+    `DUPLICATE_AGGREGATE` that expected a taken business key.
+- `createRepositoryContractTests` has a new test for a taken business key. It
+  is a visible skip until the harness provides
+  `createAggregateWithBusinessKeyOf`. A test that expects no skips must
+  change.
+- A pass of `OutboxDispatcher` remembers at most 128 times `batchSize`
+  acknowledged records. Before, it remembered all of them. If your adapter
+  returns a single record more than 64 batches after its acknowledgement, the
+  pass can deliver the record again without an
+  `AcknowledgedRecordPendingError`. Check that no poll of your adapter returns
+  a record after `markDispatched` resolved.
+- The snapshot recipe of the guide reconstitutes the snapshot before it reads
+  the stream. Before, a snapshot with a corrupt stored version made
+  `readStreamPages` throw a `RangeError`, and the aggregate stayed unloadable.
+  If you copied the recipe, reconstitute the snapshot first and pass
+  `restored.version` as `fromVersion`. See
+  [Snapshots](./event-sourcing.md#snapshots).
+- `updateEntityById` and `replaceEntityById` throw `ENTITY_ID_MISMATCH` when
+  the new entity has another id, and `DUPLICATE_ENTITY_ID` when more than one
+  entity has the id. Before, they returned the changed collection. Search for
+  an updater that spreads input data over the entity, and leave out the `id`
+  of that data.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject an outcome, a
+  state, or a payload that is not plain data with a `TypeError`. Before, they
+  dropped the methods of a class instance without an error. Search for a
+  handler that returns a `Result` or a value object with methods through
+  `withIdempotentCommit` or `IdempotentUnitOfWork`, and map it to plain data
+  in the handler. The contract suites of these ports now also write a class
+  instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
+  before it writes.
+- `DeadlineStore.schedule` must reject a `dueAt` that is not a valid `Date`
+  with a `TypeError`, before it writes. In a custom adapter, call
+  `assertValidDueAt(deadline.dueAt, subject)` first. The deadline contract
+  suite checks the rule. `InMemoryDeadlineStore` kept such a deadline without
+  an error before and never returned it. So a test that schedules with a wrong
+  date calculation can now fail.
+- An outbox and a deadline store keep the text of `lastErrorText(error)` as
+  `lastError`: the name and the message of the error. `InMemoryOutbox` kept the
+  message only. Make these changes:
+  - Search for an alert, a query, or a test that compares the `lastError` of an
+    outbox record. The text `boom` is now `Error: boom`, and the text `unknown`
+    is gone: a dead letter without a reported error has no `lastError`.
+  - In a custom `DispatchTrackingOutbox` or `DeadlineStore`, store
+    `lastErrorText(error)`. If it returns `undefined`, keep the stored text, for
+    example with `last_error = coalesce($2, last_error)`. In
+    `requeueDeadLetters`, clear the text.
+
+  The two contract suites have a test for each rule.

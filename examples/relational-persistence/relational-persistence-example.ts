@@ -105,9 +105,16 @@ export class RestaurantStoreUnavailableError extends InfrastructureError<"RESTAU
 	}
 }
 
-/** PostgreSQL reports a unique violation as SQLSTATE `23505`. */
-const isUniqueViolation = (error: unknown): boolean =>
-	error instanceof Error && "code" in error && error.code === "23505";
+/**
+ * PostgreSQL reports each unique violation as SQLSTATE `23505`. The name of
+ * the constraint tells that the identity already exists.
+ */
+const isDuplicateRestaurantId = (error: unknown): boolean =>
+	error instanceof Error &&
+	"code" in error &&
+	error.code === "23505" &&
+	"constraint" in error &&
+	error.constraint === "restaurants_pkey";
 
 // #region child-rows
 type MenuItemRow = {
@@ -339,7 +346,7 @@ export const restaurants = defineRepository<ForStoringRestaurants>()({
 					],
 				);
 			},
-			isDuplicate: isUniqueViolation,
+			isDuplicateIdentity: isDuplicateRestaurantId,
 			update: async (tx, write) => {
 				const { rows } = await tx.query(
 					`UPDATE restaurants SET name = $1, version = $2

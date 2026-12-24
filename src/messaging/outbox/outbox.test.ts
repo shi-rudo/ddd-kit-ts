@@ -1603,7 +1603,7 @@ describe("InMemoryOutbox", () => {
 			expect(deadLetter).toMatchObject({
 				dispatchId: e.eventId,
 				attempts: 1,
-				lastError: "rejected payload",
+				lastError: "Error: rejected payload",
 			});
 			expect(await outbox.deadLetters()).toEqual([deadLetter]);
 		});
@@ -1641,8 +1641,8 @@ describe("InMemoryOutbox", () => {
 			expect(deadLetter).toMatchObject({
 				dispatchId: e.eventId,
 				attempts: 1,
-				lastError: "unknown",
 			});
+			expect(deadLetter?.lastError).toBeUndefined();
 		});
 
 		it("keeps insertion order across failures (a failed record does not move)", async () => {

@@ -33,7 +33,14 @@ export function createReplayableStreamPages<Evt extends AnyDomainEvent>(
 ): ReplayableStreamPages<Evt> {
 	const limit = options.limit ?? Math.max(options.tail.length, 1);
 	assertPositiveSafeInteger("createReplayableStreamPages", "limit", limit);
-	const tail = deepFreeze(structuredClone([...options.tail]));
+	const tail = structuredClone([...options.tail]);
+	// The nesting limit counts from the root of the payload and of the
+	// metadata, so each of them freezes before the array around them.
+	for (const event of tail) {
+		deepFreeze(event.payload);
+		deepFreeze(event.metadata);
+	}
+	deepFreeze(tail);
 	const pages = sliceIntoPages(tail, limit);
 	return {
 		stream,

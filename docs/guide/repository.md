@@ -300,7 +300,7 @@ const orders = defineRepository<ForStoringOrders>()({
         version: write.version,
       });
     },
-    isDuplicate: isUniqueViolation,
+    isDuplicateIdentity: isDuplicateOrderId,
     update: async (tx, write) => {
       const result = await tx
         .update(orderTable)
@@ -369,7 +369,7 @@ const ledgerEntries = defineRepository<ForAppendingLedgerEntries>()({
   create: (_tx: DrizzleTx) => ({}),
   flush: versionedFlush({
     insert: (tx: DrizzleTx, write) => insertLedgerEntry(tx, write),
-    isDuplicate: isUniqueViolation,
+    isDuplicateIdentity: isDuplicateLedgerEntryId,
   }),
   mapError: (error, write) => {
     if (error instanceof InfrastructureError) return error;
@@ -468,9 +468,10 @@ the predicate.
 entry. The adapter supplies the store statements, and the helper owns the
 branches:
 
-- `insert` runs for `add`. If it throws and `isDuplicate(error)` is true, the
-  helper raises `DuplicateAggregateError` with the error as cause. Every other
-  error propagates unchanged and reaches `mapError`.
+- `insert` runs for `add`. If it throws and `isDuplicateIdentity(error)` is
+  true, the helper raises `DuplicateAggregateError` with the error as cause.
+  Every other error propagates unchanged and reaches `mapError`, also the
+  unique violation of a business key.
 - `update` and `remove` run the compare-and-set and return the count of
   matched rows. On zero rows the helper reads `currentVersion` and raises
   `ConcurrencyConflictError` with `expectedVersion` and a `reason` that names
@@ -483,8 +484,8 @@ The statements follow the definition options. A definition with
 `physicalRemoval: true` supplies `remove`, and a definition without it omits
 `remove`. A definition with `appendOnly: true` omits `update`. A definition
 that supplies `update` or `remove` also supplies `currentVersion`. A
-definition that never updates or removes supplies `insert` and `isDuplicate`
-only. The compiler checks the `currentVersion` pairing, and the flush rejects
+definition that never updates or removes supplies `insert` and
+`isDuplicateIdentity` only. The compiler checks the `currentVersion` pairing, and the flush rejects
 statements that carry `update` or `remove` without `currentVersion` when it
 is built.
 
@@ -497,8 +498,8 @@ defect:
 - `no_row_count`: the statement returned a value that is no row count.
 - `no_expected_version`: the write carries no `expectedVersion`, so it did not
   come from a loaded aggregate.
-- `duplicate_check_failed`: `isDuplicate` threw. The insert failure stays the
-  cause, and the failure of the check is in `classifierCause`.
+- `duplicate_check_failed`: `isDuplicateIdentity` threw. The insert failure
+  stays the cause, and the failure of the check is in `classifierCause`.
 
 A wiring error never reaches `mapError`. The commit phase recognises the kit's
 wiring family and hands such an error to the caller unchanged. A mapper must
@@ -553,12 +554,9 @@ reports 0 there, and the helper reads that as a failed write. MySQL counts
 changed rows by default, so a mysql2 connection needs the `FOUND_ROWS` flag.
 Postgres and SQLite count matched rows.
 
-`isDuplicate` is driver-specific too. Postgres reports a unique violation as
-SQLSTATE `23505`. SQLite reports `SQLITE_CONSTRAINT_UNIQUE`. It classifies the
-errors of `insert` only. A store that holds a unique index on a business key
-can reject an update as well. Such an error passes to `mapError` unchanged,
-because it is a violated business rule, not a duplicate identity. Map it there
-to an error of the application.
+`isDuplicateIdentity` is driver-specific too. It must check the constraint of
+the identity, not only the code for a unique violation. See
+[A duplicate identity and a taken business key](#a-duplicate-identity-and-a-taken-business-key).
 
 Annotate the transaction on `insert`, as the example does. The other
 statements take the transaction type from that annotation. The aggregate and
@@ -576,7 +574,7 @@ flush: async (tx: DrizzleTx, write) => {
     try {
       await insertOrder(tx, write);
     } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
+      if (!isDuplicateOrderId(error)) throw error;
       throw new DuplicateAggregateError({
         identity: write.aggregateIdentity,
         cause: error,
@@ -620,6 +618,72 @@ and throws `INVALID_FLUSH_STATEMENT` with the reason `no_version`.
 `versionedFlush` uses the same function. Do not classify by hand: the
 `version_unchanged` case is the one a copy forgets, and it is the one that
 stops a retry of a write that can never succeed.
+
+### A duplicate identity and a taken business key
+
+`isDuplicateIdentity` answers one question: does this error say that the
+identity of the aggregate already exists? It classifies the errors of `insert`
+only. The code for a unique violation is often not enough, because a unique
+business key can give the same code. Check the constraint of the identity:
+
+| Store | The primary key exists already | Another unique key is taken |
+| --- | --- | --- |
+| PostgreSQL | SQLSTATE `23505`, `constraint` is for example `users_pkey` | SQLSTATE `23505`, `constraint` is for example `users_email_key` |
+| SQLite | `SQLITE_CONSTRAINT_PRIMARYKEY` (extended code 1555) | `SQLITE_CONSTRAINT_UNIQUE` (extended code 2067) |
+| MySQL 8.0.19 and later | errno `1062`, the message ends with `for key 'users.PRIMARY'` | errno `1062`, the message ends with `for key 'users.email'` |
+| MariaDB | errno `1062`, the message ends with `for key 'PRIMARY'` | errno `1062`, the message ends with `for key 'email'` |
+
+On MySQL and MariaDB, compare only the end of the message. The start contains
+the rejected value, which can come from a user. If an ORM wraps the driver
+error, read the fields from its `cause`.
+
+A taken business key is a violated business rule, not a duplicate identity: no
+aggregate with the new id exists. The error reaches `mapError` unchanged, for
+an `add` and for an `update`. Map it there to an error of the application:
+
+```ts
+const violatesUnique = (error: unknown, constraint: string): boolean =>
+  error instanceof DatabaseError && // from "pg"
+  error.code === "23505" &&
+  error.constraint === constraint;
+
+class EmailAlreadyTakenError extends InfrastructureError<"EMAIL_ALREADY_TAKEN"> {
+  constructor(cause: unknown) {
+    super({
+      code: "EMAIL_ALREADY_TAKEN",
+      message: "Another user has this email address",
+      cause,
+    });
+  }
+}
+
+const users = defineRepository<ForStoringUsers>()({
+  aggregate: User,
+  persistence: userPersistence,
+  create: (tx: PgTx, tracking: RepositoryTracking<User>) =>
+    new PgUserReadAdapter(tx, tracking),
+  flush: versionedFlush({
+    insert: (tx: PgTx, write) => insertUser(tx, write),
+    isDuplicateIdentity: (error) => violatesUnique(error, "users_pkey"),
+    update: (tx, write) => updateUser(tx, write),
+    currentVersion: (tx, id) => loadUserVersion(tx, id),
+  }),
+  mapError: (error, write) => {
+    if (error instanceof InfrastructureError) return error;
+    if (violatesUnique(error, "users_email_key")) {
+      return new EmailAlreadyTakenError(error);
+    }
+    return new UserStoreUnavailableError(write.aggregateIdentity, error);
+  },
+});
+```
+
+One insert can violate both constraints, for example when a client sends the
+same request again. The store then reports only one of them, and SQLite can
+report the business key. If a repeated request must succeed, do not rely on
+`DuplicateAggregateError` alone. Use an
+[idempotency key](./idempotency.md), or load the aggregate by its id in a new
+unit of work.
 
 ## A root row and child tables
 
@@ -919,8 +983,8 @@ transaction changed the child rows. The error thus has one of these causes:
 - A cascade of a foreign key that `references` does not name removed the rows
   before the statement ran.
 
-`isDuplicate` classifies the errors of the root insert only. The error of a
-child statement reaches `mapError` unchanged. An example is a foreign key
+`isDuplicateIdentity` classifies the errors of the root insert only. The error
+of a child statement reaches `mapError` unchanged. An example is a foreign key
 violation.
 
 The flush reads only a change set that the `persistence` of the same
@@ -1064,28 +1128,28 @@ await snapshotStore.save(identity, snapshot);
 ```
 
 Loading creates a fresh aggregate. For event sourcing, replay the events after
-`snapshot.version` on that fresh instance and let the kit check that the
-replay ends at the stream head:
+the version of that instance, and let the kit check that the replay ends at
+the stream head:
 
 ```ts
-const discardSnapshotAndReplay = async (): Promise<Order | undefined> => {
-  const replayed = await replayFromZero(orderId);
-  await snapshotStore.delete(identity);
-  return replayed;
-};
+const restored = reconstituteAggregateFromSnapshot(
+  orderSnapshots,
+  orderId,
+  snapshot,
+);
 
 const read = await readStreamPages(eventStore, identity, {
-  fromVersion: snapshot.version,
+  fromVersion: restored.version,
   limit: 256,
 });
 if (!read.reachable) return discardSnapshotAndReplay();
 
-const reconstituted = await reconstituteAggregateFromStreamPages(
-  () => reconstituteAggregateFromSnapshot(orderSnapshots, orderId, snapshot),
+const caughtUp = await reconstituteAggregateFromStreamPages(
+  () => restored,
   read,
 );
-if (reconstituted.isErr()) return discardSnapshotAndReplay();
-const order = reconstituted.value;
+if (caughtUp.isErr()) return discardSnapshotAndReplay();
+const order = caughtUp.value;
 ```
 
 A snapshot beyond the head outlived its stream. `readStreamPages` reports
@@ -1094,7 +1158,8 @@ the snapshot. `readStreamPages` reads the events after the snapshot page by
 page. Pages that end short of the target version throw
 `ReplayTargetMismatchError`, and a page that runs past it throws
 `InvalidEventStreamPageError`: in both cases the adapter broke its contract.
-The complete recipe with the coded discard set is in
+The complete recipe, with `discardSnapshotAndReplay` and the coded discard set
+for the reconstitution, is in
 [Event Sourcing -> Snapshots](./event-sourcing.md#snapshots).
 
 `captureAggregateSnapshot` supplies no hidden clock and performs no I/O. It
@@ -1249,6 +1314,14 @@ one does not match, so a wrong value cannot drop the OCC proofs. The
 duplicate-add proof is the concurrency proof that remains for an append-only
 port, so it is mandatory there. Provide `createAggregateWithId` and keep
 `insertsAreDuplicateChecked`, or the proof fails instead of skipping.
+
+If the store has a unique constraint beside the identity, provide
+`createAggregateWithBusinessKeyOf(aggregate)`. It gives a new aggregate with an
+id of its own and the business key of `aggregate`. The suite then proves that a
+taken business key does not become `DuplicateAggregateError`. The suite cannot
+see the constraints of the store. So this test stays a visible skip when the
+harness does not provide the function, also for a store without such a
+constraint.
 
 The suite is the only proof of the OCC predicate. A missing or wrong predicate
 raises no error: the stale write succeeds, and the newer state is lost. The

@@ -155,9 +155,11 @@ export type KitWiringErrorCode =
 	| "DIRECT_EVENT_RECORDING"
 	| "DIRECT_STATE_MUTATION"
 	| "DUPLICATE_CHILD_ROW_KEY"
+	| "DUPLICATE_ENTITY_ID"
 	| "DUPLICATE_EVENT_ID"
 	| "DUPLICATE_HANDLER_REGISTRATION"
 	| "DUPLICATE_KIT_COPY"
+	| "ENTITY_ID_MISMATCH"
 	| "ERROR_MAPPER_FAILED"
 	| "EVENT_BUS_CLOSED"
 	| "EVENT_COLLECTION_FAILED"
@@ -665,6 +667,8 @@ export class InvalidIntegrationMessageError extends InfrastructureError<"INVALID
  * same dispatch pass already acknowledged with `markDispatched`. The
  * acknowledgement did not take effect, or the read lags behind it. The pass
  * ends and backs off instead of delivering the record again in a hot loop.
+ * The pass remembers a bounded number of acknowledged records, so a record
+ * that comes back much later can be delivered again without this error.
  */
 export class AcknowledgedRecordPendingError extends InfrastructureError<"ACKNOWLEDGED_RECORD_PENDING"> {
 	constructor(public readonly dispatchId: string) {
@@ -743,6 +747,45 @@ export function missingEntityIdError(
 	return new KitWiringError({
 		code: "MISSING_ENTITY_ID",
 		message: `Entity ID must be a non-blank string; received ${describeRejectedId(received)}.`,
+	});
+}
+
+/**
+ * Thrown by `replaceEntityById` and `updateEntityById` when the new entity
+ * has another id than the entity that it replaces. The collection would lose
+ * one entity and could hold another id twice.
+ */
+export function entityIdMismatchError(options: {
+	readonly operation: string;
+	readonly expectedId: unknown;
+	readonly actualId: unknown;
+}): KitWiringError<"ENTITY_ID_MISMATCH"> {
+	return new KitWiringError({
+		code: "ENTITY_ID_MISMATCH",
+		message:
+			`${options.operation}: the new entity for the id ` +
+			`${describeRejectedId(options.expectedId)} has the id ` +
+			`${describeRejectedId(options.actualId)}. Keep the id of the entity. ` +
+			"To exchange one entity for another, remove the old one and add the new one.",
+		details: { ...options },
+	});
+}
+
+/**
+ * Thrown by `replaceEntityById` and `updateEntityById` when more than one
+ * entity of the collection has the id, so the id names no single entity.
+ */
+export function duplicateEntityIdError(options: {
+	readonly operation: string;
+	readonly entityId: unknown;
+}): KitWiringError<"DUPLICATE_ENTITY_ID"> {
+	return new KitWiringError({
+		code: "DUPLICATE_ENTITY_ID",
+		message:
+			`${options.operation}: more than one entity of the collection has the id ` +
+			`${describeRejectedId(options.entityId)}. The ids of a collection are ` +
+			"unique, so reject the second entity where the aggregate adds it.",
+		details: { ...options },
 	});
 }
 
@@ -1813,16 +1856,22 @@ export class AggregateNotFoundError extends InfrastructureError<"AGGREGATE_NOT_F
 
 /**
  * Thrown by a repository's `add()` flush when a row with the
- * aggregate's id already exists (unique-constraint violation): two
- * concurrent creators raced on the same business-derived id, or the
- * id generator collided. Same delegation model as
- * {@link ConcurrencyConflictError}: the kit ships the class, the
- * consumer repository maps its driver's unique-violation signal to it
- * instead of letting a raw driver error escape -
+ * aggregate's id already exists: two concurrent creators raced on the same
+ * business-derived id, or the id generator collided. Same delegation model
+ * as {@link ConcurrencyConflictError}: the kit ships the class, and the
+ * consumer repository maps the driver error that names the constraint of the
+ * identity. For an identity that is the primary key:
  *
- * - Postgres: SQLSTATE `23505` (`unique_violation`)
- * - MySQL/MariaDB: errno `1062` (`ER_DUP_ENTRY`)
- * - SQLite: `SQLITE_CONSTRAINT_UNIQUE` (extended code 2067)
+ * - PostgreSQL: SQLSTATE `23505` and the constraint name, for example
+ *   `users_pkey`
+ * - MySQL and MariaDB: errno `1062`, and a message that ends with the key
+ *   `PRIMARY`. MySQL 8.0.19 and later put the table name before it, for
+ *   example `users.PRIMARY`
+ * - SQLite: `SQLITE_CONSTRAINT_PRIMARYKEY` (extended code 1555)
+ *
+ * A unique violation of a business key, for example an email address, is not
+ * this error: no aggregate with `identity` exists. Map it in `mapError` to an
+ * error of the application.
  *
  * `InfrastructureError` because the storage boundary detects the
  * collision. NOT retryable: re-running the same INSERT cannot succeed.
@@ -2309,9 +2358,11 @@ export type KitErrorCode =
 	| "DOMAIN_TRANSITION_GUARD_REJECTED"
 	| "DUPLICATE_AGGREGATE"
 	| "DUPLICATE_CHILD_ROW_KEY"
+	| "DUPLICATE_ENTITY_ID"
 	| "DUPLICATE_EVENT_ID"
 	| "DUPLICATE_KIT_COPY"
 	| "DUPLICATE_HANDLER_REGISTRATION"
+	| "ENTITY_ID_MISMATCH"
 	| "ERROR_MAPPER_FAILED"
 	| "EVENT_AGGREGATE_IDENTITY_INVALID"
 	| "EVENT_BUS_CLOSED"

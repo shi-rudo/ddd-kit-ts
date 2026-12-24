@@ -3,9 +3,13 @@ import {
 	type AggregateSnapshot,
 	assertJsonSafe,
 	type SnapshotStore,
-	toVersion,
+	type Version,
 } from "@shirudo/ddd-kit";
 import type { PgQueryExecutor } from "./pg-query-executor";
+import {
+	dateFromMilliseconds,
+	selectMilliseconds,
+} from "./timestamp-milliseconds";
 
 /**
  * The latest snapshot of each aggregate. A snapshot is derived data, so the store
@@ -21,16 +25,26 @@ export class PgSnapshotStore<TState = unknown>
 {
 	constructor(private readonly executor: PgQueryExecutor) {}
 
+	/**
+	 * Returns an invalid `snapshotAt` for a stored time that a `Date` cannot
+	 * hold. A rejection would block the aggregate, although a restore does not
+	 * read this time.
+	 */
 	async load(
 		identity: AggregateIdentity,
 	): Promise<AggregateSnapshot<TState> | undefined> {
 		const { rows } = await this.executor.query<{
 			readonly state: string;
 			readonly version: string;
-			readonly snapshot_at: Date;
+			/** `timestamptz` as milliseconds since 1970. */
+			readonly snapshot_at_ms: string;
 			readonly schema_version: number | null;
 		}>(
-			`SELECT state::text AS state, version::text AS version, snapshot_at, schema_version
+			`SELECT
+				state::text AS state,
+				version::text AS version,
+				${selectMilliseconds("snapshot_at")} AS snapshot_at_ms,
+				schema_version
 			FROM ddd_kit_snapshot
 			WHERE aggregate_type = $1 AND aggregate_id = $2 AND NOT ended`,
 			[identity.aggregateType, identity.aggregateId],
@@ -39,8 +53,10 @@ export class PgSnapshotStore<TState = unknown>
 		if (row === undefined) return undefined;
 		return {
 			state: JSON.parse(row.state),
-			version: toVersion(Number(row.version)),
-			snapshotAt: row.snapshot_at,
+			// Not checked here: an error from load would hide a corrupt version from
+			// the load path, which discards such a snapshot.
+			version: Number(row.version) as Version,
+			snapshotAt: dateFromMilliseconds(row.snapshot_at_ms),
 			...(row.schema_version === null
 				? {}
 				: { schemaVersion: row.schema_version }),

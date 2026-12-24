@@ -21,7 +21,7 @@ export interface IsolatedSchema {
 export async function openIsolatedSchema({
 	defaultTransactionIsolation,
 	...poolOptions
-}: Pick<PoolConfig, "max" | "query_timeout"> & {
+}: Pick<PoolConfig, "max" | "query_timeout" | "types"> & {
 	/** The isolation level of a transaction that names none, as `repeatable read`. */
 	readonly defaultTransactionIsolation?: string;
 } = {}): Promise<IsolatedSchema> {

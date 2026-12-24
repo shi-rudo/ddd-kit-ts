@@ -116,6 +116,13 @@ the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
 the answer to the `COMMIT`, for example for a deferred constraint, reaches
 the caller unchanged, and its `commitOutcome` is `"unknown"`.
 
+After such an answer with the severity `ERROR`, the connection returns to the
+pool. A `FATAL` or a `PANIC`, for example from `pg_terminate_backend`, ends the
+session, so the scope destroys the connection. The driver gives only the
+severity in the language of `lc_messages`. If your server translates `ERROR`,
+the scope destroys the connection after each error at the `COMMIT`, and the pool
+opens a new one.
+
 ### A restart of PostgreSQL
 
 `test/postgres-restart.test.ts` kills PostgreSQL during a write and during the
@@ -227,6 +234,28 @@ await assertPgSchema(fromPgPool(pool), ["outbox", "idempotency"]);
 The names are the names of the files in `sql/`. If a table or a column is
 missing, the call rejects with a `PgSchemaMismatchError` that names it. The check
 only reads. It does not compare types, constraints or indexes.
+
+### Timestamps and type parsers
+
+The stores return the same values whatever type parsers your pool sets for
+`timestamptz`, `bigint`, and `jsonb`, and each timestamp is a `Date`. A timestamp
+keeps its milliseconds exactly. A `Date` has no microseconds, so a read drops the
+microseconds that another writer stored. The stores write the years 1 to 9999,
+and PostgreSQL rejects another year.
+
+Another writer can store a time that a `Date` cannot hold, for example
+`infinity`. The stores treat such a row as follows:
+
+- **An event** gives a `PgEventDecodeError` with a `RangeError` as its `cause`. A
+  read of its stream rejects with it. If `PgOutbox` has the option
+  `onUndecodableEvent`, a poll reports the event to it and holds back only its
+  aggregate. Without the option, which only a `codec` requires, the poll rejects,
+  and the dispatcher reports the error to `onPollError`.
+- **A deadline** is delivered with the earliest or the latest valid `Date` as its
+  `dueAt`. So `-infinity` in `due_at` and `deliverable_at` makes a deadline due at
+  once, and such a row does not block the others.
+- **A snapshot** loads with an invalid `Date` as its `snapshotAt`. A restore does
+  not read that time.
 
 ### Upgrade the tables
 
@@ -420,8 +449,8 @@ actions:
   decode the record. No subscriber receives the event, and the later events of
   its aggregate go out without it.
 
-`deadLetters()` returns no partial list. If the codec cannot decode one of the
-dead letters, the call rejects with `PgEventDecodeError`.
+`deadLetters()` returns no partial list. If one of the dead letters cannot be
+decoded, the call rejects with `PgEventDecodeError`.
 
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of

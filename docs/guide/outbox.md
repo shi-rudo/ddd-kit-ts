@@ -564,6 +564,12 @@ The dispatcher has a narrow contract:
   already acknowledged. `onPollError` then receives
   `AcknowledgedRecordPendingError`, and the loop backs off. The cause is an
   acknowledgement that did not take effect, or a read that lags behind it.
+  After `markDispatched` resolves, a correct adapter never returns the record
+  again. The memory of a pass has a limit: it keeps the ids of the last 64
+  batches, and of 64 batches from an earlier part of the pass. So a pass
+  ends when the outbox returns all its records again and again, also if the
+  loop is long. A single record that comes back after more than 64 batches
+  can be delivered again without this error.
 - It ends a pass when `getPending` returns a record without a valid source.
   It delivers no record of that batch. `onPollError` then receives a
   `TypeError`, and the loop backs off.
@@ -729,6 +735,12 @@ commits the transition and before the observer runs. Poll `deadLetters()` from
 durable monitoring for reconciliation; use `onDeadLetter` for the immediate
 signal. Observer throws and rejected promises are neutralized so monitoring
 cannot alter delivery state.
+
+Each dead letter has the last reported error in `lastError`: the name and the
+message, for example `RangeError: payload too large`. A deadline store keeps the
+same text, so one search finds a failure in both sets. A report without an error
+keeps the earlier text. An adapter of your own gets the text from
+`lastErrorText`, which never throws.
 
 Recovery is explicit:
 
@@ -899,7 +911,11 @@ or HTTP `2xx`. The shell timeout bounds how long the dispatcher waits; it cannot
 terminate an arbitrary promise. Ignoring both signal and deadline can overlap a
 late publish with its retry and is not a production-safe adapter. If you
 fire-and-forget and return early, the dispatcher will
-mark the record as dispatched even though the broker may never store it. A
+mark the record as dispatched even though the broker may never store it.
+
+With a tracking outbox, the expiry of the shell timeout (`deliveryTimeoutMs`)
+consumes an attempt, whatever the classifier says. So a record whose delivery
+always reaches that timeout becomes a dead letter at the attempt ceiling. A
 `TimeoutError` that the sink raises before `deliveryTimeoutMs` expires is a
 transient delivery failure by default. It leaves the record pending and
 consumes no attempt. So a record whose delivery fails with such a timeout

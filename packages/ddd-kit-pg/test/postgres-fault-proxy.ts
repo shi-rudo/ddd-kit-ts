@@ -24,6 +24,8 @@ export interface PostgresFaultProxy {
 	loseNextRequest(command: Command, loss: SocketLoss): Promise<void>;
 	/** Cuts the connection after PostgreSQL ran the next `command`: the client never gets the answer. */
 	loseNextReply(command: Command, loss: SocketLoss): Promise<void>;
+	/** Discards the next `command` and keeps the connection open: PostgreSQL never gets it. */
+	discardNextRequest(command: Command): Promise<void>;
 	cutOpenConnections(loss: SocketLoss): void;
 	close(): Promise<void>;
 }
@@ -31,7 +33,8 @@ export interface PostgresFaultProxy {
 interface Fault {
 	readonly side: "request" | "reply";
 	readonly command: Command;
-	readonly loss: SocketLoss;
+	/** Without a loss, the connection stays open. */
+	readonly loss: SocketLoss | undefined;
 	readonly occurred: () => void;
 }
 
@@ -111,7 +114,7 @@ export async function openPostgresFaultProxy(
 						commandOf(message)?.startsWith(fault.command)
 					) {
 						armed = undefined;
-						cut(fault.loss);
+						if (fault.loss !== undefined) cut(fault.loss);
 						fault.occurred();
 						return;
 					}
@@ -138,7 +141,7 @@ export async function openPostgresFaultProxy(
 	uri.hostname = "127.0.0.1";
 	uri.port = String((server.address() as AddressInfo).port);
 
-	const arm = (side: Fault["side"], command: Command, loss: SocketLoss) =>
+	const arm = (side: Fault["side"], command: Command, loss?: SocketLoss) =>
 		new Promise<void>((occurred) => {
 			armed = { side, command, loss, occurred };
 		});
@@ -153,6 +156,7 @@ export async function openPostgresFaultProxy(
 		},
 		loseNextRequest: (command, loss) => arm("request", command, loss),
 		loseNextReply: (command, loss) => arm("reply", command, loss),
+		discardNextRequest: (command) => arm("request", command),
 		cutOpenConnections,
 		close: async () => {
 			cutOpenConnections("closed");

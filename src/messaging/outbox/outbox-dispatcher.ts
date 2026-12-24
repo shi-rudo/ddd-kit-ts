@@ -29,6 +29,10 @@ import {
 import { assertTimerDelay } from "../../internal/validate";
 import type { EventBus } from "../event-bus/ports";
 import {
+	type AcknowledgedIds,
+	createAcknowledgedIds,
+} from "./acknowledged-ids";
+import {
 	type DeadLetterRecord,
 	type DispatchTrackingOutbox,
 	isDispatchTrackingOutbox,
@@ -274,14 +278,15 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	/**
 	 * Classifies delivery errors as transient, permanent, or unknown. With a
 	 * tracking outbox, a transient failure postpones the record and counts no
-	 * attempt. An unknown failure counts an attempt, and the record
-	 * dead-letters at the attempt ceiling. A permanent failure counts an
-	 * attempt and moves the record to the dead letters, whatever its attempt
-	 * count. The default is `classifyDeliveryFailure`, which answers
-	 * transient or unknown. Only a custom classifier answers permanent. A
-	 * throwing or invalid custom classifier becomes unknown and is exposed
-	 * through the observer assessment without replacing the original
-	 * delivery error.
+	 * attempt. The exception is the expiry of `deliveryTimeoutMs`: it counts
+	 * an attempt also when the classifier answers transient. An unknown
+	 * failure counts an attempt, and the record dead-letters at the attempt
+	 * ceiling. A permanent failure counts an attempt and moves the record to
+	 * the dead letters, whatever its attempt count. The default is
+	 * `classifyDeliveryFailure`, which answers transient or unknown. Only a
+	 * custom classifier answers permanent. A throwing or invalid custom
+	 * classifier becomes unknown and is exposed through the observer
+	 * assessment without replacing the original delivery error.
 	 *
 	 * A classifier can answer a `DeliveryFailureClassification` in place of
 	 * the kind, and give the redelivery delay with it. Without a tracking
@@ -466,7 +471,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const pass: DispatchPass = {
-			acknowledged: new Set(),
+			acknowledged: createAcknowledgedIds(this.batchSize),
 			deliveryFailed: false,
 			failuresInARow: 0,
 		};
@@ -777,8 +782,7 @@ function trackingViewOf<Evt extends AnyDomainEvent>(
 
 /** The state of one pass of the dispatcher. */
 interface DispatchPass {
-	/** The ids of the records that the pass acked. */
-	readonly acknowledged: Set<string>;
+	readonly acknowledged: AcknowledgedIds;
 	/** Whether a delivery failed in the pass. */
 	deliveryFailed: boolean;
 	/** The failed deliveries after the last delivery of the pass. */

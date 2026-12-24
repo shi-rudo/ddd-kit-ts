@@ -129,6 +129,55 @@ export async function assertKeptOrRejected(fidelity: {
 	);
 }
 
+class OrderReference {
+	constructor(readonly orderId: string) {}
+
+	label(): string {
+		return `Order ${this.orderId}`;
+	}
+}
+
+/**
+ * Data outside the plain-data rule: a class instance. `JSON.stringify` and
+ * `structuredClone` keep its fields and drop its methods without an error.
+ */
+export function dataWithClassInstance(): { readonly order: object } {
+	return { order: new OrderReference("order-1") };
+}
+
+/**
+ * Requires that a durable port rejects data with a class instance. A replay or
+ * a load would otherwise return a value without the methods of the original.
+ */
+export async function assertClassInstanceRejected(
+	subject: string,
+	write: () => Promise<unknown>,
+): Promise<void> {
+	const rejection = await captureRejection(write());
+	if (rejection instanceof ContractViolation) throw rejection;
+	assert(
+		rejection !== undefined,
+		`${subject} accepted a class instance. Reject a value that is not plain ` +
+			"data. An adapter that stores JSON can call assertJsonSafe before it " +
+			"writes, and another adapter can call copyPlainData.",
+	);
+}
+
+/** A failed delivery, and the last error that a dead letter keeps for it. */
+export function namedDeliveryError(): {
+	readonly error: Error;
+	readonly lastError: string;
+} {
+	const error = new Error("the broker is down");
+	error.name = "BROKER_UNAVAILABLE";
+	return { error, lastError: "BROKER_UNAVAILABLE: the broker is down" };
+}
+
+/** A thrown value for which `String(value)` throws. */
+export function errorWithoutText(): object {
+	return Object.create(null);
+}
+
 /**
  * Default bound for the overlapping `run` calls of the contract suites, in
  * milliseconds. On an environment that gives each `run` call its own

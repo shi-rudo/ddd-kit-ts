@@ -761,8 +761,8 @@ immutable. Run one kit version per process during a cutover.
     compiler rejects a reference to an unknown table, a table that
     references itself, and a function of `references` whose result is no
     key.
-  - `isDuplicate` classifies the errors of the root insert only. The error
-    of a child statement reaches `mapError` unchanged.
+  - `isDuplicateIdentity` classifies the errors of the root insert only. The
+    error of a child statement reaches `mapError` unchanged.
   - The `update` statement and the `remove` statement of a child table
     return the count of the rows that they matched. The `insert` statement
     returns no value. If the count is not the count of the rows that the
@@ -1230,6 +1230,74 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- An `add` with a taken business key, for example an email address, no longer
+  becomes `DuplicateAggregateError` with an id that no aggregate has.
+  `versionedFlush` and the root statements of `relationalPersistence` take
+  `isDuplicateIdentity` in place of `isDuplicate`. It tells only if the
+  identity already exists. The violation of another unique constraint reaches
+  `mapError` unchanged, as on an update. The guides and the JSDoc now check the
+  constraint name in PostgreSQL, `SQLITE_CONSTRAINT_PRIMARYKEY` in SQLite, and
+  the key `PRIMARY` in MySQL.
+- The repository contract suite proves that a taken business key does not
+  become `DuplicateAggregateError`. The harness provides
+  `createAggregateWithBusinessKeyOf` for it. Without it, the test is a visible
+  skip.
+- A pass of `OutboxDispatcher` remembers a limited number of acknowledged
+  dispatch ids: at most 128 times `batchSize`. Before, it kept the id of each
+  record that it delivered, so the memory grew until the first empty poll. A
+  record that comes back in one of the next 64 batches still ends the pass
+  with `AcknowledgedRecordPendingError`, and so does an outbox that returns
+  the same records in a longer loop. A single record that comes back later
+  can be delivered again without the error. The JSDoc of
+  `Outbox.markDispatched` states the rule for the adapter: no poll returns a
+  record after its acknowledgement.
+- The outbox guide, the deadlines guide, and the JSDoc of `classifyFailure`
+  and `deliveryTimeoutMs` give one rule for the expiry of
+  `deliveryTimeoutMs`: it counts an attempt, whatever the classifier says.
+  The behavior did not change.
+- The snapshot recipe in the event sourcing guide loads an aggregate whose
+  snapshot has a corrupt stored version, for example `-1`. The recipe discards
+  the snapshot and replays the full stream. Before, `readStreamPages` threw a
+  `RangeError` for that version, and the aggregate stayed unloadable. The
+  recipe now reconstitutes the snapshot first and reads the events after
+  `restored.version`. The guide shows the tested code of
+  `examples/snapshot-loading`.
+- An event payload, its metadata, a snapshot state, and a published command
+  can have 100 levels of nesting, as the props of a value object can. Before,
+  the freeze counted the envelope around the data as one more level, so
+  exactly 100 levels failed with an error that named no path.
+  `InMemoryEventStore` and `createReplayableStreamPages` accept each such
+  event. A `Date` is a leaf and adds no level in `deepFreeze` and `deepEqual`.
+- `replaceEntityById` and `updateEntityById` throw the wiring error
+  `ENTITY_ID_MISMATCH` when the replacement or the updater result has another
+  id. Before, the collection could end with two entities that share one id.
+  Both throw `DUPLICATE_ENTITY_ID` when more than one entity has the id.
+  Before, they changed each of these entities.
+- The command outbox rejects a command `version` that is no safe integer, and
+  `Projector` rejects a position or a stored checkpoint with such a number.
+  Before, both accepted a value such as `2 ** 53`, although a comparison with
+  the next integer is not exact there.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject a value that is
+  not plain data, for example a class instance or a `Result`. The write throws
+  a `TypeError` that names the path, and it stores nothing. Before, the stores
+  dropped the methods of such a value without an error. So the first call
+  returned a `Result` with `isOk`, and the replay returned an object without
+  it. The contract suites of the four ports have a case for this rule.
+- `InMemoryDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. Before, the store kept the
+  deadline, and no poll ever returned it. The port states this rule for every
+  adapter, and the deadline contract suite checks it. The new export
+  `assertValidDueAt` is the check for an adapter of your own.
+- `InMemoryOutbox` and `InMemoryDeadlineStore` keep the same text as the last
+  error of a failed delivery: the name and the message, for example
+  `Error: boom`. Before, the outbox kept the message only. A report without an
+  error now keeps the earlier text in the outbox too, and it no longer writes
+  `unknown`. `InMemoryOutbox.requeueDeadLetters` clears the text. A thrown
+  value that `String()` cannot convert now counts as a failed attempt. Before,
+  the store threw, counted nothing, and the delivery repeated without end. The
+  new export `lastErrorText` is the rule for an adapter of your own, and the
+  two contract suites check it.
 
 ## [2.2.0] - 2026-07-04
 

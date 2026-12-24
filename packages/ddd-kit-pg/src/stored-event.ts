@@ -5,13 +5,18 @@ import {
 } from "@shirudo/ddd-kit";
 import { PgEventDecodeError } from "./pg-errors";
 import type { PgEventCodec } from "./pg-event-codec";
+import {
+	dateFromMilliseconds,
+	selectMilliseconds,
+} from "./timestamp-milliseconds";
 
 /** The columns of an event that both the stream table and the outbox table keep. */
 export interface StoredEventRow {
 	readonly event_id: string;
 	readonly event_type: string;
 	readonly schema_version: number;
-	readonly occurred_at: Date;
+	/** `timestamptz` as milliseconds since 1970. */
+	readonly occurred_at_ms: string;
 	/** `jsonb` as text, because `pg` parses SQL NULL and JSON null to the same value. */
 	readonly payload: string | null;
 	readonly metadata: string | null;
@@ -20,7 +25,8 @@ export interface StoredEventRow {
 /** The select list of {@link StoredEventRow} for a table alias. */
 export const storedEventColumns = (alias: string): string =>
 	`${alias}.event_id, ${alias}.event_type, ${alias}.schema_version, ` +
-	`${alias}.occurred_at, ${alias}.payload::text AS payload, ` +
+	`${selectMilliseconds(`${alias}.occurred_at`)} AS occurred_at_ms, ` +
+	`${alias}.payload::text AS payload, ` +
 	`${alias}.metadata::text AS metadata`;
 
 /**
@@ -57,25 +63,28 @@ export function encodeStoredEvent<Evt extends AnyDomainEvent>(
 	return stored;
 }
 
-/** Builds the domain event of a row. The source is the identity of the row. */
+/**
+ * Builds the domain event of a row. The source is the identity of the row. Throws
+ * a `PgEventDecodeError` if the codec fails, or if a `Date` cannot hold the time
+ * of the event.
+ */
 export function decodeStoredEvent<Evt extends AnyDomainEvent>(
 	row: StoredEventRow,
 	source: AggregateIdentity,
 	codec: PgEventCodec<Evt> | undefined,
 ): Evt {
-	const stored: AnyDomainEvent = {
-		eventId: row.event_id,
-		type: row.event_type,
-		aggregateType: source.aggregateType,
-		aggregateId: source.aggregateId,
-		payload: row.payload === null ? undefined : JSON.parse(row.payload),
-		occurredAt: row.occurred_at,
-		schemaVersion: row.schema_version,
-		...(row.metadata === null ? {} : { metadata: JSON.parse(row.metadata) }),
-	};
-	if (codec === undefined) return stored as Evt;
 	try {
-		return codec.decode(stored);
+		const stored: AnyDomainEvent = {
+			eventId: row.event_id,
+			type: row.event_type,
+			aggregateType: source.aggregateType,
+			aggregateId: source.aggregateId,
+			payload: row.payload === null ? undefined : JSON.parse(row.payload),
+			occurredAt: occurredAtOf(row),
+			schemaVersion: row.schema_version,
+			...(row.metadata === null ? {} : { metadata: JSON.parse(row.metadata) }),
+		};
+		return codec === undefined ? (stored as Evt) : codec.decode(stored);
 	} catch (cause) {
 		throw new PgEventDecodeError({
 			eventId: row.event_id,
@@ -85,4 +94,14 @@ export function decodeStoredEvent<Evt extends AnyDomainEvent>(
 			cause,
 		});
 	}
+}
+
+function occurredAtOf(row: StoredEventRow): Date {
+	const occurredAt = dateFromMilliseconds(row.occurred_at_ms);
+	if (Number.isNaN(occurredAt.getTime())) {
+		throw new RangeError(
+			`occurred_at is outside the range of a Date: ${row.occurred_at_ms} milliseconds since 1970`,
+		);
+	}
+	return occurredAt;
 }

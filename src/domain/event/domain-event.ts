@@ -388,7 +388,7 @@ function buildDomainEventFactory(
 		const explicitOccurredAt =
 			stampOptions.occurredAt === undefined
 				? undefined
-				: copyValidEventDate(stampOptions.occurredAt);
+				: ownedEventDate(stampOptions.occurredAt);
 		if (stampOptions.eventId !== undefined) {
 			assertNonBlankEventField(
 				stampOptions.eventId,
@@ -409,9 +409,9 @@ function buildDomainEventFactory(
 			occurredAt,
 			metadata,
 		};
-		const owned = deepFreeze(stamp) as DomainEventStamp;
-		FACTORY_OWNED_EVENT_STAMPS.add(owned);
-		return owned;
+		Object.freeze(stamp);
+		FACTORY_OWNED_EVENT_STAMPS.add(stamp);
+		return stamp;
 	};
 
 	return Object.freeze({
@@ -528,9 +528,9 @@ export function buildUnstampedDomainEvent<T extends string, P>(
 		schemaVersion: options?.schemaVersion ?? 1,
 	};
 	markKitCopy(event);
-	const unstamped = deepFreeze(event) as UnstampedDomainEvent<T, P>;
-	UNSTAMPED_EVENTS.add(unstamped);
-	return unstamped;
+	Object.freeze(event);
+	UNSTAMPED_EVENTS.add(event);
+	return event;
 }
 
 /** Marks and freezes a kit-derived copy of an unstamped event. */
@@ -572,16 +572,9 @@ export function stampDomainEvent<T extends string, P>(
 	// A caller-built stamp is caller-owned and unfrozen: validate and copy
 	// the stamp fields before they enter the immutable event.
 	assertNonBlankEventField(stamp.eventId, "eventId", "EVENT_ID_INVALID");
-	const occurredAt = deepFreeze(copyValidEventDate(stamp.occurredAt)) as Date;
+	const occurredAt = ownedEventDate(stamp.occurredAt);
 	const metadata = ownedEventMetadata(stamp.metadata, "stampDomainEvent");
-	return buildStampedEvent(
-		event,
-		stamp.eventId,
-		occurredAt,
-		metadata === undefined
-			? undefined
-			: (deepFreeze(metadata) as EventMetadata),
-	);
+	return buildStampedEvent(event, stamp.eventId, occurredAt, metadata);
 }
 
 /**
@@ -785,35 +778,34 @@ function buildDomainEvent<T extends string, P>(
 	const occurredAt =
 		options?.occurredAt === undefined
 			? readEventClock(clock)
-			: copyValidEventDate(options.occurredAt);
+			: ownedEventDate(options.occurredAt);
 	const schemaVersion = options?.schemaVersion ?? 1;
 	const event: DomainEvent<T, P> = {
 		eventId,
 		type,
 		aggregateId: options?.aggregateId,
 		aggregateType: options?.aggregateType,
-		// Defensive copies throughout: the deep-freeze below must never
-		// reach the caller's own object graph. Without the clone, passing
+		// Defensive copies throughout: the deep freeze of a field must never
+		// reach the caller's own object graph. Without the copy, passing
 		// (parts of) live aggregate state as payload, or reusing a metadata
 		// object across events, would freeze the caller's objects in place;
 		// the next mutation then throws far away from the cause. Same
 		// ownership contract as `valueObject()` and the occurredAt copy.
 		payload: ownEventPayload(definition, payload, operation),
-		// A caller-supplied occurredAt and a factory reading are both copied
-		// before the event is frozen, so neither aliases caller-owned state.
 		occurredAt,
 		schemaVersion,
 		metadata: ownedEventMetadata(options?.metadata, operation, factorySource),
 	};
-	// Deep-freeze so a mutating subscriber cannot poison subsequent
-	// handlers: events are facts of the past and must be immutable
-	// (Vernon, IDDD §8).
+	// The event is immutable, so a mutating subscriber cannot poison
+	// subsequent handlers: events are facts of the past (Vernon, IDDD §8).
+	// Each object field arrives deeply frozen from its own root, so the
+	// nesting limit counts the levels of the data and not the event around it.
 	// Brand BEFORE the freeze (a frozen object rejects new properties);
 	// non-enumerable, so spreads, JSON, and equality never see it.
 	markKitCopy(event);
-	const built = deepFreeze(event) as DomainEvent<T, P>;
-	STAMPED_EVENTS.add(built);
-	return built;
+	Object.freeze(event);
+	STAMPED_EVENTS.add(event);
+	return event;
 }
 
 function assertProducerOwnedEventFields(
@@ -841,7 +833,8 @@ function assertProducerOwnedEventFields(
 	}
 }
 
-function copyValidEventDate(value: unknown): Date {
+/** A frozen copy of `value`, checked to be a valid date. */
+function ownedEventDate(value: unknown): Date {
 	if (!isDate(value) || !Number.isFinite(value.getTime())) {
 		throw new DomainEventValidationError(
 			"EVENT_OCCURRED_AT_INVALID",
@@ -849,16 +842,16 @@ function copyValidEventDate(value: unknown): Date {
 			"domain-event occurredAt must be a valid Date",
 		);
 	}
-	return new Date(value.getTime());
+	return deepFreeze(new Date(value.getTime())) as Date;
 }
 
 function readEventClock(clock: ClockFactory): Date {
-	return copyValidEventDate(clock());
+	return ownedEventDate(clock());
 }
 
 /**
- * Copies the caller's metadata and checks the copy. Metadata is a plain
- * record or absent; a null from a JSON envelope would build and then fail
+ * A checked and deeply frozen copy of the caller's metadata. Metadata is a
+ * plain record or absent; a null from a JSON envelope would build and then fail
  * every metadata read far from the producer. A factory origin fills
  * `source` only after the check, and a call site that names its own source
  * keeps it: an explicit fact about one event outranks the default of the
@@ -870,7 +863,9 @@ function ownedEventMetadata(
 	factorySource?: string,
 ): EventMetadata | undefined {
 	if (metadata === undefined) {
-		return factorySource === undefined ? undefined : { source: factorySource };
+		return factorySource === undefined
+			? undefined
+			: Object.freeze({ source: factorySource });
 	}
 	const owned: unknown = cloneOwnedEventData(metadata, "metadata", operation);
 	if (!isPlainRecord(owned)) {
@@ -886,9 +881,9 @@ function ownedEventMetadata(
 	}
 	const record = owned as EventMetadata;
 	if (factorySource === undefined || record.source !== undefined) {
-		return record;
+		return deepFreeze(record);
 	}
-	return { ...record, source: factorySource };
+	return deepFreeze({ ...record, source: factorySource });
 }
 
 /** True for the copy of a record: the copy lives in this realm. */
@@ -943,17 +938,19 @@ function withDefinitionVersion<
 }
 
 /**
- * The owned copy of the payload: the checked schema output for a defined
- * event, and the deep-checked copy for any other event.
+ * The owned, deeply frozen copy of the payload: the checked schema output for
+ * a defined event, and the deep-checked copy for any other event.
  */
 function ownEventPayload<P>(
 	definition: DomainEventDefinition | undefined,
 	payload: P | undefined,
 	operation: string,
 ): P {
-	return definition === undefined
-		? cloneOwnedEventData(payload as P, "payload", operation)
-		: (ownDefinedPayload(definition, payload, operation) as P);
+	return deepFreeze(
+		definition === undefined
+			? cloneOwnedEventData(payload as P, "payload", operation)
+			: (ownDefinedPayload(definition, payload, operation) as P),
+	);
 }
 
 /**

@@ -562,7 +562,7 @@ const invoices = defineRepository<ForStoringInvoices>()({
     new PgInvoiceReadAdapter(tx, tracking),
   flush: versionedFlush({
     insert: (tx: PgTx, write) => insertInvoice(tx, write),
-    isDuplicate: isUniqueViolation,
+    isDuplicateIdentity: isDuplicateInvoiceId,
     update: async (tx, write) => {
       const { status, total } = write.changes.value;
       const result = await tx.query(

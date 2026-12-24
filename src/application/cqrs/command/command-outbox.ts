@@ -220,7 +220,9 @@ function toDurableCommand<C extends PublishedCommand>(
 	assertOptionalNonBlank("correlationId", correlationId);
 	assertOptionalNonBlank("conversationId", conversationId);
 
-	const command = JSON.parse(JSON.stringify(sourceCommand)) as C;
+	// Frozen from its own root, as assertPublishedCommand counts the levels, so
+	// a command that passes the check cannot exceed the limit of the freeze.
+	const command = deepFreeze(JSON.parse(JSON.stringify(sourceCommand)) as C);
 	return deepFreeze({
 		messageId: `${event.eventId}:command:${index}`,
 		recordedAt: event.occurredAt.toISOString(),
@@ -264,10 +266,10 @@ function assertPublishedCommand(
 	assertNonBlank("command.type", value.type);
 	if (
 		typeof value.version !== "number" ||
-		!Number.isInteger(value.version) ||
+		!Number.isSafeInteger(value.version) ||
 		value.version < 1
 	) {
-		invalid("$.command.version", "must be an integer >= 1");
+		invalid("$.command.version", "must be a safe integer >= 1");
 	}
 	if (!Object.hasOwn(value, "payload")) {
 		invalid("$.command.payload", "is required (use null for an empty payload)");

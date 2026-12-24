@@ -104,7 +104,7 @@ store statements and owns the error branches:
 ```ts
 flush: versionedFlush({
   insert: (tx: DrizzleTx, write) => insertOrder(tx, write),
-  isDuplicate: isUniqueViolation,
+  isDuplicateIdentity: isDuplicateOrderId,
   update: async (tx, write) => {
     const result = await tx
       .update(orders)
@@ -124,8 +124,9 @@ flush: versionedFlush({
 
 Zero affected rows means that another writer moved the row. The helper then
 reads `currentVersion` and raises `ConcurrencyConflictError` with
-`expectedVersion` and the stored version. A duplicate insert becomes
-`DuplicateAggregateError`. The
+`expectedVersion` and the stored version. An insert of an id that already
+exists becomes `DuplicateAggregateError`. A taken business key does not: its
+error reaches `mapError`. The
 [repository guide](./repository.md#the-flush-and-the-occ-contract) documents
 the statements and the hand-written alternative.
 
