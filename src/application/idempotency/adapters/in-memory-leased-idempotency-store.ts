@@ -6,6 +6,7 @@ import {
 	idempotencyCompletionWithoutClaimError,
 } from "../../../errors/kit-errors";
 import { boundMember } from "../../../internal/member-function";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import {
 	assertPositiveSafeInteger,
 	MAX_TIMER_DELAY_MS,
@@ -78,6 +79,9 @@ function positiveSafeInteger(value: number): boolean {
  * expired pending claim may be replaced; an expired staged outcome cannot be
  * guessed away and instead returns `reconciliation-required`. Only an
  * authoritative `committed` / `not-committed` decision can settle it.
+ *
+ * `complete` rejects an outcome that is not plain data with a `TypeError`,
+ * because a replay would otherwise return a changed value.
  *
  * Register the store with an `InMemoryTransactionScope` for tests that roll
  * back or retry. A rollback then undoes the writes of `claim` and `complete`,
@@ -201,7 +205,9 @@ export class InMemoryLeasedIdempotencyStore<TCtx = unknown>
 			status: "staged",
 			token: existing.token,
 			expiresAtMs,
-			outcome: structuredClone(outcome),
+			outcome: copyPlainData(outcome, {
+				subject: `InMemoryLeasedIdempotencyStore.complete (key "${key}"): outcome`,
+			}),
 		});
 	}
 
@@ -328,7 +334,7 @@ export class InMemoryLeasedIdempotencyStore<TCtx = unknown>
 		if (existing.status === "confirmed") {
 			return {
 				status: "completed",
-				outcome: structuredClone(existing.outcome),
+				outcome: copyPlainData(existing.outcome),
 			};
 		}
 		if (now < existing.expiresAtMs) {

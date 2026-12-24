@@ -1277,6 +1277,27 @@ immutable. Run one kit version per process during a cutover.
   `Projector` rejects a position or a stored checkpoint with such a number.
   Before, both accepted a value such as `2 ** 53`, although a comparison with
   the next integer is not exact there.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject a value that is
+  not plain data, for example a class instance or a `Result`. The write throws
+  a `TypeError` that names the path, and it stores nothing. Before, the stores
+  dropped the methods of such a value without an error. So the first call
+  returned a `Result` with `isOk`, and the replay returned an object without
+  it. The contract suites of the four ports have a case for this rule.
+- `InMemoryDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. Before, the store kept the
+  deadline, and no poll ever returned it. The port states this rule for every
+  adapter, and the deadline contract suite checks it. The new export
+  `assertValidDueAt` is the check for an adapter of your own.
+- `InMemoryOutbox` and `InMemoryDeadlineStore` keep the same text as the last
+  error of a failed delivery: the name and the message, for example
+  `Error: boom`. Before, the outbox kept the message only. A report without an
+  error now keeps the earlier text in the outbox too, and it no longer writes
+  `unknown`. `InMemoryOutbox.requeueDeadLetters` clears the text. A thrown
+  value that `String()` cannot convert now counts as a failed attempt. Before,
+  the store threw, counted nothing, and the delivery repeated without end. The
+  new export `lastErrorText` is the rule for an adapter of your own, and the
+  two contract suites check it.
 
 ## [2.2.0] - 2026-07-04
 

@@ -20,7 +20,9 @@ import {
 	ContractViolation,
 	captureRejection,
 	describeError,
+	errorWithoutText,
 	gatedContractTest,
+	namedDeliveryError,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
 
@@ -1642,6 +1644,71 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				}),
 			}),
 		),
+		...whenTracking(
+			gatedContractTest(survivesOneFailureGate, {
+				name: "a dead letter keeps the name and the message of the error, and later calls without an error keep that text",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [record] = await outbox.getPending(1);
+					assert(record !== undefined, "expected a pending record");
+					const { error, lastError } = namedDeliveryError();
+					await outbox.markFailed(record, { error, redeliveryDelayMs: 0 });
+
+					await outbox.moveToDeadLetters(record, {});
+
+					assertEqual(
+						(await outbox.deadLetters())[0]?.lastError,
+						lastError,
+						"lastError must be the text that lastErrorText returns for the last reported error",
+					);
+				}),
+			}),
+		),
+		...whenTracking({
+			name: "a requeue clears the last error, and a dead letter without a reported error has none",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+				await outbox.moveToDeadLetters(record, { error: new Error("poison") });
+				await outbox.requeueDeadLetters([record.dispatchId]);
+				const [requeued] = await outbox.getPending(1);
+				assert(requeued !== undefined, "expected the requeued record");
+
+				await outbox.moveToDeadLetters(requeued, {});
+
+				const [dead] = await outbox.deadLetters();
+				assert(dead !== undefined, "expected the dead letter");
+				assertEqual(
+					dead.lastError,
+					undefined,
+					"the error of an earlier attempt budget must not explain a later dead letter",
+				);
+			}),
+		}),
+		...whenTracking({
+			name: "moveToDeadLetters accepts an error that has no text form",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+
+				const dead = await outbox.moveToDeadLetters(record, {
+					error: errorWithoutText(),
+				});
+
+				assert(
+					dead?.lastError !== undefined && dead.lastError !== "",
+					"a sink can throw any value; the dead letter must state that an error was reported",
+				);
+			}),
+		}),
 		...whenTracking({
 			name: "moveToDeadLetters on unknown, dispatched, or dead-lettered ids changes nothing",
 			run: inEnv(async (env) => {

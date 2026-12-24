@@ -67,6 +67,11 @@ write and a second transaction-bound port must be coordinated manually. For
 ordinary aggregate-only application writes, prefer the standard
 [`UnitOfWork`](./unit-of-work.md) repository protocol.
 
+`schedule` rejects a `dueAt` that is not a valid `Date` with a `TypeError`. A
+date calculation with a missing field gives such a value, and no poll would
+ever return the deadline. A custom adapter calls `assertValidDueAt` before it
+writes.
+
 There is at most one pending deadline per address. Scheduling an occupied
 address replaces it, which is also how you reschedule: no separate operation,
 just schedule again with the new due time. Each scheduling is a fresh
@@ -303,6 +308,9 @@ the poison ceiling, since the deadline WAS handled. Make the handling
 idempotent; the idempotency store with the `deliveryId` as the key is the
 ready-made answer, and if the handler feeds a saga, the saga's own inbox
 already covers it.
+
+Each dead letter has the last reported error in `lastError`, as the name and the
+message of the error. The outbox keeps the same text (`lastErrorText`).
 
 `deadLetters()` is the set to wire into durable alerting. A growing dead-letter
 set means processes that stopped waking up. The required `onDeadLetter`

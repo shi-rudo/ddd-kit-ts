@@ -407,7 +407,7 @@ describe("PgOutbox", () => {
 		const { rows } = await database.pool.query(
 			"SELECT last_error FROM ddd_kit_outbox",
 		);
-		expect(rows[0].last_error).toBe("the broker said \uFFFD");
+		expect(rows[0].last_error).toBe("Error: the broker said \uFFFD");
 		await teardown();
 	});
 
@@ -529,7 +529,7 @@ describe("PgOutbox", () => {
 		expect(deadLetter).toMatchObject({
 			dispatchId: "event-1",
 			attempts: 1,
-			lastError: "the broker said \uFFFD",
+			lastError: "Error: the broker said \uFFFD",
 		});
 		await teardown();
 	});
@@ -549,7 +549,7 @@ describe("PgOutbox", () => {
 
 		expect(deadLetter).toMatchObject({
 			attempts: 2,
-			lastError: "the broker rejected the payload",
+			lastError: "Error: the broker rejected the payload",
 		});
 		await teardown();
 	});
@@ -567,8 +567,8 @@ describe("PgOutbox", () => {
 		expect(deadLetter).toMatchObject({
 			dispatchId: "event-1",
 			attempts: 1,
-			lastError: "unknown",
 		});
+		expect(deadLetter).not.toHaveProperty("lastError");
 		await teardown();
 	});
 
@@ -953,7 +953,7 @@ describe("PgOutbox", () => {
 			{
 				dispatchId: "event-1",
 				attempts: 1,
-				lastError: "the broker rejected the payload",
+				lastError: "Error: the broker rejected the payload",
 			},
 		]);
 		expect(await outbox.getPending()).toEqual([]);

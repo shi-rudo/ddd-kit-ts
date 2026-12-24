@@ -5,12 +5,19 @@ import type {
 import { deepEqual } from "../internal/structural/deep-equal";
 import {
 	assert,
+	assertClassInstanceRejected,
 	assertEqual,
 	assertKeptOrRejected,
 	bindContractEnvironment,
 	type ContractTest,
 	ContractViolation,
+	captureRejection,
+	chainContainsErrorNamed,
+	dataWithClassInstance,
+	describeError,
+	errorWithoutText,
 	gatedContractTest,
+	namedDeliveryError,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
 
@@ -167,6 +174,55 @@ export function createDeadlineStoreContractTests(
 				});
 			}),
 		})),
+		{
+			name: "a payload with a class instance is rejected, and nothing is scheduled",
+			run: inEnv(async (env) => {
+				const payload =
+					dataWithClassInstance() as unknown as DeadlineStoreContractPayload;
+				await assertClassInstanceRejected("A deadline store", () =>
+					env.run(() =>
+						env.store.schedule({
+							processName: "checkout-saga",
+							key: "order-1",
+							dueAt: at(T1),
+							payload,
+						}),
+					),
+				);
+				assertEqual(
+					(await env.store.due(at(T1), 10)).length,
+					0,
+					"a rejected schedule must store no deadline",
+				);
+			}),
+		},
+		{
+			name: "a schedule with an invalid dueAt is rejected with a TypeError, and the earlier deadline stays",
+			run: inEnv(async (env) => {
+				const deadline = {
+					processName: "checkout-saga",
+					key: "order-1",
+					payload: { kind: "payment-timeout" },
+				};
+				await env.run(() => env.store.schedule({ ...deadline, dueAt: at(T0) }));
+				const rejection = await captureRejection(
+					env.run(() =>
+						env.store.schedule({ ...deadline, dueAt: at("not a date") }),
+					),
+				);
+				assert(
+					chainContainsErrorNamed(rejection, "TypeError"),
+					"schedule must reject an invalid dueAt with a TypeError: no poll returns such a deadline, " +
+						`so its process never wakes up. An adapter can call assertValidDueAt. Got ${describeError(rejection)}`,
+				);
+				const due = await env.store.due(at(T1), 10);
+				assertEqual(
+					due[0]?.dueAt.getTime(),
+					at(T0).getTime(),
+					"a rejected schedule must not replace the deadline of its address",
+				);
+			}),
+		},
 		{
 			name: "a deadline is invisible before its due time and delivered from it onward",
 			run: inEnv(async (env) => {
@@ -650,6 +706,84 @@ export function createDeadlineStoreContractTests(
 				assert(
 					dead[0]?.lastError?.includes("rejected") === true,
 					`the dead letter must record the reason "rejected", got ${String(dead[0]?.lastError)}`,
+				);
+			}),
+		},
+		{
+			name: "a dead letter keeps the name and the message of the error, and later calls without an error keep that text",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				const { error, lastError } = namedDeliveryError();
+				await env.store.markFailed(polled.deliveryId, error);
+
+				await env.store.moveToDeadLetters(polled.deliveryId);
+
+				assertEqual(
+					(await env.store.deadLetters())[0]?.lastError,
+					lastError,
+					"lastError must be the text that lastErrorText returns for the last reported error",
+				);
+			}),
+		},
+		{
+			name: "a dead letter without any reported error has no lastError",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				await env.store.moveToDeadLetters(polled.deliveryId);
+
+				const [dead] = await env.store.deadLetters();
+				assert(dead !== undefined, "expected the dead letter");
+				assertEqual(
+					dead.lastError,
+					undefined,
+					"a store must not invent an error text",
+				);
+			}),
+		},
+		{
+			name: "a failure report whose error has no text form still counts",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+				await env.store.markFailed(polled.deliveryId, errorWithoutText());
+
+				const dead = await env.store.moveToDeadLetters(polled.deliveryId);
+
+				assertEqual(
+					dead?.attempts,
+					2,
+					"a handler can throw any value; a report that the store rejects counts no attempt, and the deadline never dead-letters",
+				);
+				assert(
+					dead?.lastError !== undefined && dead.lastError !== "",
+					"the dead letter must state that an error was reported",
 				);
 			}),
 		},

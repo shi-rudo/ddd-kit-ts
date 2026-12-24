@@ -39,6 +39,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   callback that runs no statement, it sends no statement to PostgreSQL. If the
   client reports no open transaction after such a `BEGIN`, the run fails with
   `PgTransactionNotOpenError`.
+- The stores do not depend on the type parsers of the pool. `occurredAt`,
+  `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
+  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
+  time that a `Date` cannot hold, for example `infinity`, throws a `RangeError`
+  that names the column.
 - `PgIdempotencyStore`, the transactional `IdempotencyStore`, with its table in
   `sql/idempotency.sql`. A claim of a key that another open transaction holds
   throws `IdempotencyInFlightError` at once and blocks no connection, also for
@@ -74,7 +79,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `maxDeliveryAttempts` sets another ceiling. The
   claim and every poll statement with a deadline run at READ COMMITTED, whatever
   the default of the database. A failure message with a NUL byte still counts as
-  an attempt. A partial index supports the order check of the claim. A second
+  an attempt. `PgOutbox` and `PgDeadlineStore` keep the name and the message of
+  the last error, and a report without an error keeps the earlier text. A partial index supports the order check of the claim. A second
   partial index supports the check for a redelivery delay, so a poll without
   `claim` does not read the backlog of a source. A
   dispatcher deadline cancels a poll in the database, and a claim that its
@@ -110,9 +116,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   transaction. `PgSnapshotStore.endSnapshots` marks the row of a removed aggregate as
   ended, and a save that lands later stores nothing. The checkpoint locks name their table, like the other locks. One
   statement takes the checkpoint locks of a batch, in an order that cannot
-  deadlock. A deadline failure whose message holds a NUL byte still counts as
-  an attempt. A deadline failure report without an error keeps the reason of an
-  earlier report. A postponed deadline rejoins the poll order at the end of its
+  deadlock. `PgDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. A deadline failure whose message holds a NUL byte still counts as
+  an attempt. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a
   deadline, and the count stops at the largest value of the column. The tenth

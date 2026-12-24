@@ -149,8 +149,8 @@ Freezing makes that failure loud. If a handler needs a derived shape, it should 
 
 ## One rule for plain data
 
-Event payloads and metadata, value object props, snapshot states, and the data
-of the state machine follow one rule. The kit copies such a value with one
+Event payloads and metadata, value object props, snapshot states, idempotency
+outcomes, deadline payloads, and the data of the state machine follow one rule. The kit copies such a value with one
 walk. The walk builds the copy and checks each value as it copies it. If a
 value is not plain data, the walk throws a `TypeError` that names the path.
 

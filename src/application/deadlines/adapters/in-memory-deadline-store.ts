@@ -1,4 +1,6 @@
 import { InMemoryCapacityExceededError } from "../../../errors/kit-errors";
+import { lastErrorText } from "../../../internal/last-error-text";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import {
 	assertPositiveInteger,
 	assertPositiveSafeInteger,
@@ -7,6 +9,7 @@ import type {
 	InMemoryTransaction,
 	InMemoryTransactionParticipant,
 } from "../../../persistence/repository/in-memory-transaction";
+import { assertValidDueAt } from "../assert-valid-due-at";
 import type {
 	DeadLetterDeadline,
 	DeadlineStore,
@@ -65,8 +68,9 @@ interface StoredDeadline<TPayload> {
  * of the contract with `createDeadlineStoreContractTests` and its rollback
  * capability.
  *
- * Payloads are deep-copied on schedule and on delivery
- * (`structuredClone`), so neither side can mutate the other's copy.
+ * Payloads are deep-copied on schedule and on delivery, so neither side can
+ * mutate the other's copy. `schedule` rejects a payload that is not plain data
+ * with a `TypeError`.
  */
 export class InMemoryDeadlineStore<TPayload = unknown>
 	implements DeadlineStore<TPayload>, InMemoryTransactionParticipant
@@ -144,8 +148,12 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 	}): Promise<void> {
 		const processName = deadline.processName;
 		const key = deadline.key;
+		const subject = `InMemoryDeadlineStore.schedule (${processName}/${key})`;
+		assertValidDueAt(deadline.dueAt, subject);
 		const dueAt = new Date(deadline.dueAt);
-		const payload = structuredClone(deadline.payload);
+		const payload = copyPlainData(deadline.payload, {
+			subject: `${subject}: payload`,
+		});
 		const deadlineAddress = address(processName, key);
 		if (
 			!this.pending.has(deadlineAddress) &&
@@ -292,8 +300,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 			this.committedVersionByDeliveryId(deliveryId);
 		if (deadline === undefined) return undefined;
 		deadline.attempts += 1;
-		// A call without an error must not erase an earlier recorded reason.
-		if (error !== undefined) deadline.lastError = String(error);
+		deadline.lastError = lastErrorText(error) ?? deadline.lastError;
 		return deadline;
 	}
 
@@ -369,7 +376,7 @@ function toRecord<TPayload>(
 		processName: deadline.processName,
 		key: deadline.key,
 		dueAt: new Date(deadline.dueAt),
-		payload: structuredClone(deadline.payload),
+		payload: copyPlainData(deadline.payload),
 		attempts: deadline.attempts,
 		postponements: deadline.postponements,
 	};

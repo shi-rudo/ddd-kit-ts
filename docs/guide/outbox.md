@@ -736,6 +736,12 @@ durable monitoring for reconciliation; use `onDeadLetter` for the immediate
 signal. Observer throws and rejected promises are neutralized so monitoring
 cannot alter delivery state.
 
+Each dead letter has the last reported error in `lastError`: the name and the
+message, for example `RangeError: payload too large`. A deadline store keeps the
+same text, so one search finds a failure in both sets. A report without an error
+keeps the earlier text. An adapter of your own gets the text from
+`lastErrorText`, which never throws.
+
 Recovery is explicit:
 
 - Fix the cause and call `requeueDeadLetters` with the `dispatchId` of each

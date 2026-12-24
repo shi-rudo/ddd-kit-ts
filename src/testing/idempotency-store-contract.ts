@@ -7,6 +7,7 @@ import { deepEqual } from "../internal/structural/deep-equal";
 import {
 	assert,
 	assertChainContainsKitError,
+	assertClassInstanceRejected,
 	assertEqual,
 	assertKeptOrRejected,
 	assertRunPermitsOverlappingCalls,
@@ -14,6 +15,7 @@ import {
 	type ContractTest,
 	captureRejection,
 	chainContainsRetryable,
+	dataWithClassInstance,
 	gatedContractTest,
 	OVERLAPPING_CALLS_BOUND_MS,
 	parkRunCall,
@@ -249,6 +251,28 @@ export function createIdempotencyStoreContractTests<TCtx>(
 				}),
 			},
 		),
+		{
+			name: "an outcome with a class instance is rejected, and nothing is stored",
+			run: inEnv(async (env) => {
+				await assertClassInstanceRejected("An idempotency store", () =>
+					env.run(async (ctx) => {
+						const claim = claimedHandle(
+							await env.store.claim(ctx, "key-1", "fp-1"),
+							"a fresh key must be claimed",
+						);
+						await env.store.complete(ctx, claim, dataWithClassInstance());
+					}),
+				);
+				const claim = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assertEqual(
+					claim.status,
+					"claimed",
+					"a rejected outcome must leave the key claimable",
+				);
+			}),
+		},
 		...plainValuesThatJsonDoesNotKeep().map(({ name, data: outcome }) => ({
 			name: `fidelity: ${name} is stored exactly or rejected`,
 			run: inEnv(async (env) => {

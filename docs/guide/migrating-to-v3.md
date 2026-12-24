@@ -2305,3 +2305,30 @@ The root entry no longer exports `capturePersistenceBaseline`,
   entity has the id. Before, they returned the changed collection. Search for
   an updater that spreads input data over the entity, and leave out the `id`
   of that data.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject an outcome, a
+  state, or a payload that is not plain data with a `TypeError`. Before, they
+  dropped the methods of a class instance without an error. Search for a
+  handler that returns a `Result` or a value object with methods through
+  `withIdempotentCommit` or `IdempotentUnitOfWork`, and map it to plain data
+  in the handler. The contract suites of these ports now also write a class
+  instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
+  before it writes.
+- `DeadlineStore.schedule` must reject a `dueAt` that is not a valid `Date`
+  with a `TypeError`, before it writes. In a custom adapter, call
+  `assertValidDueAt(deadline.dueAt, subject)` first. The deadline contract
+  suite checks the rule. `InMemoryDeadlineStore` kept such a deadline without
+  an error before and never returned it. So a test that schedules with a wrong
+  date calculation can now fail.
+- An outbox and a deadline store keep the text of `lastErrorText(error)` as
+  `lastError`: the name and the message of the error. `InMemoryOutbox` kept the
+  message only. Make these changes:
+  - Search for an alert, a query, or a test that compares the `lastError` of an
+    outbox record. The text `boom` is now `Error: boom`, and the text `unknown`
+    is gone: a dead letter without a reported error has no `lastError`.
+  - In a custom `DispatchTrackingOutbox` or `DeadlineStore`, store
+    `lastErrorText(error)`. If it returns `undefined`, keep the stored text, for
+    example with `last_error = coalesce($2, last_error)`. In
+    `requeueDeadLetters`, clear the text.
+
+  The two contract suites have a test for each rule.
