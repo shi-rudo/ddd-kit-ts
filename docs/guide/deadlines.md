@@ -217,8 +217,8 @@ tick instead of the long-running `run`; overlapping ticks are safe, a tick
 that fires while a pass is still running starts no competing poll. The tick
 waits for the next pass, which starts when the pass in flight ends; see
 [Dispatching Events](./outbox.md#dispatching-events) for the rule. One caveat
-for bounded invocations: a pass loops batch by batch until nothing is due,
-which can outlast a serverless deadline after downtime left a large backlog.
+for bounded invocations: a pass loops batch by batch until nothing is due or
+until 10000 deadlines failed, which can outlast a serverless deadline after downtime left a large backlog.
 Pass a signal wired to your runtime's budget
 (`drainOnce(AbortSignal.timeout(remainingMs))`) so the pass ends cleanly;
 acknowledged work stays done, the rest waits for the next tick. [Job
@@ -235,6 +235,12 @@ keep flowing
 in the same pass, acknowledged together in one `markDelivered` call. So a
 deadline that keeps failing delays only itself, also when a full batch of such
 deadlines is due. A pass delivers each deadline at most one time.
+
+For that rule, a pass remembers each deadline that failed in it. To limit that
+memory, a pass ends after the batch in which it reaches 10000 failed deadlines.
+`drainOnce` then returns `"stopped"`. The deadlines that are still due stay in
+the store, and the next pass delivers them: under `run`, after
+`pollIntervalMs`, and with `drainOnce`, at the next tick.
 
 The redelivery delay grows. After the first failed delivery it is
 `redeliveryDelayMs` (default 1 second). It doubles for each later failed
@@ -288,7 +294,9 @@ the loop keeps its poll interval for the others. A bare `drainOnce`
 returns immediately by design; there the tick cadence is the pacing, so do
 not wrap it in a tight `while` loop without your own delay. The `"stopped"`
 return value tells you that the pass ended before the backlog was empty: the
-store failed, the signal aborted, or a postponement ended while the pass ran.
+store failed, the signal aborted, a postponement ended while the pass ran, or
+the pass reached 10000 failed deadlines. In the last case, the backlog can also
+be empty.
 `"drained"` does not tell you that each handler succeeded; `onDeliveryError`
 reports a handler failure.
 

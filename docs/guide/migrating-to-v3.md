@@ -2332,3 +2332,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
     `requeueDeadLetters`, clear the text.
 
   The two contract suites have a test for each rule.
+- A pass of `DeadlineProcessor` ends after the batch in which it reaches 10000
+  failed deadlines, and `drainOnce` returns `"stopped"`. Before, the pass
+  continued until nothing was due. `run` needs no change. If you call
+  `drainOnce` from a schedule, the deadlines that are still due wait for the
+  next tick.
