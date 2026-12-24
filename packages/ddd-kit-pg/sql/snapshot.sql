@@ -12,10 +12,13 @@ CREATE TABLE ddd_kit_snapshot (
 	snapshot_at timestamptz,
 	-- NULL means that the snapshot has no schema version.
 	schema_version integer,
+	-- The event at this version in the stream. NULL means that a load makes no
+	-- check against the stream.
+	last_event_id text,
 	PRIMARY KEY (aggregate_type, aggregate_id),
 	CHECK (
 		CASE
-			WHEN ended THEN num_nonnulls(state, version, snapshot_at, schema_version) = 0
+			WHEN ended THEN num_nonnulls(state, version, snapshot_at, schema_version, last_event_id) = 0
 			ELSE num_nulls(state, version, snapshot_at) = 0
 		END
 	)

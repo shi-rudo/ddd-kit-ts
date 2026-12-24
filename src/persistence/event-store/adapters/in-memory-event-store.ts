@@ -276,13 +276,17 @@ export class InMemoryEventStore<Evt extends AnyDomainEvent>
 			toVersion ?? events.length,
 			fromVersion + options.limit,
 		);
-		// Cloned, not sliced: slice() copies the ARRAY but hands out live
+		// Copied, not only sliced: slice() copies the ARRAY but hands out live
 		// references to the stored elements, and a caller mutating one would
 		// silently corrupt every later replay.
 		return {
 			exists: true,
 			lastVersion: events.length,
-			events: structuredClone(events.slice(fromVersion, pageEnd)),
+			events: events
+				.slice(fromVersion, pageEnd)
+				.map((event) =>
+					copyEventFields(event, "InMemoryEventStore.readStream"),
+				),
 		};
 	}
 }

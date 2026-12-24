@@ -2314,12 +2314,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
   in the handler. The contract suites of these ports now also write a class
   instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
   before it writes.
-- `DeadlineStore.schedule` must reject a `dueAt` that is not a valid `Date`
-  with a `TypeError`, before it writes. In a custom adapter, call
-  `assertValidDueAt(deadline.dueAt, subject)` first. The deadline contract
-  suite checks the rule. `InMemoryDeadlineStore` kept such a deadline without
-  an error before and never returned it. So a test that schedules with a wrong
-  date calculation can now fail.
+- A deadline store must reject a `dueAt` (`schedule`) and an `until`
+  (`postpone`) that is not a valid `Date`, and a snapshot store must reject
+  such a `snapshotAt` (`save`). The call rejects with a `TypeError` before it
+  writes. In a custom adapter, call `assertValidDate(value, subject)` for each
+  of them first. The contract suites check the rule. `InMemoryDeadlineStore`
+  kept such a deadline without an error before and never returned it. So a
+  test with a wrong date calculation can now fail.
 - An outbox and a deadline store keep the text of `lastErrorText(error)` as
   `lastError`: the name and the message of the error. `InMemoryOutbox` kept the
   message only. Make these changes:
@@ -2332,3 +2333,29 @@ The root entry no longer exports `capturePersistenceBaseline`,
     `requeueDeadLetters`, clear the text.
 
   The two contract suites have a test for each rule.
+- A pass of `DeadlineProcessor` ends after the batch in which it reaches 10000
+  failed deadlines, and `drainOnce` returns `"stopped"`. Before, the pass
+  continued until nothing was due. `run` needs no change. If you call
+  `drainOnce` from a schedule, the deadlines that are still due wait for the
+  next tick.
+- `captureAggregateSnapshot` throws `SNAPSHOT_WITH_PENDING_EVENTS` for an
+  aggregate with pending events. Search for a capture before the commit or
+  inside `run()`, and move it after the commit. A test that captures a new
+  aggregate builds it with `reconstituteAggregateFromHistory` instead.
+- `AggregateSnapshot` has the new optional field `lastEventId`, so that a load
+  detects a snapshot whose events the stream does not have. Make these changes:
+  - In a custom `SnapshotStore` that maps the fields, store `lastEventId`, and
+    leave it out on `load` when it is absent. The contract suite checks both.
+  - In a copy of the snapshot recipe, pass `fromEventId: snapshot.lastEventId`
+    to `readStreamPages`. Without it, the load makes no check.
+  - In a point-in-time read, also discard the snapshot when `read.reason` is
+    `diverged`.
+  - Code that builds an `UnreachableStreamPages` value adds the `reason`.
+  - The load now also reads the event at the snapshot version. If your store
+    cannot decode that event, the load fails with the error of the store.
+    Before, the snapshot hid such an event. Search for a decoder that no longer
+    accepts an event type or a version that your streams still hold, and add
+    it again. A replay from zero needs it too.
+  - A snapshot without the field loads without the check. To check every
+    aggregate, delete all snapshots one time after the upgrade. See
+    [A snapshot of a diverged history](./event-sourcing.md#a-snapshot-of-a-diverged-history).

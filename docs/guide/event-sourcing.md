@@ -465,9 +465,12 @@ branches:
 - An existing stream whose window lies outside it returns
   `reachable: false` with the actual head as `lastVersion`. The window lies
   outside when the cursor lies beyond the target version, or when
-  `toVersion` lies beyond the head. `pinTargetVersion` makes this decision;
-  the [point-in-time read](#point-in-time-reconstruction) shows why it never
-  clamps.
+  `toVersion` lies beyond the head. The `reason` is then `outside_stream`.
+  `pinTargetVersion` makes this decision; the
+  [point-in-time read](#point-in-time-reconstruction) shows why it never clamps.
+  A read that continues a snapshot also passes `fromEventId`. If another
+  event stands at the cursor, the `reason` is `diverged`: see
+  [A snapshot of a diverged history](#a-snapshot-of-a-diverged-history).
 - The remaining branch returns the `stream` identity, `fromVersion`, the
   pinned `targetVersion`, and `pages`. The target version is `toVersion`
   when the read asked for one, else the head of the first page.
@@ -640,12 +643,18 @@ before the first event, and no replay can end there.
 A combined snapshot and point-in-time read reconstitutes the snapshot first, as
 the [snapshot recipe](#snapshots) does. If the snapshot is corrupt or has
 another schema, discard it and replay from zero up to `toVersion`. Else the read
-passes both bounds: `{ fromVersion: restored.version, toVersion, limit }`. On
-`reachable: false` the caller tells three cases apart from its own inputs:
+passes both bounds and the event id:
+`{ fromVersion: restored.version, fromEventId: snapshot.lastEventId, toVersion, limit }`.
+On `reachable: false` the caller tells four cases apart from the `reason` and
+its own inputs:
 
 ```ts
 if (!read.reachable) {
-  if (!read.exists || restored.version > read.lastVersion) {
+  if (
+    !read.exists ||
+    read.reason === "diverged" ||
+    restored.version > read.lastVersion
+  ) {
     await snapshots.delete(identity);
   }
   if (!read.exists || toVersion > read.lastVersion) return null;
@@ -653,11 +662,13 @@ if (!read.reachable) {
 }
 ```
 
+A diverged snapshot contains events that the stream does not have: discard it,
+then replay from zero up to `toVersion`.
 A snapshot above the head outlived its stream: discard it, then replay from
 zero up to `toVersion`, never to the head. A `toVersion` above the head is a
 version that the stream has not reached: answer not found and keep the
 snapshot. A snapshot above `toVersion` is too new for the request: keep it
-and replay from zero up to `toVersion`. Only the first case discards the
+and replay from zero up to `toVersion`. Only the first two cases discard the
 snapshot, and no case answers the latest state. `UnreachableStreamPages`
 carries the same table in the API reference.
 
@@ -687,14 +698,18 @@ corrupt, for example `-1`. `reconstituteAggregateFromSnapshot` reports it as
 at `snapshot.version`, that error escapes the recipe, and the aggregate stays
 unloadable until someone deletes the snapshot.
 
+Pass `snapshot.lastEventId` as `fromEventId`. Without it, the load makes no check
+against the stream: see
+[A snapshot of a diverged history](#a-snapshot-of-a-diverged-history).
+
 Every failure that the derived snapshot can explain discards it and replays
 from the stream. An absent stream means that the snapshot cannot establish
 aggregate existence. A snapshot beyond the head outlived its stream: the
 stream was removed and created again (see
 [Domain deletion versus physical removal](./repository.md#domain-deletion-versus-physical-removal)),
 or a backup restored one store and not the other. `readStreamPages` reports
-that window as `reachable: false`, so the check runs before the replay. A
-`ReplayRejectedError` (`Err`) means that the stream after the snapshot holds
+that window as `reachable: false`, so the check runs before the replay. It
+reports a diverged snapshot in the same way. A `ReplayRejectedError` (`Err`) means that the stream after the snapshot holds
 a row the aggregate cannot replay. Two coded errors mean the same:
 `SnapshotSchemaMismatchError` and `SnapshotCorruptedError`, both from the
 reconstitution. None of these paths can return the partially reconstituted
@@ -739,6 +754,51 @@ removal. The reverse order has a bad crash window: a stale snapshot can survive
 after the stream is gone and resurrect the aggregate. If the removal fails
 after `endSnapshots`, each load replays the stream from zero. See
 [Domain deletion versus physical removal](./repository.md#domain-deletion-versus-physical-removal).
+
+### A snapshot of a diverged history
+
+A snapshot can contain an event that the stream does not have. Examples are a
+restore of the event store to an older backup, or a failover that lost the last
+commits. When the stream grows past the version of the snapshot, the version
+alone does not show the difference. The replay would then put new events on a
+wrong state.
+
+`captureAggregateSnapshot` therefore stores the id of the last event that the
+aggregate replayed or committed, as `lastEventId`. `readStreamPages` compares it
+with the event at `fromVersion`. On a difference, the read is `reachable: false`
+with the reason `diverged`, and the recipe discards the snapshot. The check costs
+one more event in the first page and no additional read. An adapter that clamps
+`limit` can need one more page.
+
+The check has these limits:
+
+- It compares ids. It does not find an event that someone changed in place, and it
+  does not find a damaged snapshot state.
+- It needs random event ids. An id that repeats after the restore looks equal.
+- The store decodes the event at the snapshot version. If it cannot, the load
+  fails with the error of the store and keeps the snapshot. A replay from zero
+  reads the same event and fails too, so a discard does not help.
+- A snapshot without `lastEventId` loads without the check. It can be from an
+  earlier version of the kit, or a custom store drops the field. A snapshot that
+  you capture after such a load and newer events has an id, but the check then
+  covers only the newer events.
+
+#### After a restore of the event store
+
+A full backup of one database restores the events and the snapshots from one
+moment. If you restore the events without the snapshots, delete the snapshots
+before you start the application:
+
+1. Stop the application.
+2. Restore the event store.
+3. Delete all snapshots. For `PgSnapshotStore`, run
+   `DELETE FROM ddd_kit_snapshot WHERE NOT ended`. Keep the ended rows: they stop
+   a late save for a removed aggregate. For `InMemorySnapshotStore`, create a new
+   instance. The port has no call for this step, so a custom store needs a
+   statement of its own.
+4. Start the application.
+
+The check finds a snapshot that you forget, but not one without `lastEventId`.
 
 ### Snapshot storage
 
@@ -880,6 +940,11 @@ async function snapshotAfterCommit(
 }
 ```
 
+Capture the snapshot after the commit, as its name says. An aggregate with
+pending events has a version that counts them, but their commit can still fail.
+`captureAggregateSnapshot` rejects such an aggregate with the wiring error
+`SNAPSHOT_WITH_PENDING_EVENTS`.
+
 At scale, move the decision to a background worker:
 
 ```ts
@@ -1015,8 +1080,21 @@ or the replay itself, builds the value from an in-memory tail with
 the adapter. Its optional `limit` slices the tail into pages, so a
 repository test can cross a page boundary.
 
-The snapshot catch-up differs in three places. The replay target comes from
+The snapshot catch-up differs in four places. The replay target comes from
 `reconstituteAggregateFromSnapshot`, and it exists before the first query. The
 cursor is the version of that replay target, and a snapshot above the head makes
-the window unreachable (rule 2). And the discard set of the
-[snapshot recipe](#snapshots) applies.
+the window unreachable (rule 2). The discard set of the
+[snapshot recipe](#snapshots) applies. And the adapter compares the event id
+itself, before the replay, because no kit read does it:
+
+```ts
+if (
+  snapshot.lastEventId !== undefined &&
+  (await eventIdAt(identity, restored.version)) !== snapshot.lastEventId
+) {
+  return discardSnapshotAndReplay();
+}
+```
+
+`eventIdAt` is your own query for the id of the event at one version. Run it after
+rule 2, so that the version lies in the stream.

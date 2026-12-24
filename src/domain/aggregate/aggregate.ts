@@ -56,6 +56,15 @@ export interface AggregateSnapshot<TState> {
 	 * A payload change and a snapshot state change bump their own field.
 	 */
 	readonly schemaVersion?: number;
+
+	/**
+	 * The `eventId` of the stream event at {@link version}: the last event
+	 * that `state` contains. The load compares it with the stream, so it
+	 * detects a snapshot whose events the stream does not have. Absent for a
+	 * state-stored aggregate, for version 0, and for a snapshot from before
+	 * this field. A load through a snapshot without it runs without the check.
+	 */
+	readonly lastEventId?: string;
 }
 
 /**

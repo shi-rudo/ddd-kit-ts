@@ -29,7 +29,7 @@ import type { AggregateIdentity } from "../../domain/aggregate/aggregate-identit
  * `createSnapshotStoreContractTests` from `@shirudo/ddd-kit/testing`):
  * the snapshot round-trips verbatim (`state` as plain data, or `save`
  * rejects it, `version`, `snapshotAt` with millisecond fidelity,
- * `schemaVersion` including its absence), loads return copies (never live
+ * `schemaVersion` and `lastEventId` including their absence), loads return copies (never live
  * internal state), and keys are isolated per aggregate type AND id
  * (one table may serve every aggregate type).
  *
@@ -55,7 +55,9 @@ export interface SnapshotStore<TState = unknown> {
 	 * replacing any previous one. Called AFTER the write transaction
 	 * committed (see the port docs); a single-row upsert is the
 	 * standard implementation. For an identity that
-	 * `endSnapshots` ended, the call resolves and stores nothing.
+	 * `endSnapshots` ended, the call resolves and stores nothing. A
+	 * `snapshotAt` that is not a valid `Date` rejects with a `TypeError`
+	 * before anything is written; `assertValidDate` is that check.
 	 */
 	save(
 		identity: AggregateIdentity,

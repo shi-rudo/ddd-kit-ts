@@ -1284,11 +1284,13 @@ immutable. Run one kit version per process during a cutover.
   dropped the methods of such a value without an error. So the first call
   returned a `Result` with `isOk`, and the replay returned an object without
   it. The contract suites of the four ports have a case for this rule.
-- `InMemoryDeadlineStore.schedule` rejects a `dueAt` that is not a valid
-  `Date` with a `TypeError` that names the field. Before, the store kept the
-  deadline, and no poll ever returned it. The port states this rule for every
-  adapter, and the deadline contract suite checks it. The new export
-  `assertValidDueAt` is the check for an adapter of your own.
+- `InMemoryDeadlineStore.schedule` and `postpone`, and
+  `InMemorySnapshotStore.save`, reject a `dueAt`, an `until`, or a
+  `snapshotAt` that is not a valid `Date` with a `TypeError` that names the
+  field. Before, the store kept such a deadline, and no poll ever returned it.
+  The ports state this rule for every adapter, and the deadline and snapshot
+  contract suites check it. The new export `assertValidDate` is the check for
+  an adapter of your own.
 - `InMemoryOutbox` and `InMemoryDeadlineStore` keep the same text as the last
   error of a failed delivery: the name and the message, for example
   `Error: boom`. Before, the outbox kept the message only. A report without an
@@ -1298,6 +1300,29 @@ immutable. Run one kit version per process during a cutover.
   the store threw, counted nothing, and the delivery repeated without end. The
   new export `lastErrorText` is the rule for an adapter of your own, and the
   two contract suites check it.
+- A pass of `DeadlineProcessor` ends after the batch in which it reaches 10000
+  failed deadlines, and `drainOnce` returns `"stopped"`. Before, a pass kept
+  the id of each failed deadline until the backlog was empty, so the memory
+  grew without a limit while handlers failed under steady load. No failure
+  backoff follows, and the next pass delivers the deadlines that are still due.
+- `InMemoryEventStore.readStream` returns each event as the append stored it. A
+  record without a prototype in a payload or in the metadata keeps that shape.
+  Before, the read gave it the default prototype.
+- `captureAggregateSnapshot` throws the wiring error
+  `SNAPSHOT_WITH_PENDING_EVENTS` for an aggregate with pending events. Before,
+  it captured events whose commit could still fail. If the commit failed and
+  the snapshot was saved, a later load returned a state with events that the
+  stream does not have.
+- A load detects a snapshot whose events the stream does not have, for example
+  after a restore of the event store. Before, it detected such a snapshot only
+  above the stream head. Below the head, it replayed the new events on a wrong
+  state without an error. `AggregateSnapshot` has the new optional field
+  `lastEventId`, and `captureAggregateSnapshot` fills it for an event-sourced
+  aggregate. `readStreamPages` takes it as `fromEventId`. The unreachable branch
+  has a `reason`: `outside_stream` or `diverged`. The snapshot contract suite
+  checks that a store keeps the field. A snapshot without it loads as before.
+  With the field, the load also reads the event at the snapshot version, and it
+  fails if the store cannot decode that event.
 
 ## [2.2.0] - 2026-07-04
 

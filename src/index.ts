@@ -43,7 +43,6 @@ export {
 	type QueryBusOptions,
 } from "./application/cqrs/query/query-bus";
 // Deadlines: durable timeout-as-input
-export { assertValidDueAt } from "./application/deadlines/assert-valid-due-at";
 export {
 	DeadlineProcessor,
 	type DeadlineProcessorObservers,
@@ -293,6 +292,7 @@ export {
 	type SnapshotSchemaMismatchErrorOptions,
 } from "./errors/kit-errors";
 export { nearestRetryableMarker } from "./errors/retryable-marker";
+export { assertValidDate } from "./internal/assert-valid-date";
 export type { ExecutionContext } from "./internal/async/execution";
 export {
 	assessDeliveryFailure,

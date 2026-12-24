@@ -7,8 +7,10 @@ import {
 } from "@shirudo/ddd-kit";
 import type { PgQueryExecutor } from "./pg-query-executor";
 import {
+	assertStorableTimestamp,
 	dateFromMilliseconds,
 	selectMilliseconds,
+	timestamptzText,
 } from "./timestamp-milliseconds";
 
 /**
@@ -39,12 +41,14 @@ export class PgSnapshotStore<TState = unknown>
 			/** `timestamptz` as milliseconds since 1970. */
 			readonly snapshot_at_ms: string;
 			readonly schema_version: number | null;
+			readonly last_event_id: string | null;
 		}>(
 			`SELECT
 				state::text AS state,
 				version::text AS version,
 				${selectMilliseconds("snapshot_at")} AS snapshot_at_ms,
-				schema_version
+				schema_version,
+				last_event_id
 			FROM ddd_kit_snapshot
 			WHERE aggregate_type = $1 AND aggregate_id = $2 AND NOT ended`,
 			[identity.aggregateType, identity.aggregateId],
@@ -60,6 +64,7 @@ export class PgSnapshotStore<TState = unknown>
 			...(row.schema_version === null
 				? {}
 				: { schemaVersion: row.schema_version }),
+			...(row.last_event_id === null ? {} : { lastEventId: row.last_event_id }),
 		};
 	}
 
@@ -67,27 +72,28 @@ export class PgSnapshotStore<TState = unknown>
 		identity: AggregateIdentity,
 		snapshot: AggregateSnapshot<TState>,
 	): Promise<void> {
-		assertJsonSafe(
-			snapshot.state,
-			`PgSnapshotStore.save ${identity.aggregateType}/${identity.aggregateId} state`,
-		);
+		const subject = `PgSnapshotStore.save (${identity.aggregateType}/${identity.aggregateId})`;
+		assertStorableTimestamp(snapshot.snapshotAt, `${subject}: snapshotAt`);
+		assertJsonSafe(snapshot.state, `${subject}: state`);
 		await this.executor.query(
 			`INSERT INTO ddd_kit_snapshot
-				(aggregate_type, aggregate_id, state, version, snapshot_at, schema_version)
-			VALUES ($1, $2, $3::jsonb, $4, $5, $6)
+				(aggregate_type, aggregate_id, state, version, snapshot_at, schema_version, last_event_id)
+			VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7)
 			ON CONFLICT (aggregate_type, aggregate_id) DO UPDATE SET
 				state = EXCLUDED.state,
 				version = EXCLUDED.version,
 				snapshot_at = EXCLUDED.snapshot_at,
-				schema_version = EXCLUDED.schema_version
+				schema_version = EXCLUDED.schema_version,
+				last_event_id = EXCLUDED.last_event_id
 			WHERE NOT ddd_kit_snapshot.ended`,
 			[
 				identity.aggregateType,
 				identity.aggregateId,
 				JSON.stringify(snapshot.state),
 				snapshot.version,
-				snapshot.snapshotAt.toISOString(),
+				timestamptzText(snapshot.snapshotAt),
 				snapshot.schemaVersion ?? null,
+				snapshot.lastEventId ?? null,
 			],
 		);
 	}
@@ -113,7 +119,8 @@ export class PgSnapshotStore<TState = unknown>
 				state = NULL,
 				version = NULL,
 				snapshot_at = NULL,
-				schema_version = NULL`,
+				schema_version = NULL,
+				last_event_id = NULL`,
 			[identity.aggregateType, identity.aggregateId],
 		);
 	}

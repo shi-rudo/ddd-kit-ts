@@ -240,8 +240,13 @@ only reads. It does not compare types, constraints or indexes.
 The stores return the same values whatever type parsers your pool sets for
 `timestamptz`, `bigint`, and `jsonb`, and each timestamp is a `Date`. A timestamp
 keeps its milliseconds exactly. A `Date` has no microseconds, so a read drops the
-microseconds that another writer stored. The stores write the years 1 to 9999,
-and PostgreSQL rejects another year.
+microseconds that another writer stored.
+
+The stores write each `Date` from 24 November 4714 BC, the earliest `timestamptz`
+of PostgreSQL, to the latest `Date` in the year 275760. A write of an earlier
+time rejects with a `RangeError` that names the field. A poll of the deadlines
+with an earlier time finds no deadline that a store wrote. A postponement until
+an earlier time ends at the due time.
 
 Another writer can store a time that a `Date` cannot hold, for example
 `infinity`. The stores treat such a row as follows:
@@ -566,6 +571,18 @@ transaction-wide snapshot would keep the state from before the wait.
 `PgSnapshotStore` needs no transaction, so give it `fromPgPool(pool)`. The table
 keeps JSON, and `save` rejects a state that JSON does not keep exactly. Map such a
 value in your `SnapshotModel`.
+
+After a restore of the event table without `ddd_kit_snapshot`, delete the snapshots
+before you start the application:
+
+```sql
+DELETE FROM ddd_kit_snapshot WHERE NOT ended;
+```
+
+Do not use `TRUNCATE`: it also removes the marks of the removed aggregates. A full
+backup or a recovery to a point in time restores both tables from one moment and
+needs no such step. The section "After a restore of the event store" in the
+[event sourcing guide](../../docs/guide/event-sourcing.md) gives the reason.
 
 If you remove an aggregate, call `endSnapshots` and not `delete`. A save runs after its
 commit, so it can land after the removal and store the personal data again.

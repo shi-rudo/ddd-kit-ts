@@ -3,6 +3,7 @@ import {
 	type AggregateSnapshot,
 	captureAggregateSnapshot,
 	createDomainEvent,
+	reconstituteAggregateFromHistory,
 	type Version,
 } from "../../src";
 import { InMemoryEventStore, InMemorySnapshotStore } from "../../src/testing";
@@ -42,12 +43,16 @@ const orderPlaced = createDomainEvent(
 );
 const itemAdded = (sku: string) =>
 	createDomainEvent("OrderItemAdded", { sku }, identity);
+const itemAAdded = itemAdded("a");
 
 /** The snapshot of the order after its first two events. */
 function snapshotAtTwo(): AggregateSnapshot<OrderState> {
-	const order = Order.place(id, "Ada");
-	order.addItem("a");
-	return captureAggregateSnapshot(orderSnapshots, order, SNAPSHOT_AT);
+	const loaded = reconstituteAggregateFromHistory(
+		() => Order.reconstitute(id),
+		[orderPlaced, itemAAdded],
+	);
+	if (loaded.isErr()) throw loaded.error;
+	return captureAggregateSnapshot(orderSnapshots, loaded.value, SNAPSHOT_AT);
 }
 
 /** A state that no replay gives, so a test sees which path loaded the order. */
@@ -58,11 +63,9 @@ const fullReplay = { customer: "Ada", skus: ["a", "b"] };
 beforeEach(async () => {
 	eventStore = new InMemoryEventStore<OrderEvent>();
 	snapshots = new SnapshotRow();
-	await eventStore.append(
-		identity,
-		[orderPlaced, itemAdded("a"), itemAdded("b")],
-		{ expectedVersion: 0 },
-	);
+	await eventStore.append(identity, [orderPlaced, itemAAdded, itemAdded("b")], {
+		expectedVersion: 0,
+	});
 });
 
 describe("findOrderById", () => {
@@ -137,6 +140,51 @@ describe("findOrderById", () => {
 			expect(snapshots.row).toBeUndefined();
 		},
 	);
+
+	it.each([
+		["below the head", ["a", "b"]],
+		["at the head", ["a"]],
+	])(
+		"discards a snapshot of a diverged history %s and replays the full stream",
+		async (_name, skus) => {
+			const lostHistory = reconstituteAggregateFromHistory(
+				() => Order.reconstitute(id),
+				[orderPlaced, itemAdded("LOST")],
+			);
+			if (lostHistory.isErr()) throw lostHistory.error;
+			snapshots.row = captureAggregateSnapshot(
+				orderSnapshots,
+				lostHistory.value,
+				SNAPSHOT_AT,
+			);
+			const restoredStore = new InMemoryEventStore<OrderEvent>();
+			await restoredStore.append(
+				identity,
+				[orderPlaced, ...skus.map(itemAdded)],
+				{
+					expectedVersion: 0,
+				},
+			);
+
+			const order = await findOrderById(
+				{ eventStore: restoredStore, snapshots },
+				id,
+			);
+
+			expect(order?.contents).toEqual({ customer: "Ada", skus });
+			expect(snapshots.row).toBeUndefined();
+		},
+	);
+
+	it("loads through a snapshot without an event id, and keeps it", async () => {
+		const { lastEventId: _dropped, ...withoutEventId } = snapshotAtTwo();
+		snapshots.row = { ...withoutEventId, state: markedState };
+
+		const order = await findOrderById({ eventStore, snapshots }, id);
+
+		expect(order?.contents.customer).toBe("from snapshot");
+		expect(snapshots.row).toBeDefined();
+	});
 
 	it("propagates a lost connection of the event store and keeps the snapshot", async () => {
 		snapshots.row = snapshotAtTwo();

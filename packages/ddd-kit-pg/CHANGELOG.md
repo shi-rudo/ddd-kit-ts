@@ -41,12 +41,14 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgTransactionNotOpenError`.
 - The stores do not depend on the type parsers of the pool. `occurredAt`,
   `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
-  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
-  time that a `Date` cannot hold, for example `infinity`, gives a deadline the
-  nearest valid `Date` and a snapshot an invalid `Date`. An event with such a time
-  gives a `PgEventDecodeError`. `PgOutbox` accepts `onUndecodableEvent` without a
-  `codec`: a poll then holds back only the source of the event. Without the
-  option, the poll rejects.
+  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. The
+  stores write each `Date` from 24 November 4714 BC, the earliest `timestamptz`
+  of PostgreSQL. An earlier time rejects with a `RangeError` that names the
+  field. A stored time that a `Date` cannot hold, for example `infinity`, gives a
+  deadline the nearest valid `Date` and a snapshot an invalid `Date`. An event
+  with such a time gives a `PgEventDecodeError`. `PgOutbox` accepts
+  `onUndecodableEvent` without a `codec`: a poll then holds back only the source
+  of the event. Without the option, the poll rejects.
 - `PgIdempotencyStore`, the transactional `IdempotencyStore`, with its table in
   `sql/idempotency.sql`. A claim of a key that another open transaction holds
   throws `IdempotencyInFlightError` at once and blocks no connection, also for
@@ -119,8 +121,10 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   transaction. `PgSnapshotStore.endSnapshots` marks the row of a removed aggregate as
   ended, and a save that lands later stores nothing. The checkpoint locks name their table, like the other locks. One
   statement takes the checkpoint locks of a batch, in an order that cannot
-  deadlock. `PgDeadlineStore.schedule` rejects a `dueAt` that is not a valid
-  `Date` with a `TypeError` that names the field. A deadline failure whose message holds a NUL byte still counts as
+  deadlock. `PgDeadlineStore` rejects a `dueAt` or an `until`, and
+  `PgSnapshotStore` a `snapshotAt`, that is not a valid `Date` with a `TypeError`
+  that names the field. A deadline failure whose message holds a NUL byte still
+  counts as
   an attempt. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a
@@ -130,7 +134,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   pending deadline to the dead letters, whatever its attempt count, and counts
   one attempt.
   `PgSnapshotStore.load` returns a corrupt stored version, for example `-1`, as it
-  is, so that the snapshot recipe of the kit can discard the snapshot.
+  is, so that the snapshot recipe of the kit can discard the snapshot. The column
+  `last_event_id` keeps the `lastEventId` of a snapshot, so that a load detects a
+  snapshot whose events the stream does not have.
 - `assertPgSchema`, a check for the start of an application. It rejects with a
   `PgSchemaMismatchError` that names each missing table and column. The README
   describes how a change of a released table ships in `sql/upgrades/`, and how

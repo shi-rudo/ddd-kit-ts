@@ -28,6 +28,16 @@ export interface ReadStreamPagesOptions
 	 * there.
 	 */
 	readonly toVersion?: number;
+
+	/**
+	 * The `eventId` that the caller expects at `fromVersion`: the `lastEventId`
+	 * of the snapshot that the replay continues. The read compares it with the
+	 * stored event there. If another event stands there, the snapshot contains
+	 * events that the stream does not have, and the read is unreachable with the
+	 * reason `diverged`. No event stands at version 0, so an id there is always
+	 * diverged. Without an id, the read makes no check.
+	 */
+	readonly fromEventId?: string | undefined;
 }
 
 /**
@@ -54,12 +64,17 @@ export interface AbsentStreamPages {
 }
 
 /**
- * The branch of {@link StreamPages} for a window that lies outside an
- * existing stream: the cursor lies beyond the target version, or the
- * target version lies beyond the head ({@link pinTargetVersion}).
+ * The branch of {@link StreamPages} for a window that an existing stream
+ * cannot serve. The `reason` names one of two cases:
  *
- * The caller tells the causes apart from its own inputs. A snapshot
- * version above `lastVersion` means that the snapshot outlived its stream:
+ * - `diverged`: another event than `fromEventId` stands at the cursor. The
+ *   snapshot belongs to another history: discard it and replay from zero.
+ * - `outside_stream`: the cursor lies beyond the target version, or the
+ *   target version lies beyond the head ({@link pinTargetVersion}). The read
+ *   reports this case first and then compares no id.
+ *
+ * For `outside_stream`, the caller tells the causes apart from its own inputs.
+ * A snapshot version above `lastVersion` means that the snapshot outlived its stream:
  * discard it and replay from zero. A `toVersion` above `lastVersion` means
  * that the stream has not reached that version: answer not found and keep
  * the snapshot. A snapshot version above `toVersion` means that the
@@ -69,6 +84,9 @@ export interface AbsentStreamPages {
 export interface UnreachableStreamPages {
 	readonly exists: true;
 	readonly reachable: false;
+
+	/** Why the stream cannot serve the window. */
+	readonly reason: "outside_stream" | "diverged";
 
 	/** The cursor the read started at: `fromVersion`, or `0`. */
 	readonly fromVersion: number;
@@ -177,6 +195,12 @@ function decideTargetVersion(
  * or than `limit`, and a continuation page that reports the stream absent
  * or a head below the head of the first page.
  *
+ * With `fromEventId`, the first page starts one event before the cursor. The
+ * call compares that event and removes it, so `pages` never yields it. The
+ * check needs no read of its own. The event passes the decoder of the store
+ * like every other event. If the decoder throws, the error propagates: a replay
+ * from zero reads the same event and fails too.
+ *
  * Invalid options reject with `RangeError` before any page is read:
  * `limit` and `toVersion` must be positive safe integers, `fromVersion` a
  * non-negative one. The call passes `signal` to every page read, and it
@@ -203,50 +227,64 @@ export async function readStreamPages<Evt extends AnyDomainEvent>(
 		aggregateType: stream.aggregateType,
 		aggregateId: stream.aggregateId,
 	};
+	// A store that maps an empty column can return null for an absent id.
+	const fromEventId = options.fromEventId ?? undefined;
+	const checksEvent = fromEventId !== undefined && fromVersion > 0;
+	const firstPageFrom = checksEvent ? fromVersion - 1 : fromVersion;
+	const firstPageLimit = checksEvent
+		? Math.min(options.limit + 1, Number.MAX_SAFE_INTEGER)
+		: options.limit;
 	const first = await reader.readStream(identity, {
-		fromVersion,
-		limit: options.limit,
+		fromVersion: firstPageFrom,
+		limit: firstPageLimit,
 		...(options.toVersion === undefined
 			? {}
 			: { toVersion: options.toVersion }),
 		...(options.signal === undefined ? {} : { signal: options.signal }),
 	});
 	if (!first.exists) return { exists: false, reachable: false };
-	assertValidHead(identity, first.lastVersion, fromVersion);
+	assertValidHead(identity, first.lastVersion, firstPageFrom);
+	const unreachable = (
+		reason: UnreachableStreamPages["reason"],
+	): UnreachableStreamPages => ({
+		exists: true,
+		reachable: false,
+		reason,
+		fromVersion,
+		lastVersion: first.lastVersion,
+	});
 	const pinned = decideTargetVersion({
 		fromVersion,
 		toVersion: options.toVersion,
 		lastVersion: first.lastVersion,
 	});
-	if (!pinned.reachable) {
-		return {
-			exists: true,
-			reachable: false,
-			fromVersion,
-			lastVersion: first.lastVersion,
-		};
-	}
-	if (fromVersion < pinned.targetVersion) {
+	if (!pinned.reachable) return unreachable("outside_stream");
+	if (fromEventId !== undefined && !checksEvent) return unreachable("diverged");
+	if (firstPageFrom < pinned.targetVersion) {
 		assertPageNotEmpty(
 			identity,
 			first.events.length,
-			fromVersion,
+			firstPageFrom,
 			pinned.targetVersion,
 		);
 	}
 	assertPageWithinWindow(
 		identity,
 		first.events.length,
-		fromVersion,
+		firstPageFrom,
 		pinned.targetVersion,
 	);
 	assertPageWithinLimit(
 		identity,
 		first.events.length,
-		options.limit,
-		fromVersion,
+		firstPageLimit,
+		firstPageFrom,
 		pinned.targetVersion,
 	);
+	if (checksEvent && first.events[0]?.eventId !== fromEventId) {
+		return unreachable("diverged");
+	}
+	const firstPage = checksEvent ? first.events.slice(1) : first.events;
 	const window: PinnedWindow = {
 		stream: identity,
 		fromVersion,
@@ -255,7 +293,7 @@ export async function readStreamPages<Evt extends AnyDomainEvent>(
 		limit: options.limit,
 		signal: options.signal,
 	};
-	let unreadFirstPage: ReadonlyArray<Evt> | undefined = first.events;
+	let unreadFirstPage: ReadonlyArray<Evt> | undefined = firstPage;
 	return {
 		exists: true,
 		reachable: true,
@@ -264,9 +302,9 @@ export async function readStreamPages<Evt extends AnyDomainEvent>(
 		targetVersion: pinned.targetVersion,
 		pages: {
 			[Symbol.asyncIterator]: () => {
-				const firstPage = unreadFirstPage;
+				const unread = unreadFirstPage;
 				unreadFirstPage = undefined;
-				return readPinnedPages(reader, window, firstPage);
+				return readPinnedPages(reader, window, unread);
 			},
 		},
 	};

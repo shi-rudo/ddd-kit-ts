@@ -111,7 +111,7 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * occupied address replaces its due time, payload, attempt count,
 	 * postponement count, and incarnation. Called inside the write
 	 * transaction. A `dueAt` that is not a valid `Date` rejects with a
-	 * `TypeError` before anything is written; `assertValidDueAt` is that check.
+	 * `TypeError` before anything is written; `assertValidDate` is that check.
 	 */
 	schedule(deadline: {
 		processName: string;
@@ -187,8 +187,9 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * unknown, delivered, replaced, and dead-lettered ids. A reschedule
 	 * creates an incarnation without a postponement and with a count of
 	 * `0`. A failure report keeps the postponement and its count, also
-	 * when it completes late. The bundled processor always supplies
-	 * `context`.
+	 * when it completes late. An `until` that is not a valid `Date` rejects
+	 * with a `TypeError` and counts nothing; `assertValidDate` is that check.
+	 * The bundled processor always supplies `context`.
 	 */
 	postpone(
 		deliveryId: string,

@@ -6,6 +6,7 @@ import {
 import { PgEventDecodeError } from "./pg-errors";
 import type { PgEventCodec } from "./pg-event-codec";
 import {
+	assertStorableTimestamp,
 	dateFromMilliseconds,
 	selectMilliseconds,
 } from "./timestamp-milliseconds";
@@ -54,6 +55,7 @@ export function encodeStoredEvent<Evt extends AnyDomainEvent>(
 				"finds its stored event by that id.",
 		);
 	}
+	assertStorableTimestamp(stored.occurredAt, `${subject} occurredAt`);
 	if (stored.payload !== undefined) {
 		assertJsonSafe(stored.payload, `${subject} payload`);
 	}

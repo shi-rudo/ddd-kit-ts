@@ -176,7 +176,7 @@ export interface DeadlineProcessorOptions<TPayload> {
  * deadlines, hand each one to the handler, acknowledge or report the
  * failure. The delivery semantics are deliberately simpler than the
  * outbox dispatcher's, because deadlines carry no ordering: a HANDLER
- * failure never stops the pass. After a permanent failure, the processor
+ * failure does not stop the pass. After a permanent failure, the processor
  * moves the deadline to the dead letters via `moveToDeadLetters`. It
  * reports each other failure that counts via `markFailed` and postpones
  * the deadline when it stays pending. The neighbors keep flowing in the
@@ -198,10 +198,14 @@ export interface DeadlineProcessorOptions<TPayload> {
  *   exponential backoff toward
  *   `maxDelayMs` (one step per cycle); an empty backlog or a cycle without
  *   such a failure resets the streak. A handler failure is not a store
- *   failure: it changes neither the pass nor the backoff.
+ *   failure: it does not change the backoff, and one handler failure does
+ *   not end the pass.
  * - **One delivery per pass.** A pass delivers a deadline at most one time.
  *   If a postponement ends while the pass runs, the deadline waits for the
  *   next pass, and that pass returns `"stopped"` without a backoff step.
+ * - **Bounded memory per pass.** A pass ends after the batch in which it
+ *   reaches 10000 failed deadlines. It returns `"stopped"` without a backoff
+ *   step, and the next pass delivers the other due deadlines.
  * - **Reentrancy-safe.** A `drainOnce` call while a pass is in flight
  *   starts no competing poll (overlapping cron ticks would
  *   double-deliver). It waits for the next pass, which starts when the
@@ -277,7 +281,8 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	/**
 	 * One full delivery pass (the `run`/`drainOnce` shell lives on the
 	 * shared poll loop): delivers due deadlines batch by batch until
-	 * nothing is due or the store failed.
+	 * nothing is due, the store failed, or the pass reached its limit of
+	 * failed deadlines.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const failedInThisPass = new Set<string>();
@@ -417,6 +422,11 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			// An abort mid-batch left deadlines unhandled; not a failure,
 			// but not a drained backlog either.
 			if (signal?.aborted) return "stopped";
+			// Checked before the next read, so that a store that claims does
+			// not claim a page that this pass does not deliver.
+			if (failedInThisPass.size >= FAILED_DEADLINES_THAT_END_A_PASS) {
+				return "stopped";
+			}
 		}
 		return "stopped";
 	}
@@ -512,6 +522,13 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		return value;
 	}
 }
+
+/**
+ * A pass remembers each deadline that failed in it, so that it delivers none
+ * of them again. This limit bounds that memory. The end of a pass loses no
+ * deadline: the next pass delivers the deadlines that are still due.
+ */
+const FAILED_DEADLINES_THAT_END_A_PASS = 10_000;
 
 const POLL_SURFACE = [
 	"due",

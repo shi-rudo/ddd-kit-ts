@@ -23,9 +23,14 @@ import type {
 import type { Id } from "../identity/id";
 import type { ReplayableAggregate, Version } from "./aggregate";
 import {
+	type AggregateConfig,
 	assertReplayTargetHasNoPendingEvents,
 	BaseAggregate,
 } from "./base-aggregate";
+import {
+	recordLastFoldedEvent,
+	trackLastFoldedEvent,
+} from "./last-folded-event";
 import { requirePendingEventLifecycleReadView } from "./pending-event-lifecycle";
 
 /**
@@ -113,6 +118,15 @@ export abstract class EventSourcedAggregate<
 	implements ReplayableAggregate<TId, TEvent>
 {
 	#evaluatingNewEvent = false;
+
+	protected constructor(
+		id: TId,
+		initialState: TState,
+		config?: AggregateConfig<TState>,
+	) {
+		super(id, initialState, config);
+		trackLastFoldedEvent(this);
+	}
 
 	/**
 	 * Validates a NEW event before `apply()` records it. Default is
@@ -362,6 +376,7 @@ export abstract class EventSourcedAggregate<
 			if (isDomainErrorLike(e)) return err(e);
 			throw e;
 		}
+		recordLastFoldedEvent(this, this.version, history.at(-1)?.eventId);
 		return ok();
 	}
 
