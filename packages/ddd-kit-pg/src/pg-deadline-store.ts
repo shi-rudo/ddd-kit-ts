@@ -1,6 +1,6 @@
 import {
 	assertJsonSafe,
-	assertValidDueAt,
+	assertValidDate,
 	type DeadLetterDeadline,
 	type DeadlineStore,
 	type DueDeadline,
@@ -9,8 +9,10 @@ import {
 import { lastErrorColumn } from "./last-error-column";
 import type { PgQueryExecutor } from "./pg-query-executor";
 import {
+	assertStorableTimestamp,
 	dateClampedToValidRange,
 	selectMilliseconds,
+	timestamptzText,
 } from "./timestamp-milliseconds";
 
 const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
@@ -79,7 +81,7 @@ export class PgDeadlineStore<TPayload = unknown>
 		payload: TPayload;
 	}): Promise<void> {
 		const subject = `PgDeadlineStore.schedule (${deadline.processName}/${deadline.key})`;
-		assertValidDueAt(deadline.dueAt, subject);
+		assertStorableTimestamp(deadline.dueAt, `${subject}: dueAt`);
 		if (deadline.payload !== undefined) {
 			assertJsonSafe(deadline.payload, `${subject}: payload`);
 		}
@@ -100,7 +102,7 @@ export class PgDeadlineStore<TPayload = unknown>
 			[
 				deadline.processName,
 				deadline.key,
-				deadline.dueAt.toISOString(),
+				timestamptzText(deadline.dueAt),
 				JSON.stringify(deadline.payload),
 			],
 		);
@@ -132,7 +134,7 @@ export class PgDeadlineStore<TPayload = unknown>
 			WHERE status = 'pending' AND deliverable_at <= $1
 			ORDER BY deliverable_at, sequence
 			LIMIT $2`,
-			[now.toISOString(), limit],
+			[timestamptzText(now), limit],
 			context,
 		);
 		return rows.map((row) => toDueDeadline<TPayload>(row));
@@ -199,6 +201,7 @@ export class PgDeadlineStore<TPayload = unknown>
 		until: Date,
 		context?: ExecutionContext,
 	): Promise<void> {
+		assertValidDate(until, `PgDeadlineStore.postpone (${deliveryId}): until`);
 		context?.signal.throwIfAborted();
 		// The count stops at the largest integer. A statement that fails there
 		// would keep the deadline at the head of each poll.
@@ -207,7 +210,7 @@ export class PgDeadlineStore<TPayload = unknown>
 			SET deliverable_at = GREATEST(due_at, $2::timestamptz),
 				postponements = LEAST(postponements, 2147483646) + 1
 			WHERE delivery_id = $1 AND status = 'pending'`,
-			[deliveryId, until.toISOString()],
+			[deliveryId, timestamptzText(until)],
 			context,
 		);
 	}

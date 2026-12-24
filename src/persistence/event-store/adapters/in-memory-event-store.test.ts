@@ -6,6 +6,7 @@ import {
 } from "../../../domain/event/domain-event";
 import type { Id } from "../../../domain/identity/id";
 import { ConcurrencyConflictError } from "../../../errors/kit-errors";
+import { MAX_NESTING_DEPTH } from "../../../internal/structural/nesting-depth";
 import { InMemoryTransactionScope } from "../../repository/adapters/in-memory-transaction-scope";
 import { InMemoryEventStore } from "./in-memory-event-store";
 
@@ -83,6 +84,43 @@ describe("InMemoryEventStore", () => {
 
 		const secondRead = await store.readStream(identity, { limit: 10 });
 		expect(secondRead.events[0]?.payload.name).toBe("original");
+	});
+
+	it("reads a record without a prototype as it was appended", async () => {
+		type RatesSet = DomainEvent<"RatesSet", { rates: Record<string, number> }>;
+		const store = new InMemoryEventStore<RatesSet>();
+		const rates: Record<string, number> = Object.assign(Object.create(null), {
+			EUR: 1,
+		});
+		const event: RatesSet = createDomainEvent("RatesSet", { rates }, streamA);
+		await store.append(streamA, [event], { expectedVersion: 0 });
+
+		const [read] = (await store.readStream(streamA, allEvents)).events;
+
+		expect(Object.getPrototypeOf(read?.payload.rates)).toBeNull();
+		expect(read).toStrictEqual(event);
+	});
+
+	it("reads each event with the deepest payload and metadata that an append accepts", async () => {
+		type TreeStored = DomainEvent<"TreeStored", object>;
+		const nested = (levels: number): object => {
+			let value = {};
+			for (let level = 1; level < levels; level++) value = { value };
+			return value;
+		};
+		const eventWith = (levels: number): TreeStored =>
+			createDomainEvent("TreeStored", nested(levels), {
+				...streamA,
+				metadata: { ...nested(levels) },
+			});
+		const deepest = eventWith(MAX_NESTING_DEPTH);
+		const store = new InMemoryEventStore<TreeStored>();
+		await store.append(streamA, [deepest, deepest], { expectedVersion: 0 });
+
+		const { events } = await store.readStream(streamA, allEvents);
+
+		expect(() => eventWith(MAX_NESTING_DEPTH + 1)).toThrow(TypeError);
+		expect(events).toStrictEqual([deepest, deepest]);
 	});
 
 	it("isolates equal aggregate ids by aggregate type", async () => {

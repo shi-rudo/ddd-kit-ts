@@ -213,7 +213,7 @@ export function createDeadlineStoreContractTests(
 				assert(
 					chainContainsErrorNamed(rejection, "TypeError"),
 					"schedule must reject an invalid dueAt with a TypeError: no poll returns such a deadline, " +
-						`so its process never wakes up. An adapter can call assertValidDueAt. Got ${describeError(rejection)}`,
+						`so its process never wakes up. An adapter can call assertValidDate. Got ${describeError(rejection)}`,
 				);
 				const due = await env.store.due(at(T1), 10);
 				assertEqual(
@@ -1167,6 +1167,43 @@ export function createDeadlineStoreContractTests(
 					head?.key,
 					"later",
 					"due must order by the time at which each deadline became deliverable",
+				);
+			}),
+		}),
+		gatedContractTest(claimExpiryGate, {
+			name: "a postponement with an invalid until is rejected with a TypeError and counts nothing",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+				const [polled] = await env.store.due(at(T1), 10);
+				assert(polled !== undefined, "expected a due deadline");
+
+				const rejection = await captureRejection(
+					env.store.postpone(polled.deliveryId, at("not a date")),
+				);
+
+				assert(
+					chainContainsErrorNamed(rejection, "TypeError"),
+					"postpone must reject an invalid until with a TypeError: no poll returns such a deadline " +
+						`again. An adapter can call assertValidDate. Got ${describeError(rejection)}`,
+				);
+				await expireClaims(env);
+				const [again] = await env.store.due(at(T1), 10);
+				assertEqual(
+					again?.deliveryId,
+					polled.deliveryId,
+					"a rejected postponement must not hold back the deadline",
+				);
+				assertEqual(
+					again?.postponements,
+					0,
+					"a rejected postponement must not count",
 				);
 			}),
 		}),

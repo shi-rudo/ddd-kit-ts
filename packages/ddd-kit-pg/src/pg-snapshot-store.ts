@@ -7,8 +7,10 @@ import {
 } from "@shirudo/ddd-kit";
 import type { PgQueryExecutor } from "./pg-query-executor";
 import {
+	assertStorableTimestamp,
 	dateFromMilliseconds,
 	selectMilliseconds,
+	timestamptzText,
 } from "./timestamp-milliseconds";
 
 /**
@@ -67,10 +69,9 @@ export class PgSnapshotStore<TState = unknown>
 		identity: AggregateIdentity,
 		snapshot: AggregateSnapshot<TState>,
 	): Promise<void> {
-		assertJsonSafe(
-			snapshot.state,
-			`PgSnapshotStore.save ${identity.aggregateType}/${identity.aggregateId} state`,
-		);
+		const subject = `PgSnapshotStore.save (${identity.aggregateType}/${identity.aggregateId})`;
+		assertStorableTimestamp(snapshot.snapshotAt, `${subject}: snapshotAt`);
+		assertJsonSafe(snapshot.state, `${subject}: state`);
 		await this.executor.query(
 			`INSERT INTO ddd_kit_snapshot
 				(aggregate_type, aggregate_id, state, version, snapshot_at, schema_version)
@@ -86,7 +87,7 @@ export class PgSnapshotStore<TState = unknown>
 				identity.aggregateId,
 				JSON.stringify(snapshot.state),
 				snapshot.version,
-				snapshot.snapshotAt.toISOString(),
+				timestamptzText(snapshot.snapshotAt),
 				snapshot.schemaVersion ?? null,
 			],
 		);

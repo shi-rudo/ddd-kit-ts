@@ -55,7 +55,9 @@ export interface SnapshotStore<TState = unknown> {
 	 * replacing any previous one. Called AFTER the write transaction
 	 * committed (see the port docs); a single-row upsert is the
 	 * standard implementation. For an identity that
-	 * `endSnapshots` ended, the call resolves and stores nothing.
+	 * `endSnapshots` ended, the call resolves and stores nothing. A
+	 * `snapshotAt` that is not a valid `Date` rejects with a `TypeError`
+	 * before anything is written; `assertValidDate` is that check.
 	 */
 	save(
 		identity: AggregateIdentity,

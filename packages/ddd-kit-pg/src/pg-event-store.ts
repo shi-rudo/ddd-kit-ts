@@ -23,6 +23,7 @@ import {
 	type StoredEventRow,
 	storedEventColumns,
 } from "./stored-event";
+import { timestamptzText } from "./timestamp-milliseconds";
 
 /** SQLSTATE `unique_violation`: another writer took a stream position first. */
 const UNIQUE_VIOLATION = "23505";
@@ -108,7 +109,7 @@ export class PgEventStore<Evt extends AnyDomainEvent>
 					stored.map((event) => event.eventId),
 					stored.map((event) => event.type),
 					stored.map((event) => event.schemaVersion),
-					stored.map((event) => event.occurredAt.toISOString()),
+					stored.map((event) => timestamptzText(event.occurredAt)),
 					stored.map((event) => JSON.stringify(event.payload)),
 					stored.map((event) => JSON.stringify(event.metadata)),
 				],

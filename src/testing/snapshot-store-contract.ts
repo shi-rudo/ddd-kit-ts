@@ -10,7 +10,10 @@ import {
 	assertKeptOrRejected,
 	bindContractEnvironment,
 	type ContractTest,
+	captureRejection,
+	chainContainsErrorNamed,
 	dataWithClassInstance,
+	describeError,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
 
@@ -333,6 +336,31 @@ export function createSnapshotStoreContractTests(
 					reloaded?.state.total,
 					5,
 					"load must hand out a copy, never live internal state",
+				);
+			}),
+		},
+		{
+			name: "a save with an invalid snapshotAt is rejected with a TypeError, and the earlier snapshot stays",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+
+				const rejection = await captureRejection(
+					env.store.save(order, {
+						...snapshot(2, { total: 2, items: [] }),
+						snapshotAt: new Date("not a date"),
+					}),
+				);
+
+				assert(
+					chainContainsErrorNamed(rejection, "TypeError"),
+					"save must reject an invalid snapshotAt with a TypeError. An adapter can call " +
+						`assertValidDate. Got ${describeError(rejection)}`,
+				);
+				assertEqual(
+					(await env.store.load(order))?.version,
+					1,
+					"a rejected save must keep the stored snapshot",
 				);
 			}),
 		},

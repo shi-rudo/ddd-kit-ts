@@ -94,6 +94,7 @@ class DeadlineStoreCountingPostponementsByAddress extends InMemoryDeadlineStore<
 	}
 
 	override async postpone(deliveryId: string, until: Date): Promise<void> {
+		await super.postpone(deliveryId, until);
 		const address = this.addressByDeliveryId.get(deliveryId);
 		if (address !== undefined) {
 			this.countByAddress.set(
@@ -101,7 +102,6 @@ class DeadlineStoreCountingPostponementsByAddress extends InMemoryDeadlineStore<
 				(this.countByAddress.get(address) ?? 0) + 1,
 			);
 		}
-		await super.postpone(deliveryId, until);
 	}
 }
 
@@ -445,6 +445,7 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 			"a failure report keeps the count of postponements, also in the dead letter",
 			"moveToDeadLetters keeps the count of postponements in the dead letter",
 			"a postponed deadline rejoins behind a deadline that became due during the postponement",
+			"a postponement with an invalid until is rejected with a TypeError and counts nothing",
 			"a failure report keeps the postponement",
 		]);
 	});
@@ -578,6 +579,7 @@ describe("deadline-store contract suite against the in-memory reference", () => 
 			"a reschedule starts the count of postponements at 0",
 			"a failure report keeps the count of postponements, also in the dead letter",
 			"a postponed deadline rejoins behind a deadline that became due during the postponement",
+			"a postponement with an invalid until is rejected with a TypeError and counts nothing",
 			"a later postponement replaces the earlier one",
 			"a postponement cannot make a deadline due before its due time",
 			"a postponement of a replaced incarnation does not hide its successor",

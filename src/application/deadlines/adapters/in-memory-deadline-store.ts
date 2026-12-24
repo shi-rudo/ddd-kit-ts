@@ -1,4 +1,5 @@
 import { InMemoryCapacityExceededError } from "../../../errors/kit-errors";
+import { assertValidDate } from "../../../internal/assert-valid-date";
 import { lastErrorText } from "../../../internal/last-error-text";
 import { copyPlainData } from "../../../internal/structural/plain-data";
 import {
@@ -9,7 +10,6 @@ import type {
 	InMemoryTransaction,
 	InMemoryTransactionParticipant,
 } from "../../../persistence/repository/in-memory-transaction";
-import { assertValidDueAt } from "../assert-valid-due-at";
 import type {
 	DeadLetterDeadline,
 	DeadlineStore,
@@ -149,7 +149,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		const processName = deadline.processName;
 		const key = deadline.key;
 		const subject = `InMemoryDeadlineStore.schedule (${processName}/${key})`;
-		assertValidDueAt(deadline.dueAt, subject);
+		assertValidDate(deadline.dueAt, `${subject}: dueAt`);
 		const dueAt = new Date(deadline.dueAt);
 		const payload = copyPlainData(deadline.payload, {
 			subject: `${subject}: payload`,
@@ -321,6 +321,10 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 	}
 
 	async postpone(deliveryId: string, until: Date): Promise<void> {
+		assertValidDate(
+			until,
+			`InMemoryDeadlineStore.postpone (${deliveryId}): until`,
+		);
 		const deadline =
 			this.pendingByDeliveryId(deliveryId) ??
 			this.committedVersionByDeliveryId(deliveryId);
