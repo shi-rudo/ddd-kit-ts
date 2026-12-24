@@ -136,8 +136,9 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * empty page (poll loops computing a remaining capacity may pass
 	 * it). `now` is a parameter on purpose: the poll loop owns the
 	 * clock, which keeps adapters deterministic and tests free of real
-	 * time. The bundled processor always supplies `context`; it is optional only
-	 * so existing adapters remain assignable.
+	 * time. A `now` that is not a valid `Date` rejects with a `TypeError`;
+	 * `assertValidDate` is that check. The bundled processor always supplies
+	 * `context`; it is optional only so existing adapters remain assignable.
 	 */
 	due(
 		now: Date,

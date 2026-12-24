@@ -126,6 +126,7 @@ export class PgDeadlineStore<TPayload = unknown>
 				`PgDeadlineStore: limit must be an integer >= 0, got ${limit}`,
 			);
 		}
+		assertValidDate(now, "PgDeadlineStore.due: now");
 		if (limit === 0) return [];
 		context?.signal.throwIfAborted();
 		const { rows } = await this.executor.query<DeadlineRow>(

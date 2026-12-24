@@ -197,6 +197,35 @@ export function createDeadlineStoreContractTests(
 			}),
 		},
 		{
+			name: "a poll with an invalid now is rejected with a TypeError",
+			run: inEnv(async (env) => {
+				await env.run(() =>
+					env.store.schedule({
+						processName: "s",
+						key: "k",
+						dueAt: at(T0),
+						payload: { kind: "x" },
+					}),
+				);
+
+				const rejection = await captureRejection(
+					env.store.due(at("not a date"), 10),
+				);
+
+				assert(
+					chainContainsErrorNamed(rejection, "TypeError"),
+					"due must reject an invalid now with a TypeError: an empty page would hide each due deadline. " +
+						`An adapter can call assertValidDate. Got ${describeError(rejection)}`,
+				);
+				const due = await env.store.due(at(T1), 10);
+				assertEqual(
+					due.length,
+					1,
+					"a rejected poll must leave the deadline due",
+				);
+			}),
+		},
+		{
 			name: "a schedule with an invalid dueAt is rejected with a TypeError, and the earlier deadline stays",
 			run: inEnv(async (env) => {
 				const deadline = {

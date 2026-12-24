@@ -202,6 +202,7 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 				`InMemoryDeadlineStore: limit must be an integer >= 0, got ${limit}`,
 			);
 		}
+		assertValidDate(now, "InMemoryDeadlineStore.due: now");
 		// "Up to limit": zero is a legal page size and yields an empty page
 		// (a loop computing capacity - inFlight may legitimately pass it).
 		if (limit === 0) return [];

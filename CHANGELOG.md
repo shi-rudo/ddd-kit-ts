@@ -1300,6 +1300,11 @@ immutable. Run one kit version per process during a cutover.
   the store threw, counted nothing, and the delivery repeated without end. The
   new export `lastErrorText` is the rule for an adapter of your own, and the
   two contract suites check it.
+- `InMemoryDeadlineStore.due` rejects a `now` that is not a valid `Date` with a
+  `TypeError`. Before, it returned an empty page, so a caller with a wrong date
+  calculation saw no due deadline and no error. The port states this rule for
+  every adapter, and the deadline contract suite checks it. `DeadlineProcessor`
+  already checked its clock.
 - A pass of `DeadlineProcessor` ends after the batch in which it reaches 10000
   failed deadlines, and `drainOnce` returns `"stopped"`. Before, a pass kept
   the id of each failed deadline until the backlog was empty, so the memory

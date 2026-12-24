@@ -2314,10 +2314,10 @@ The root entry no longer exports `capturePersistenceBaseline`,
   in the handler. The contract suites of these ports now also write a class
   instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
   before it writes.
-- A deadline store must reject a `dueAt` (`schedule`) and an `until`
-  (`postpone`) that is not a valid `Date`, and a snapshot store must reject
-  such a `snapshotAt` (`save`). The call rejects with a `TypeError` before it
-  writes. In a custom adapter, call `assertValidDate(value, subject)` for each
+- A deadline store must reject a `dueAt` (`schedule`), an `until`
+  (`postpone`), and a `now` (`due`) that is not a valid `Date`, and a snapshot
+  store must reject such a `snapshotAt` (`save`). The call rejects with a
+  `TypeError` before it reads or writes. In a custom adapter, call `assertValidDate(value, subject)` for each
   of them first. The contract suites check the rule. `InMemoryDeadlineStore`
   kept such a deadline without an error before and never returned it. So a
   test with a wrong date calculation can now fail.

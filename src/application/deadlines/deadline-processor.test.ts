@@ -2292,5 +2292,7 @@ describe("DeadlineProcessor", () => {
 			random.mockRestore();
 			vi.useRealTimers();
 		}
-	});
+		// The fake clock yields to the real event loop for each of more than 2000
+		// polls, so a busy computer needs more than the default 5 seconds.
+	}, 60_000);
 });
