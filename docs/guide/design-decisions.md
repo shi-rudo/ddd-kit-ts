@@ -194,8 +194,14 @@ Every walk of the kit stops at 100 levels of nesting: the plain-data copy, the
 JSON rule, `deepFreeze`, and `deepEqual`. A recursive walk overflows the stack
 of Node.js and workerd after about 1,100 levels, and the stack that the caller
 already uses lowers that number. A fixed limit therefore fails the same way on
-every runtime, with an error that names the path. The log of
-`@shirudo/base-error` keeps the same depth.
+every runtime. The copy and the JSON rule name the path in the error. The log
+of `@shirudo/base-error` keeps the same depth.
+
+The limit counts from the root of the data. An event payload and its metadata
+can each have 100 levels, as the props of a value object can. The event around
+them does not count. A `Date` is a leaf and adds no level. An integration
+message counts from its envelope, because the complete message is the JSON
+value. Its payload can therefore have 99 levels.
 
 ## Identity ids are branded strings, generated app-side
 

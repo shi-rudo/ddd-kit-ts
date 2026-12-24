@@ -46,7 +46,7 @@ function copyForStorage<Evt>(
 	if (event === null || typeof event !== "object") {
 		throw new TypeError(`${subject} is not an event object`);
 	}
-	const copy = copyPlainData(event, { subject });
+	const copy = copyEventFields(event, subject);
 	const eventId = (copy as { readonly eventId?: unknown }).eventId;
 	if (typeof eventId !== "string" || eventId === "") {
 		throw new TypeError(
@@ -56,6 +56,25 @@ function copyForStorage<Evt>(
 		);
 	}
 	return copy;
+}
+
+/**
+ * Copies the payload and the metadata from their own roots, as the event
+ * constructors do, so the nesting limit does not count the event around them.
+ */
+function copyEventFields<Evt extends object>(event: Evt, subject: string): Evt {
+	const fields: PropertyDescriptorMap = Object.getOwnPropertyDescriptors(event);
+	const copies = new Set<unknown>();
+	for (const name of ["payload", "metadata"]) {
+		const field = fields[name];
+		if (field === undefined || !("value" in field)) continue;
+		field.value = copyPlainData(field.value, { subject: `${subject}.${name}` });
+		copies.add(field.value);
+	}
+	return copyPlainData(
+		Object.create(Object.getPrototypeOf(event), fields) as Evt,
+		{ subject, keepByReference: (value) => copies.has(value) },
+	);
 }
 
 function assertStreamPosition(

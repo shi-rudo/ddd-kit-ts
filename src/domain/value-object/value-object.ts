@@ -73,7 +73,8 @@ function rejectValueObjectAsInput(input: unknown, entry: string): void {
  * the walk does not enter its subtree.
  *
  * A value nested deeper than 100 levels throws a `TypeError`, and the walk
- * then marks none of the objects that it entered as frozen.
+ * then marks none of the objects that it entered as frozen. A `Date` is a
+ * leaf and adds no level.
  */
 // Every object that a deep freeze entered. A later walk stops at such an
 // object, so a state written as `{ ...state, status }` costs the root
@@ -102,7 +103,7 @@ function freezeDeep(obj: unknown, depth: number, marked: object[]): void {
 	if (ArrayBuffer.isView(obj)) return;
 	const tag = builtInTag(obj);
 	if (tag === "[object RegExp]") return;
-	if (depth >= MAX_NESTING_DEPTH) {
+	if (depth >= MAX_NESTING_DEPTH && tag !== "[object Date]") {
 		throw new TypeError(
 			`deepFreeze: the value is nested deeper than ${MAX_NESTING_DEPTH} levels`,
 		);
