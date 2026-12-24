@@ -48,6 +48,16 @@ export class DomainEventValidationError extends TypeError {
 	}
 }
 
+/** The rule for the id, the type, and the aggregate identity of an event. */
+export function isNonBlankString(value: unknown): value is string {
+	return typeof value === "string" && value.trim().length > 0;
+}
+
+/** The rule for the schema version of an event. */
+export function isEventSchemaVersion(value: unknown): value is number {
+	return Number.isSafeInteger(value) && (value as number) >= 1;
+}
+
 export function assertNonBlankEventField(
 	value: unknown,
 	field: "eventId" | "type" | "aggregateId" | "aggregateType",
@@ -56,7 +66,7 @@ export function assertNonBlankEventField(
 		| "EVENT_TYPE_INVALID"
 		| "EVENT_AGGREGATE_IDENTITY_INVALID",
 ): asserts value is string {
-	if (typeof value !== "string" || value.trim().length === 0) {
+	if (!isNonBlankString(value)) {
 		throw new DomainEventValidationError(
 			code,
 			field,
@@ -66,11 +76,7 @@ export function assertNonBlankEventField(
 }
 
 export function assertEventSchemaVersion(schemaVersion: unknown): void {
-	if (
-		typeof schemaVersion !== "number" ||
-		!Number.isSafeInteger(schemaVersion) ||
-		schemaVersion < 1
-	) {
+	if (!isEventSchemaVersion(schemaVersion)) {
 		throw new DomainEventValidationError(
 			"EVENT_SCHEMA_VERSION_INVALID",
 			"schemaVersion",

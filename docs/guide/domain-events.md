@@ -545,6 +545,13 @@ with an explicit offset and up to millisecond precision, normalizes them to
 canonical UTC `.sssZ`, and returns a deeply frozen message. The producer-side
 codec continues to emit and require that canonical representation.
 
+The ids, the type, the version, and the source of a message follow the rules of
+a domain event: a string is not blank, and a version is a safe integer from 1.
+`integrationMessageToCommittedEvent` thus accepts each message that
+`decodeIntegrationMessage` returns. To park an invalid body, catch
+`InvalidIntegrationMessageError` around the decoder. A retry does not repair
+such a body.
+
 The wire envelope retains `messageId`, the three relationship headers when
 present, an ISO `occurredAt`, the qualified aggregate source, and the complete
 commit position. Consumers that feed the kit's `Projector` can compose the
