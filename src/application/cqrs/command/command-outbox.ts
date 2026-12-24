@@ -264,10 +264,10 @@ function assertPublishedCommand(
 	assertNonBlank("command.type", value.type);
 	if (
 		typeof value.version !== "number" ||
-		!Number.isInteger(value.version) ||
+		!Number.isSafeInteger(value.version) ||
 		value.version < 1
 	) {
-		invalid("$.command.version", "must be an integer >= 1");
+		invalid("$.command.version", "must be a safe integer >= 1");
 	}
 	if (!Object.hasOwn(value, "payload")) {
 		invalid("$.command.payload", "is required (use null for an empty payload)");

@@ -280,6 +280,28 @@ describe("routeEventsToCommandOutbox", () => {
 		expect(Object.is((payload as { delta: number }).delta, 0)).toBe(true);
 	});
 
+	it("rejects a command version that is no safe integer", async () => {
+		const commandOutbox = recordingCommandOutbox<PublishedCommand>();
+		const writer = routeEventsToCommandOutbox(commandOutbox, () => [
+			{
+				destination: "shipping.commands",
+				command: {
+					type: "RequestShipping",
+					version: 2 ** 53,
+					payload: { shipmentId: "shipment-1" },
+				},
+			},
+		]);
+
+		await expect(
+			writer.add([processEventCandidate()], undefined),
+		).rejects.toMatchObject({
+			code: "INVALID_COMMAND_MESSAGE",
+			message: expect.stringContaining("must be a safe integer >= 1"),
+		});
+		expect(commandOutbox.added).toEqual([]);
+	});
+
 	it("rejects a command without an explicit positive schema version", async () => {
 		const commandOutbox = recordingCommandOutbox<PublishedCommand>();
 		const writer = routeEventsToCommandOutbox(commandOutbox, () => [

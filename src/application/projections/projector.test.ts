@@ -635,6 +635,27 @@ describe("Projector", () => {
 		expect(rows).toEqual([]);
 	});
 
+	it.each([
+		["aggregateVersion", placed("o-1", 2 ** 53, 0)],
+		["commitSize", placed("o-1", 1, 0, 1, { commitSize: 2 ** 53 })],
+	])(
+		"rejects a position whose %s is no safe integer",
+		async (_field, unsafe) => {
+			const rows: string[] = [];
+			const projector = new Projector({
+				scope: passthroughScope,
+				checkpoints: new InMemoryProjectionCheckpointStore(),
+				projection: arrayProjection(rows),
+			});
+
+			await expect(projector.project([unsafe])).rejects.toMatchObject({
+				code: "UNPROJECTABLE_EVENT",
+				message: expect.stringContaining("must be non-negative safe integers"),
+			});
+			expect(rows).toEqual([]);
+		},
+	);
+
 	it("rejects a legacy checkpoint that cannot prove its commit boundary", async () => {
 		const rows: string[] = [];
 		const legacy: ProjectionCheckpointStore<undefined> = {

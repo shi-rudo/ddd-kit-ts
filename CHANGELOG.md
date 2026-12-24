@@ -1230,6 +1230,10 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- The command outbox rejects a command `version` that is no safe integer, and
+  `Projector` rejects a position or a stored checkpoint with such a number.
+  Before, both accepted a value such as `2 ** 53`, although a comparison with
+  the next integer is not exact there.
 
 ## [2.2.0] - 2026-07-04
 

@@ -174,8 +174,8 @@ export class Projector<Evt extends AnyDomainEvent, TCtx = unknown> {
 					this.projection.name,
 					event.eventId,
 					"carries an invalid projection cursor: aggregateVersion and " +
-						"commitSequence must be non-negative integers, commitSize must " +
-						"be a positive integer greater than commitSequence, and " +
+						"commitSequence must be non-negative safe integers, commitSize " +
+						"must be a safe integer greater than commitSequence, and " +
 						"previousEventfulAggregateVersion must be an earlier non-negative " +
 						"version or null at genesis.",
 				);
@@ -482,7 +482,7 @@ function isGapAwarePosition(
 	position: ProjectionPosition,
 ): position is GapAwareProjectionPosition {
 	return (
-		Number.isInteger(position.commitSize) &&
+		Number.isSafeInteger(position.commitSize) &&
 		Object.hasOwn(position, "previousEventfulAggregateVersion")
 	);
 }
@@ -493,13 +493,13 @@ function isValidPosition(
 	if (!isGapAwarePosition(position)) return false;
 	const previous = position.previousEventfulAggregateVersion;
 	return (
-		Number.isInteger(position.aggregateVersion) &&
+		Number.isSafeInteger(position.aggregateVersion) &&
 		position.aggregateVersion >= 0 &&
-		Number.isInteger(position.commitSequence) &&
+		Number.isSafeInteger(position.commitSequence) &&
 		position.commitSequence >= 0 &&
 		position.commitSize > position.commitSequence &&
 		(previous === null ||
-			(Number.isInteger(previous) &&
+			(Number.isSafeInteger(previous) &&
 				previous >= 0 &&
 				previous < position.aggregateVersion))
 	);
