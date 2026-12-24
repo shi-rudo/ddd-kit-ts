@@ -142,6 +142,7 @@ export async function findOrderById(
 
 	const read = await readStreamPages(eventStore, identity, {
 		fromVersion: restored.version,
+		fromEventId: snapshot.lastEventId,
 		limit: 256,
 	});
 	if (!read.reachable) return discardSnapshotAndReplay();

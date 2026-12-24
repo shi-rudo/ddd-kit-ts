@@ -345,6 +345,7 @@ describe("readStreamPages", () => {
 		expect(read).toEqual({
 			exists: true,
 			reachable: false,
+			reason: "outside_stream",
 			fromVersion: 0,
 			lastVersion: 3,
 		});
@@ -361,6 +362,7 @@ describe("readStreamPages", () => {
 		expect(read).toEqual({
 			exists: true,
 			reachable: false,
+			reason: "outside_stream",
 			fromVersion: 5,
 			lastVersion: 3,
 		});
@@ -378,6 +380,7 @@ describe("readStreamPages", () => {
 		expect(read).toEqual({
 			exists: true,
 			reachable: false,
+			reason: "outside_stream",
 			fromVersion: 4,
 			lastVersion: 5,
 		});
@@ -721,5 +724,205 @@ describe("pinTargetVersion", () => {
 		expect(() => pinTargetVersion(window)).toThrow(
 			new RegExp(`pinTargetVersion: ${field} must be`),
 		);
+	});
+});
+
+describe("readStreamPages with fromEventId", () => {
+	const history = countedUpTo(5);
+	const eventIdAt = (version: number): string =>
+		(history[version - 1] as Counted).eventId;
+
+	/** Returns at most `maximum` events per page, as an adapter that clamps does. */
+	function clampingReader(maximum: number): EventStreamReader<Counted> {
+		const store = seededStore(history);
+		return {
+			readStream: async (identity, options) =>
+				(await store).readStream(identity, {
+					...options,
+					limit: Math.min(options.limit, maximum),
+				}),
+		};
+	}
+
+	it("yields only the events after the cursor, with one read for one page", async () => {
+		const store = await seededStore(history);
+
+		const read = await readReachable(store, {
+			fromVersion: 2,
+			fromEventId: eventIdAt(2),
+			limit: 3,
+		});
+		const pages = await collectPages(read.pages);
+
+		expect(read.fromVersion).toBe(2);
+		expect(pages.map(eventIds)).toEqual([eventIds(history.slice(2))]);
+		expect(store.reads).toBe(1);
+	});
+
+	it.each([
+		["a page limit of 1", 1, 100],
+		["a reader that clamps the limit to 1", 3, 1],
+		["a reader that clamps the limit to 2", 3, 2],
+	])("yields each event once with %s", async (_name, limit, maximum) => {
+		const read = await readReachable(clampingReader(maximum), {
+			fromVersion: 2,
+			fromEventId: eventIdAt(2),
+			limit,
+		});
+
+		const first = await collectPages(read.pages);
+		const second = await collectPages(read.pages);
+
+		expect(eventIds(first.flat())).toEqual(eventIds(history.slice(2)));
+		expect(eventIds(second.flat())).toEqual(eventIds(history.slice(2)));
+		expect(first.every((page) => page.length > 0)).toBe(true);
+		expect(first.every((page) => page.length <= limit)).toBe(true);
+	});
+
+	it.each([
+		["the head", 5, undefined],
+		["toVersion", 3, 3],
+	])(
+		"yields no page when the cursor stands at %s",
+		async (_name, fromVersion, toVersion) => {
+			const store = await seededStore(history);
+
+			const read = await readReachable(store, {
+				fromVersion,
+				fromEventId: eventIdAt(fromVersion),
+				limit: 1,
+				...(toVersion === undefined ? {} : { toVersion }),
+			});
+
+			expect(read.targetVersion).toBe(fromVersion);
+			expect(await collectPages(read.pages)).toEqual([]);
+			expect(store.reads).toBe(1);
+		},
+	);
+
+	it.each([
+		["the tail", 2, undefined],
+		["the head", 5, undefined],
+		["toVersion", 3, 3],
+	])(
+		"reports a diverged history when another event stands at a cursor before or at %s",
+		async (_name, fromVersion, toVersion) => {
+			const store = await seededStore(history);
+
+			const read = await readStreamPages(store, stream, {
+				fromVersion,
+				fromEventId: "lost-event",
+				limit: 2,
+				...(toVersion === undefined ? {} : { toVersion }),
+			});
+
+			expect(read).toEqual({
+				exists: true,
+				reachable: false,
+				reason: "diverged",
+				fromVersion,
+				lastVersion: 5,
+			});
+		},
+	);
+
+	it("reports a diverged history for an id at version 0, where no event stands", async () => {
+		const store = await seededStore(history);
+
+		const read = await readStreamPages(store, stream, {
+			fromVersion: 0,
+			fromEventId: eventIdAt(1),
+			limit: 2,
+		});
+
+		expect(read).toMatchObject({ reachable: false, reason: "diverged" });
+	});
+
+	it("reports a window outside the stream before it compares the id", async () => {
+		const store = await seededStore(history);
+
+		const beyondHead = await readStreamPages(store, stream, {
+			fromVersion: 6,
+			fromEventId: "lost-event",
+			limit: 2,
+		});
+		const beyondTarget = await readStreamPages(store, stream, {
+			fromVersion: 4,
+			fromEventId: "lost-event",
+			toVersion: 3,
+			limit: 2,
+		});
+
+		expect(beyondHead).toMatchObject({ reason: "outside_stream" });
+		expect(beyondTarget).toMatchObject({ reason: "outside_stream" });
+	});
+
+	it("reports an absent stream as absent", async () => {
+		const store = new InMemoryEventStore<Counted>();
+
+		const read = await readStreamPages(store, stream, {
+			fromVersion: 2,
+			fromEventId: eventIdAt(2),
+			limit: 2,
+		});
+
+		expect(read).toEqual({ exists: false, reachable: false });
+	});
+
+	it("reads without the check when the id is null, as from an empty column", async () => {
+		const store = await seededStore(history);
+
+		const read = await readReachable(store, {
+			fromVersion: 2,
+			fromEventId: null as unknown as undefined,
+			limit: 3,
+		});
+
+		expect(eventIds((await collectPages(read.pages)).flat())).toEqual(
+			eventIds(history.slice(2)),
+		);
+	});
+
+	it("rejects a first page without the event at the cursor", async () => {
+		const reader = scriptedReader({ exists: true, lastVersion: 5, events: [] });
+
+		await expect(
+			readStreamPages(reader, stream, {
+				fromVersion: 5,
+				fromEventId: eventIdAt(5),
+				limit: 2,
+			}),
+		).rejects.toMatchObject({ reason: "empty_page" });
+	});
+
+	it("rejects a reader that includes the event at its cursor, and does not call it diverged", async () => {
+		const store = await seededStore(history);
+		const inclusiveReader: EventStreamReader<Counted> = {
+			readStream: (identity, options) =>
+				store.readStream(identity, {
+					...options,
+					fromVersion: Math.max(0, (options.fromVersion ?? 0) - 1),
+				}),
+		};
+
+		await expect(
+			readStreamPages(inclusiveReader, stream, {
+				fromVersion: 3,
+				fromEventId: eventIdAt(3),
+				limit: 10,
+			}),
+		).rejects.toMatchObject({ reason: "page_past_target" });
+	});
+
+	it("accepts the largest limit", async () => {
+		const store = await seededStore(history);
+
+		const read = await readReachable(store, {
+			fromVersion: 2,
+			fromEventId: eventIdAt(2),
+			limit: Number.MAX_SAFE_INTEGER,
+		});
+
+		expect((await collectPages(read.pages)).flat()).toHaveLength(3);
 	});
 });

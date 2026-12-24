@@ -572,6 +572,18 @@ transaction-wide snapshot would keep the state from before the wait.
 keeps JSON, and `save` rejects a state that JSON does not keep exactly. Map such a
 value in your `SnapshotModel`.
 
+After a restore of the event table without `ddd_kit_snapshot`, delete the snapshots
+before you start the application:
+
+```sql
+DELETE FROM ddd_kit_snapshot WHERE NOT ended;
+```
+
+Do not use `TRUNCATE`: it also removes the marks of the removed aggregates. A full
+backup or a recovery to a point in time restores both tables from one moment and
+needs no such step. The section "After a restore of the event store" in the
+[event sourcing guide](../../docs/guide/event-sourcing.md) gives the reason.
+
 If you remove an aggregate, call `endSnapshots` and not `delete`. A save runs after its
 commit, so it can land after the removal and store the personal data again.
 `endSnapshots` removes the snapshot and marks the row as ended. A later save then

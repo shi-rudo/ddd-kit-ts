@@ -69,6 +69,7 @@ import {
 	type SnapshotSchemaMismatchErrorOptions,
 	type SnapshotVersionNotRestoredErrorOptions,
 	snapshotVersionNotRestoredError,
+	snapshotWithPendingEventsError,
 	type UnregisteredChangesErrorOptions,
 	type UnreplayableAggregateErrorOptions,
 	unmanagedInstanceError,
@@ -162,6 +163,17 @@ const concreteCases: ReadonlyArray<{
 				restoredVersion: 0,
 			}),
 		code: "SNAPSHOT_VERSION_NOT_RESTORED",
+		category: "WIRING",
+		retryable: false,
+	},
+	{
+		error: () =>
+			snapshotWithPendingEventsError({
+				identity: { aggregateType: "Order", aggregateId: "o-1" },
+				version: 2,
+				pendingEvents: 1,
+			}),
+		code: "SNAPSHOT_WITH_PENDING_EVENTS",
 		category: "WIRING",
 		retryable: false,
 	},
@@ -801,6 +813,7 @@ describe("KitErrorCode stays in sync with the classes", () => {
 			AssertKitCode<ProjectionReceiptViolationError["code"]>,
 			AssertKitCode<SnapshotSchemaMismatchError["code"]>,
 			AssertKitCode<KitWiringError<"SNAPSHOT_VERSION_NOT_RESTORED">["code"]>,
+			AssertKitCode<KitWiringError<"SNAPSHOT_WITH_PENDING_EVENTS">["code"]>,
 			AssertKitCode<KitWiringError<"UNREGISTERED_CHANGES">["code"]>,
 			AssertKitCode<KitWiringError<"UNMANAGED_INSTANCE">["code"]>,
 			AssertKitCode<KitWiringError<"UNPROJECTABLE_EVENT">["code"]>,
@@ -867,6 +880,15 @@ describe("an error that names an aggregate keeps its own copy of the identity", 
 					identity,
 					snapshotVersion: 3,
 					restoredVersion: 0,
+				}),
+		},
+		{
+			name: "SNAPSHOT_WITH_PENDING_EVENTS",
+			build: (identity) =>
+				snapshotWithPendingEventsError({
+					identity,
+					version: 2,
+					pendingEvents: 1,
 				}),
 		},
 		{

@@ -2338,3 +2338,19 @@ The root entry no longer exports `capturePersistenceBaseline`,
   continued until nothing was due. `run` needs no change. If you call
   `drainOnce` from a schedule, the deadlines that are still due wait for the
   next tick.
+- `captureAggregateSnapshot` throws `SNAPSHOT_WITH_PENDING_EVENTS` for an
+  aggregate with pending events. Search for a capture before the commit or
+  inside `run()`, and move it after the commit. A test that captures a new
+  aggregate builds it with `reconstituteAggregateFromHistory` instead.
+- `AggregateSnapshot` has the new optional field `lastEventId`, so that a load
+  detects a snapshot whose events the stream does not have. Make these changes:
+  - In a custom `SnapshotStore` that maps the fields, store `lastEventId`, and
+    leave it out on `load` when it is absent. The contract suite checks both.
+  - In a copy of the snapshot recipe, pass `fromEventId: snapshot.lastEventId`
+    to `readStreamPages`. Without it, the load makes no check.
+  - In a point-in-time read, also discard the snapshot when `read.reason` is
+    `diverged`.
+  - Code that builds an `UnreachableStreamPages` value adds the `reason`.
+  - A snapshot without the field loads without the check. To check every
+    aggregate, delete all snapshots one time after the upgrade. See
+    [A snapshot of a diverged history](./event-sourcing.md#a-snapshot-of-a-diverged-history).

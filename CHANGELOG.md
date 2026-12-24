@@ -1308,6 +1308,19 @@ immutable. Run one kit version per process during a cutover.
 - `InMemoryEventStore.readStream` returns each event as the append stored it. A
   record without a prototype in a payload or in the metadata keeps that shape.
   Before, the read gave it the default prototype.
+- `captureAggregateSnapshot` throws the wiring error
+  `SNAPSHOT_WITH_PENDING_EVENTS` for an aggregate with pending events. Before,
+  it captured events whose commit could still fail. If the commit failed and
+  the snapshot was saved, a later load returned a state with events that the
+  stream does not have.
+- A load detects a snapshot whose events the stream does not have, for example
+  after a restore of the event store. Before, it detected such a snapshot only
+  above the stream head. Below the head, it replayed the new events on a wrong
+  state without an error. `AggregateSnapshot` has the new optional field
+  `lastEventId`, and `captureAggregateSnapshot` fills it for an event-sourced
+  aggregate. `readStreamPages` takes it as `fromEventId`. The unreachable branch
+  has a `reason`: `outside_stream` or `diverged`. The snapshot contract suite
+  checks that a store keeps the field. A snapshot without it loads as before.
 
 ## [2.2.0] - 2026-07-04
 

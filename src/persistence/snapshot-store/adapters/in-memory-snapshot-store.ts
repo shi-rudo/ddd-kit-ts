@@ -43,6 +43,9 @@ function copySnapshot<TState>(
 		...(snapshot.schemaVersion === undefined
 			? {}
 			: { schemaVersion: snapshot.schemaVersion }),
+		...(snapshot.lastEventId === undefined
+			? {}
+			: { lastEventId: snapshot.lastEventId }),
 	};
 }
 

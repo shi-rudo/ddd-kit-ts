@@ -159,6 +159,25 @@ export function createSnapshotStoreContractTests(
 			}),
 		},
 		{
+			name: "lastEventId round-trips, and its absence stays absent, also after a replacement",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				const withoutId = snapshot(1, { total: 0, items: [] });
+				await env.store.save(order, { ...withoutId, lastEventId: "evt-1" });
+				assertEqual(
+					(await env.store.load(order))?.lastEventId,
+					"evt-1",
+					"lastEventId must round-trip verbatim; without it, the load path cannot detect a snapshot of a diverged history",
+				);
+				await env.store.save(order, withoutId);
+				assertEqual(
+					(await env.store.load(order))?.lastEventId,
+					undefined,
+					"a snapshot stored without lastEventId must not come back with one; the load path would discard it",
+				);
+			}),
+		},
+		{
 			name: "save replaces the previous snapshot: latest wins, no history",
 			run: inEnv(async (env) => {
 				await env.store.save(

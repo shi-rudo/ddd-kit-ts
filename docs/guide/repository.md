@@ -499,7 +499,7 @@ defect:
 - `no_expected_version`: the write carries no `expectedVersion`, so it did not
   come from a loaded aggregate.
 - `duplicate_check_failed`: `isDuplicateIdentity` threw. The insert failure
-  stays the cause, and the failure of the check is in `classifierCause`.
+  stays the cause, and the failure of the check is in `secondaryCause`.
 
 A wiring error never reaches `mapError`. The commit phase recognises the kit's
 wiring family and hands such an error to the caller unchanged. A mapper must
@@ -1140,6 +1140,7 @@ const restored = reconstituteAggregateFromSnapshot(
 
 const read = await readStreamPages(eventStore, identity, {
   fromVersion: restored.version,
+  fromEventId: snapshot.lastEventId,
   limit: 256,
 });
 if (!read.reachable) return discardSnapshotAndReplay();
@@ -1152,8 +1153,9 @@ if (caughtUp.isErr()) return discardSnapshotAndReplay();
 const order = caughtUp.value;
 ```
 
-A snapshot beyond the head outlived its stream. `readStreamPages` reports
-that window as `reachable: false`, and the check before the replay discards
+A snapshot beyond the head outlived its stream, and a snapshot with another
+`lastEventId` belongs to a diverged history. `readStreamPages` reports
+both as `reachable: false`, and the check before the replay discards
 the snapshot. `readStreamPages` reads the events after the snapshot page by
 page. Pages that end short of the target version throw
 `ReplayTargetMismatchError`, and a page that runs past it throws

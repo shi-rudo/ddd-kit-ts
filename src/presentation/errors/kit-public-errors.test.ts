@@ -123,6 +123,7 @@ const STATUS_OF_KIT_CODE: Record<KitErrorCode, number | undefined> = {
 	SNAPSHOT_SCHEMA_MISMATCH: undefined,
 	SNAPSHOT_TIME_INVALID: undefined,
 	SNAPSHOT_VERSION_NOT_RESTORED: undefined,
+	SNAPSHOT_WITH_PENDING_EVENTS: undefined,
 	TRANSACTION_CLOSED: undefined,
 	UNKNOWN_CURRENCY: 422,
 	UNMANAGED_INSTANCE: undefined,
