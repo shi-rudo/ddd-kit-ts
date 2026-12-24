@@ -1321,6 +1321,8 @@ immutable. Run one kit version per process during a cutover.
   aggregate. `readStreamPages` takes it as `fromEventId`. The unreachable branch
   has a `reason`: `outside_stream` or `diverged`. The snapshot contract suite
   checks that a store keeps the field. A snapshot without it loads as before.
+  With the field, the load also reads the event at the snapshot version, and it
+  fails if the store cannot decode that event.
 
 ## [2.2.0] - 2026-07-04
 

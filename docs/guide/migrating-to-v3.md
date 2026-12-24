@@ -2351,6 +2351,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - In a point-in-time read, also discard the snapshot when `read.reason` is
     `diverged`.
   - Code that builds an `UnreachableStreamPages` value adds the `reason`.
+  - The load now also reads the event at the snapshot version. If your store
+    cannot decode that event, the load fails with the error of the store.
+    Before, the snapshot hid such an event. Search for a decoder that no longer
+    accepts an event type or a version that your streams still hold, and add
+    it again. A replay from zero needs it too.
   - A snapshot without the field loads without the check. To check every
     aggregate, delete all snapshots one time after the upgrade. See
     [A snapshot of a diverged history](./event-sourcing.md#a-snapshot-of-a-diverged-history).
