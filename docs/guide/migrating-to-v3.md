@@ -2300,3 +2300,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   If you copied the recipe, reconstitute the snapshot first and pass
   `restored.version` as `fromVersion`. See
   [Snapshots](./event-sourcing.md#snapshots).
+- `updateEntityById` and `replaceEntityById` throw `ENTITY_ID_MISMATCH` when
+  the new entity has another id, and `DUPLICATE_ENTITY_ID` when more than one
+  entity has the id. Before, they returned the changed collection. Search for
+  an updater that spreads input data over the entity, and leave out the `id`
+  of that data.

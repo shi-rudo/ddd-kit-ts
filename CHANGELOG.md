@@ -1268,6 +1268,11 @@ immutable. Run one kit version per process during a cutover.
   exactly 100 levels failed with an error that named no path.
   `InMemoryEventStore` and `createReplayableStreamPages` accept each such
   event. A `Date` is a leaf and adds no level in `deepFreeze` and `deepEqual`.
+- `replaceEntityById` and `updateEntityById` throw the wiring error
+  `ENTITY_ID_MISMATCH` when the replacement or the updater result has another
+  id. Before, the collection could end with two entities that share one id.
+  Both throw `DUPLICATE_ENTITY_ID` when more than one entity has the id.
+  Before, they changed each of these entities.
 
 ## [2.2.0] - 2026-07-04
 
