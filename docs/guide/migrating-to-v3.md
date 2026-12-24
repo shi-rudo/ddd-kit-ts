@@ -2359,3 +2359,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A snapshot without the field loads without the check. To check every
     aggregate, delete all snapshots one time after the upgrade. See
     [A snapshot of a diverged history](./event-sourcing.md#a-snapshot-of-a-diverged-history).
+- `createOutboxContractTests` has three new tests of the source rules. If a
+  custom outbox adapter now fails, its `add` accepts a conflict that the port
+  forbids. Compare the stored `commitSize`, the source head, and, for a known
+  `eventId`, the stored source and position before you write. See
+  [the outbox guide](./outbox.md).

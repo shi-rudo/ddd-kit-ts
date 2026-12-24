@@ -96,6 +96,10 @@ export interface OutboxWriter<Evt extends AnyDomainEvent, TCtx = unknown> {
 	 * candidates for the same aggregate commit MUST also agree on `commitSize`.
 	 * Enforce both constraints before advancing the source head; a conflicting
 	 * retry must reject without replacing the stored event or changing the head.
+	 * A new event whose `aggregateVersion` is below the source head must reject
+	 * too: the head only moves forward. Each of these conflicts is a bug of the
+	 * caller. The adapters of the kit throw a `KitWiringError` with the code
+	 * `EVENT_COLLECTION_FAILED`.
 	 *
 	 * **Idempotency:** implementations should dedupe on
 	 * `candidate.event.eventId`. `withCommit` itself does not retry, but the

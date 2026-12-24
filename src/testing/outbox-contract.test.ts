@@ -32,6 +32,11 @@ type ReportedRecord = Pick<
 >;
 
 const MAX_ATTEMPTS = 3;
+const COMMIT_SIZE_TEST =
+	"rejects an event whose commit size differs from the stored events of its commit";
+const BELOW_THE_HEAD_TEST = "rejects a new event below the source head";
+const REUSED_ID_TEST =
+	"rejects an event id that is reused for another source, sequence, or commit size";
 const ROLLBACK = Symbol("rollback");
 
 /** An outbox whose rollback keeps the writes: the rollback tests must reject it. */
@@ -69,6 +74,93 @@ class OutboxRejectingAnExactRetry extends InMemoryOutbox<TestEvent> {
 		}
 		await super.add(events);
 		for (const { event } of events) this.addedIds.add(event.eventId);
+	}
+}
+
+type Candidate = EventCommitCandidate<TestEvent>;
+
+/** Tells if a candidate breaks one source rule against an earlier candidate. */
+type BreaksRule = (candidate: Candidate, earlier: Candidate) => boolean;
+
+const sameSource: BreaksRule = (candidate, earlier) =>
+	encodeAggregateIdentity(candidate.source) ===
+	encodeAggregateIdentity(earlier.source);
+
+const hasAnotherCommitSize: BreaksRule = (candidate, earlier) =>
+	sameSource(candidate, earlier) &&
+	candidate.event.eventId !== earlier.event.eventId &&
+	candidate.position.aggregateVersion === earlier.position.aggregateVersion &&
+	candidate.position.commitSize !== earlier.position.commitSize;
+
+const isBelowTheHead: BreaksRule = (candidate, earlier) =>
+	sameSource(candidate, earlier) &&
+	candidate.event.eventId !== earlier.event.eventId &&
+	candidate.position.aggregateVersion < earlier.position.aggregateVersion;
+
+const reusesTheIdForAnotherSource: BreaksRule = (candidate, earlier) =>
+	candidate.event.eventId === earlier.event.eventId &&
+	!sameSource(candidate, earlier);
+
+const reusesTheIdForAnotherSequence: BreaksRule = (candidate, earlier) =>
+	candidate.event.eventId === earlier.event.eventId &&
+	sameSource(candidate, earlier) &&
+	candidate.position.commitSequence !== earlier.position.commitSequence;
+
+const reusesTheIdForAnotherCommitSize: BreaksRule = (candidate, earlier) =>
+	candidate.event.eventId === earlier.event.eventId &&
+	sameSource(candidate, earlier) &&
+	candidate.position.commitSequence === earlier.position.commitSequence &&
+	candidate.position.commitSize !== earlier.position.commitSize;
+
+/** An outbox that drops a candidate that breaks the rule, and reports no error. */
+class OutboxDroppingAConflict extends InMemoryOutbox<TestEvent> {
+	private readonly accepted: Candidate[] = [];
+
+	constructor(private readonly breaksRule: BreaksRule) {
+		super({ maxDeliveryAttempts: MAX_ATTEMPTS });
+	}
+
+	override async add(events: ReadonlyArray<Candidate>): Promise<void> {
+		const conflicts = events.filter((candidate) =>
+			this.accepted.some((earlier) => this.breaksRule(candidate, earlier)),
+		);
+		await this.handleConflicts(conflicts);
+		const rest = events.filter((candidate) => !conflicts.includes(candidate));
+		await super.add(rest);
+		this.accepted.push(...rest);
+	}
+
+	protected async handleConflicts(
+		_conflicts: ReadonlyArray<Candidate>,
+	): Promise<void> {}
+}
+
+/**
+ * An outbox that writes a record of the source before it rejects the conflict.
+ * It writes outside the transaction, so the rollback does not hide the record.
+ */
+class OutboxWritingBeforeItRejects extends OutboxDroppingAConflict {
+	override beginTransaction(): InMemoryTransaction {
+		const transaction = super.beginTransaction();
+		return {
+			commit: () => transaction.commit(),
+			rollback: () => transaction.commit(),
+		};
+	}
+
+	protected override async handleConflicts(
+		conflicts: ReadonlyArray<Candidate>,
+	): Promise<void> {
+		for (const { event, source } of conflicts) {
+			await InMemoryOutbox.prototype.add.call(this, [
+				{
+					event: { ...event, eventId: `${event.eventId}-written` },
+					source,
+					position: { aggregateVersion: 100, commitSequence: 0, commitSize: 1 },
+				},
+			]);
+			throw new Error("conflict");
+		}
 	}
 }
 
@@ -926,9 +1018,47 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 				"rejects different event identities at one qualified source position",
 				"keeps event-source heads isolated by aggregate type and id",
 				"rejects a new event of an ended event source",
+				COMMIT_SIZE_TEST,
+				BELOW_THE_HEAD_TEST,
+				REUSED_ID_TEST,
 			]),
 		);
 	});
+
+	it.each([
+		["another commit size", COMMIT_SIZE_TEST, hasAnotherCommitSize],
+		["a version below the head", BELOW_THE_HEAD_TEST, isBelowTheHead],
+		[
+			"a reused id at another source",
+			REUSED_ID_TEST,
+			reusesTheIdForAnotherSource,
+		],
+		[
+			"a reused id at another sequence",
+			REUSED_ID_TEST,
+			reusesTheIdForAnotherSequence,
+		],
+		[
+			"a reused id with another commit size",
+			REUSED_ID_TEST,
+			reusesTheIdForAnotherCommitSize,
+		],
+	])(
+		"the source rules kill an adapter that accepts %s, or that writes before it rejects",
+		async (_conflict, testName, breaksRule) => {
+			const runAgainst = (createOutbox: () => InMemoryOutbox<TestEvent>) =>
+				createOutboxContractTests(createInMemoryHarness(createOutbox))
+					.find((test) => test.name === testName)
+					?.run();
+
+			await expect(
+				runAgainst(() => new OutboxDroppingAConflict(breaksRule)),
+			).rejects.toThrow(/Contract violated: .* must reject/);
+			await expect(
+				runAgainst(() => new OutboxWritingBeforeItRejects(breaksRule)),
+			).rejects.toThrow(/Contract violated: .* must leave/);
+		},
+	);
 
 	it("the ended-source law kills an adapter that ignores endEventSources", async () => {
 		const mutant = createInMemoryHarness();
@@ -1194,6 +1324,7 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const noDedupeTests = createOutboxContractTests(noDedupe);
 		const skipped = noDedupeTests.filter((test) => test.skipped);
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual([
+			"dedupesOnEventId",
 			"dedupesOnEventId",
 			"dedupesOnEventId",
 		]);

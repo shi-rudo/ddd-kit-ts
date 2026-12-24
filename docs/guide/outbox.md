@@ -1209,6 +1209,10 @@ Use this checklist before calling an outbox production-ready:
   behavior. Enable both rollback capabilities to prove that a rolled-back add
   advances neither rows nor the source head, and that a rolled-back end leaves
   the source open.
+  They also prove that `add` rejects an event with another `commitSize` than
+  its stored commit, a new event below the source head, and, with
+  `dedupesOnEventId`, an `eventId` that is reused for another event source,
+  sequence, or commit size.
 - Commit-order reads: `getPending` is ordered by a monotonic position.
 - Multi-instance claiming: if more than one dispatcher runs, `getPending`
   claims records or uses visibility timeouts. It holds back the later records

@@ -1328,6 +1328,12 @@ immutable. Run one kit version per process during a cutover.
   checks that a store keeps the field. A snapshot without it loads as before.
   With the field, the load also reads the event at the snapshot version, and it
   fails if the store cannot decode that event.
+- `createOutboxContractTests` checks three source rules of the port that it did
+  not check before. `add` must reject an event with another `commitSize` than
+  its stored commit, a new event below the source head, and an `eventId` that is
+  reused for another source, sequence, or commit size. The last test applies
+  with `dedupesOnEventId`. Before, an adapter that broke a rule passed the suite,
+  and a projection could then miss a commit without an error.
 
 ## [2.2.0] - 2026-07-04
 
