@@ -38,6 +38,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   callback that runs no statement, it sends no statement to PostgreSQL. If the
   client reports no open transaction after such a `BEGIN`, the run fails with
   `PgTransactionNotOpenError`.
+- The stores do not depend on the type parsers of the pool. `occurredAt`,
+  `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
+  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
+  time that a `Date` cannot hold, for example `infinity`, throws a `RangeError`
+  that names the column.
 - `PgIdempotencyStore`, the transactional `IdempotencyStore`, with its table in
   `sql/idempotency.sql`. A claim of a key that another open transaction holds
   throws `IdempotencyInFlightError` at once and blocks no connection, also for

@@ -228,6 +228,15 @@ The names are the names of the files in `sql/`. If a table or a column is
 missing, the call rejects with a `PgSchemaMismatchError` that names it. The check
 only reads. It does not compare types, constraints or indexes.
 
+### Timestamps and type parsers
+
+The stores return the same values whatever type parsers your pool sets for
+`timestamptz`, `bigint`, and `jsonb`, and each timestamp is a `Date`. A timestamp
+keeps its milliseconds exactly. A `Date` has no microseconds, so a read drops the
+microseconds that another writer stored. A read of a time that a `Date` cannot
+hold, for example `infinity`, throws a `RangeError` that names the column. The
+stores write the years 1 to 9999, and PostgreSQL rejects another year.
+
 ### Upgrade the tables
 
 The package describes a change of its tables, and your migration tool runs it.

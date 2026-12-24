@@ -8,6 +8,10 @@ import {
 } from "@shirudo/ddd-kit";
 import { lastErrorColumn } from "./last-error-column";
 import type { PgQueryExecutor } from "./pg-query-executor";
+import {
+	dateFromMilliseconds,
+	selectMilliseconds,
+} from "./timestamp-milliseconds";
 
 const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 
@@ -20,7 +24,8 @@ interface DeadlineRow {
 	readonly delivery_id: string;
 	readonly process_name: string;
 	readonly key: string;
-	readonly due_at: Date;
+	/** `timestamptz` as milliseconds since 1970. */
+	readonly due_at_ms: string;
 	/** `jsonb` as text, because `pg` parses SQL NULL and JSON null to the same value. */
 	readonly payload: string | null;
 	readonly attempts: number;
@@ -29,8 +34,8 @@ interface DeadlineRow {
 }
 
 const DEADLINE_COLUMNS = `
-	delivery_id, process_name, key, due_at, payload::text AS payload, attempts,
-	postponements, last_error`;
+	delivery_id, process_name, key, ${selectMilliseconds("due_at")} AS due_at_ms,
+	payload::text AS payload, attempts, postponements, last_error`;
 
 /**
  * Durable deadlines. The store runs every statement on its executor. So build one
@@ -219,7 +224,7 @@ function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {
 		deliveryId: row.delivery_id,
 		processName: row.process_name,
 		key: row.key,
-		dueAt: row.due_at,
+		dueAt: dateFromMilliseconds(row.due_at_ms, "due_at"),
 		payload: (row.payload === null
 			? undefined
 			: JSON.parse(row.payload)) as TPayload,
