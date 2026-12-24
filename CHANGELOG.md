@@ -1130,6 +1130,17 @@ immutable. Run one kit version per process during a cutover.
   batch entry that is not an object, for example `null`, rejects too. Before,
   the store dropped the prototype of a class instance, ran accessors, and
   could keep part of a failed batch.
+- `decodeIntegrationMessage` rejects each body that
+  `integrationMessageToCommittedEvent` cannot map. Before, it accepted a blank
+  `messageId`, `type`, `aggregateType`, or `aggregateId`, and a `version` that
+  is no safe integer. The mapper then threw a `DomainEventValidationError`, so
+  a consumer that parks an `InvalidIntegrationMessageError` missed the body,
+  and the broker could deliver it again without end. A blank relationship id
+  and a position that is no safe integer are invalid too. So is an
+  `occurredAt` outside the years 0 to 9999 in UTC: before, the encoder wrote
+  such a time, and the decoder rejected it.
+  `createIntegrationMessage` and `encodeIntegrationMessage` apply the same
+  rules.
 - The options and dependencies of the kit can be a class instance with
   methods. Before, the kit called many of these methods without the instance
   as `this`, and the failure was often silent. A `RetryPolicy` with an

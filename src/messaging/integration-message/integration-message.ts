@@ -5,6 +5,10 @@ import {
 	type DomainEvent,
 	type EventMetadata,
 } from "../../domain/event/domain-event";
+import {
+	isEventSchemaVersion,
+	isNonBlankString,
+} from "../../domain/event/domain-event-errors";
 import { deepFreeze } from "../../domain/value-object/value-object";
 import { InvalidIntegrationMessageError } from "../../errors/kit-errors";
 import {
@@ -107,6 +111,10 @@ export function encodeIntegrationMessage(message: IntegrationMessage): string {
 /**
  * Parses and validates a broker body, normalizes supported RFC 3339 timestamps
  * to canonical UTC milliseconds, then defensively copies and deeply freezes it.
+ * {@link integrationMessageToCommittedEvent} accepts each message that this
+ * function returns, so a body with invalid data fails here and nowhere later.
+ *
+ * @throws InvalidIntegrationMessageError if the body is no valid message.
  */
 export function decodeIntegrationMessage(
 	serialized: string,
@@ -171,26 +179,20 @@ function assertIntegrationMessage(
 	if (!isJsonObject(value)) {
 		invalid("$", "envelope must be a plain JSON object");
 	}
-	if (typeof value.messageId !== "string" || value.messageId.length === 0) {
-		invalid("$.messageId", "must be a non-empty string");
+	if (!isNonBlankString(value.messageId)) {
+		invalid("$.messageId", "must be a non-blank string");
 	}
 	for (const field of RELATIONSHIP_FIELDS) {
 		if (!Object.hasOwn(value, field)) continue;
-		const relationshipId = value[field];
-		if (typeof relationshipId !== "string" || relationshipId.length === 0) {
-			invalid(`$.${field}`, "must be a non-empty string when present");
+		if (!isNonBlankString(value[field])) {
+			invalid(`$.${field}`, "must be a non-blank string when present");
 		}
 	}
-	if (typeof value.type !== "string" || value.type.length === 0) {
-		invalid("$.type", "must be a non-empty string");
+	if (!isNonBlankString(value.type)) {
+		invalid("$.type", "must be a non-blank string");
 	}
-	const version = value.version;
-	if (
-		typeof version !== "number" ||
-		!Number.isInteger(version) ||
-		version < 1
-	) {
-		invalid("$.version", "must be an integer >= 1");
+	if (!isEventSchemaVersion(value.version)) {
+		invalid("$.version", "must be a safe integer >= 1");
 	}
 	if (
 		typeof value.occurredAt !== "string" ||
@@ -228,17 +230,11 @@ function assertIntegrationMessage(
 	if (!isJsonObject(value.source)) {
 		invalid("$.source", "must be a plain JSON object");
 	}
-	if (
-		typeof value.source.aggregateType !== "string" ||
-		value.source.aggregateType.length === 0
-	) {
-		invalid("$.source.aggregateType", "must be a non-empty string");
+	if (!isNonBlankString(value.source.aggregateType)) {
+		invalid("$.source.aggregateType", "must be a non-blank string");
 	}
-	if (
-		typeof value.source.aggregateId !== "string" ||
-		value.source.aggregateId.length === 0
-	) {
-		invalid("$.source.aggregateId", "must be a non-empty string");
+	if (!isNonBlankString(value.source.aggregateId)) {
+		invalid("$.source.aggregateId", "must be a non-blank string");
 	}
 	if (!isJsonObject(value.position)) {
 		invalid("$.position", "must be a plain JSON object");
@@ -247,28 +243,28 @@ function assertIntegrationMessage(
 	const aggregateVersion = position.aggregateVersion;
 	if (
 		typeof aggregateVersion !== "number" ||
-		!Number.isInteger(aggregateVersion) ||
+		!Number.isSafeInteger(aggregateVersion) ||
 		aggregateVersion < 0
 	) {
-		invalid("$.position.aggregateVersion", "must be an integer >= 0");
+		invalid("$.position.aggregateVersion", "must be a safe integer >= 0");
 	}
 	const commitSequence = position.commitSequence;
 	if (
 		typeof commitSequence !== "number" ||
-		!Number.isInteger(commitSequence) ||
+		!Number.isSafeInteger(commitSequence) ||
 		commitSequence < 0
 	) {
-		invalid("$.position.commitSequence", "must be an integer >= 0");
+		invalid("$.position.commitSequence", "must be a safe integer >= 0");
 	}
 	const commitSize = position.commitSize;
 	if (
 		typeof commitSize !== "number" ||
-		!Number.isInteger(commitSize) ||
+		!Number.isSafeInteger(commitSize) ||
 		commitSize <= commitSequence
 	) {
 		invalid(
 			"$.position.commitSize",
-			"must be a positive integer greater than commitSequence",
+			"must be a positive safe integer greater than commitSequence",
 		);
 	}
 	if (!Object.hasOwn(position, "previousEventfulAggregateVersion")) {
@@ -281,7 +277,7 @@ function assertIntegrationMessage(
 	if (
 		previous !== null &&
 		(typeof previous !== "number" ||
-			!Number.isInteger(previous) ||
+			!Number.isSafeInteger(previous) ||
 			previous < 0 ||
 			previous >= aggregateVersion)
 	) {
@@ -323,10 +319,7 @@ function localEventMetadata(
 }
 
 function isCanonicalIsoTimestamp(value: string): boolean {
-	const timestamp = new Date(value);
-	return (
-		!Number.isNaN(timestamp.getTime()) && timestamp.toISOString() === value
-	);
+	return normalizeWireTimestamp(value) === value;
 }
 
 const WIRE_TIMESTAMP =
@@ -366,10 +359,10 @@ function normalizeWireTimestamp(value: string): string | undefined {
 		return undefined;
 	}
 
-	const timestamp = new Date(value);
-	return Number.isNaN(timestamp.getTime())
-		? undefined
-		: timestamp.toISOString();
+	// The offset can move the time out of the years 0 to 9999. The canonical
+	// form then has a year with a sign and six digits, which is no wire form.
+	const normalized = new Date(value).toISOString();
+	return WIRE_TIMESTAMP.test(normalized) ? normalized : undefined;
 }
 
 function daysInMonth(year: number, month: number): number {

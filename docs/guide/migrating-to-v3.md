@@ -2264,3 +2264,10 @@ The root entry no longer exports `capturePersistenceBaseline`,
   error. Search for a `RetryPolicy`, a `UnitOfWorkDeps`, or other kit options
   that you implement as a class. A retry, an observer, or a classifier that
   had no effect now runs.
+- The integration message codec rejects a blank `messageId`, `type`,
+  `aggregateType`, `aggregateId`, `correlationId`, `conversationId`, or
+  `causationId`. It also rejects a version or a position that is no safe
+  integer. Before, it rejected only an empty string. Search for a mapper of
+  `createIntegrationMessage` that can give a blank relationship id, and omit
+  the id there. A consumer rejects such a message that is already in the
+  broker, so drain the queue first if a producer sent blank ids.

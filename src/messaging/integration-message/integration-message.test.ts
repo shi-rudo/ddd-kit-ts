@@ -9,6 +9,15 @@ import {
 	integrationMessageToCommittedEvent,
 } from "./integration-message";
 
+function rejectionOf(run: () => unknown): unknown {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return undefined;
+}
+
 describe("integration message codec", () => {
 	const validWireMessage = () => ({
 		messageId: "evt-order-1",
@@ -197,6 +206,79 @@ describe("integration message codec", () => {
 			expect(Object.isFrozen(decoded)).toBe(true);
 		},
 	);
+
+	describe.each([
+		["a blank messageId", "$.messageId", { messageId: " " }],
+		["a blank type", "$.type", { type: "\t" }],
+		["a version that is no safe integer", "$.version", { version: 1e300 }],
+		["a blank correlationId", "$.correlationId", { correlationId: " " }],
+		["a blank conversationId", "$.conversationId", { conversationId: " " }],
+		["a blank causationId", "$.causationId", { causationId: " " }],
+		[
+			"a blank aggregateType",
+			"$.source.aggregateType",
+			{ source: { aggregateType: " ", aggregateId: "o-1" } },
+		],
+		[
+			"a blank aggregateId",
+			"$.source.aggregateId",
+			{ source: { aggregateType: "Order", aggregateId: " " } },
+		],
+		...(
+			[
+				["aggregateVersion", { aggregateVersion: 2 ** 53 }],
+				["commitSequence", { commitSequence: 2 ** 53, commitSize: 2 ** 54 }],
+				["commitSize", { commitSize: 2 ** 53 }],
+				[
+					"previousEventfulAggregateVersion",
+					{ previousEventfulAggregateVersion: 0.5 },
+				],
+			] as const
+		).map(
+			([field, position]) =>
+				[
+					`a ${field} that is no safe integer`,
+					`$.position.${field}`,
+					{ position: { ...validWireMessage().position, ...position } },
+				] as const,
+		),
+	] as const)("%s", (_shape, path, invalidFields) => {
+		const message = { ...validWireMessage(), ...invalidFields };
+
+		it("is rejected by the decoder", () => {
+			expect(
+				rejectionOf(() => decodeIntegrationMessage(JSON.stringify(message))),
+			).toMatchObject({ code: "INVALID_INTEGRATION_MESSAGE", path });
+		});
+
+		it("is rejected by the encoder", () => {
+			expect(
+				rejectionOf(() => encodeIntegrationMessage(message)),
+			).toMatchObject({ code: "INVALID_INTEGRATION_MESSAGE", path });
+		});
+	});
+
+	it("rejects a timestamp whose offset moves it out of the years with four digits", () => {
+		const message = {
+			...validWireMessage(),
+			occurredAt: "9999-12-31T23:59:59-23:00",
+		};
+
+		expect(
+			rejectionOf(() => decodeIntegrationMessage(JSON.stringify(message))),
+		).toMatchObject({ path: "$.occurredAt" });
+	});
+
+	it("does not encode a year that the decoder rejects", () => {
+		const message = {
+			...validWireMessage(),
+			occurredAt: "+010000-01-01T00:00:00.000Z",
+		};
+
+		expect(rejectionOf(() => encodeIntegrationMessage(message))).toMatchObject({
+			path: "$.occurredAt",
+		});
+	});
 
 	it("keeps encoder output restricted to canonical UTC timestamps", () => {
 		expect(() =>
