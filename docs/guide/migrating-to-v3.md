@@ -2271,3 +2271,12 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `createIntegrationMessage` that can give a blank relationship id, and omit
   the id there. A consumer rejects such a message that is already in the
   broker, so drain the queue first if a producer sent blank ids.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject an outcome, a
+  state, or a payload that is not plain data with a `TypeError`. Before, they
+  dropped the methods of a class instance without an error. Search for a
+  handler that returns a `Result` or a value object with methods through
+  `withIdempotentCommit` or `IdempotentUnitOfWork`, and map it to plain data
+  in the handler. The contract suites of these ports now also write a class
+  instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
+  before it writes.

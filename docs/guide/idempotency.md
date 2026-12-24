@@ -62,6 +62,28 @@ intention. Reusing a key for different content throws
 `IdempotencyKeyReuseError` instead of replaying the answer to a different
 command.
 
+## Return plain data
+
+The store keeps the outcome of the handler, and a replay returns the stored
+copy. So the outcome must be plain data (see
+[One rule for plain data](./design-decisions.md#one-rule-for-plain-data)). A
+store rejects a class instance, because a replay would return it without its
+methods. The transaction then rolls back.
+
+A `Result` is a class instance too. Map it before the handler returns:
+
+```ts
+async (tx, registration) => {
+  const result = await confirmOrder(tx, registration, command);
+  return result.isOk()
+    ? { status: "confirmed", orderId: result.value }
+    : { status: "rejected", code: result.error.code };
+};
+```
+
+A store that keeps JSON also rejects a `Date`, a `Map`, a `Set`, and a
+`bigint`. Return a string or a number in place of such a value.
+
 ## With a unit of work
 
 `IdempotentUnitOfWork` is a [unit of work](./unit-of-work.md) that claims an

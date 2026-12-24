@@ -1,4 +1,5 @@
 import { InMemoryCapacityExceededError } from "../../../errors/kit-errors";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import {
 	assertPositiveInteger,
 	assertPositiveSafeInteger,
@@ -65,8 +66,9 @@ interface StoredDeadline<TPayload> {
  * of the contract with `createDeadlineStoreContractTests` and its rollback
  * capability.
  *
- * Payloads are deep-copied on schedule and on delivery
- * (`structuredClone`), so neither side can mutate the other's copy.
+ * Payloads are deep-copied on schedule and on delivery, so neither side can
+ * mutate the other's copy. `schedule` rejects a payload that is not plain data
+ * with a `TypeError`.
  */
 export class InMemoryDeadlineStore<TPayload = unknown>
 	implements DeadlineStore<TPayload>, InMemoryTransactionParticipant
@@ -145,7 +147,9 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 		const processName = deadline.processName;
 		const key = deadline.key;
 		const dueAt = new Date(deadline.dueAt);
-		const payload = structuredClone(deadline.payload);
+		const payload = copyPlainData(deadline.payload, {
+			subject: `InMemoryDeadlineStore.schedule (${processName}/${key}): payload`,
+		});
 		const deadlineAddress = address(processName, key);
 		if (
 			!this.pending.has(deadlineAddress) &&
@@ -369,7 +373,7 @@ function toRecord<TPayload>(
 		processName: deadline.processName,
 		key: deadline.key,
 		dueAt: new Date(deadline.dueAt),
-		payload: structuredClone(deadline.payload),
+		payload: copyPlainData(deadline.payload),
 		attempts: deadline.attempts,
 		postponements: deadline.postponements,
 	};

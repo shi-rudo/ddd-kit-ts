@@ -1,3 +1,4 @@
+import { ok } from "@shirudo/result";
 import { describe, expect, it } from "vite-plus/test";
 import {
 	IdempotencyInFlightError,
@@ -107,6 +108,34 @@ describe("InMemoryIdempotencyStore", () => {
 		await expect(
 			scope.transactional(() => store.claim(undefined, "k", "fp")),
 		).resolves.toEqual({ status: "completed", outcome: { items: ["a"] } });
+	});
+
+	it("rejects an outcome with a class instance and names its path", async () => {
+		const { store, scope } = registeredStore();
+
+		await expect(
+			scope.transactional(async () => {
+				const claim = claimedHandle(await store.claim(undefined, "k", "fp"));
+				await store.complete(undefined, claim, { result: ok("o-1") });
+			}),
+		).rejects.toThrow(
+			/^InMemoryIdempotencyStore\.complete \(key "k"\): outcome\.result is a class instance/,
+		);
+	});
+
+	it("replays a record without a prototype in the same shape", async () => {
+		const { store, scope } = registeredStore();
+		const outcome = Object.assign(Object.create(null), { orderId: "o-1" });
+		await scope.transactional(async () => {
+			const claim = claimedHandle(await store.claim(undefined, "k", "fp"));
+			await store.complete(undefined, claim, outcome);
+		});
+
+		const replay = await scope.transactional(() =>
+			store.claim(undefined, "k", "fp"),
+		);
+
+		expect(replay).toStrictEqual({ status: "completed", outcome });
 	});
 
 	it("throws the wiring error on complete without a claim", async () => {

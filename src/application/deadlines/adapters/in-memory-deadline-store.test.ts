@@ -5,6 +5,27 @@ import { InMemoryDeadlineStore } from "./in-memory-deadline-store";
 
 const dueAt = new Date("2026-07-15T08:00:00.000Z");
 
+class PaymentReference {
+	constructor(readonly paymentId: string) {}
+}
+
+describe("InMemoryDeadlineStore payloads", () => {
+	it("rejects a payload with a class instance and names its path", async () => {
+		const store = new InMemoryDeadlineStore();
+
+		await expect(
+			store.schedule({
+				processName: "checkout",
+				key: "o-1",
+				dueAt,
+				payload: { payment: new PaymentReference("p-1") },
+			}),
+		).rejects.toThrow(
+			"InMemoryDeadlineStore.schedule (checkout/o-1): payload.payment is a class instance (PaymentReference)",
+		);
+	});
+});
+
 describe("InMemoryDeadlineStore capacity", () => {
 	it("allows replacing an address at capacity and cancel releases its slot", async () => {
 		const store = new InMemoryDeadlineStore({ maxRecords: 1 });

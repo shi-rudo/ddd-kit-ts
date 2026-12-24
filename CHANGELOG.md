@@ -1230,6 +1230,13 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- `InMemoryIdempotencyStore`, `InMemoryLeasedIdempotencyStore`,
+  `InMemorySnapshotStore`, and `InMemoryDeadlineStore` reject a value that is
+  not plain data, for example a class instance or a `Result`. The write throws
+  a `TypeError` that names the path, and it stores nothing. Before, the stores
+  dropped the methods of such a value without an error. So the first call
+  returned a `Result` with `isOk`, and the replay returned an object without
+  it. The contract suites of the four ports have a case for this rule.
 
 ## [2.2.0] - 2026-07-04
 

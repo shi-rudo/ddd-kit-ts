@@ -5,11 +5,13 @@ import type {
 import { deepEqual } from "../internal/structural/deep-equal";
 import {
 	assert,
+	assertClassInstanceRejected,
 	assertEqual,
 	assertKeptOrRejected,
 	bindContractEnvironment,
 	type ContractTest,
 	ContractViolation,
+	dataWithClassInstance,
 	gatedContractTest,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
@@ -167,6 +169,28 @@ export function createDeadlineStoreContractTests(
 				});
 			}),
 		})),
+		{
+			name: "a payload with a class instance is rejected, and nothing is scheduled",
+			run: inEnv(async (env) => {
+				const payload =
+					dataWithClassInstance() as unknown as DeadlineStoreContractPayload;
+				await assertClassInstanceRejected("A deadline store", () =>
+					env.run(() =>
+						env.store.schedule({
+							processName: "checkout-saga",
+							key: "order-1",
+							dueAt: at(T1),
+							payload,
+						}),
+					),
+				);
+				assertEqual(
+					(await env.store.due(at(T1), 10)).length,
+					0,
+					"a rejected schedule must store no deadline",
+				);
+			}),
+		},
 		{
 			name: "a deadline is invisible before its due time and delivered from it onward",
 			run: inEnv(async (env) => {

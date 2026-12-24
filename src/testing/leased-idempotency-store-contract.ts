@@ -8,12 +8,14 @@ import { deepEqual } from "../internal/structural/deep-equal";
 import {
 	assert,
 	assertChainContainsKitError,
+	assertClassInstanceRejected,
 	assertEqual,
 	assertKeptOrRejected,
 	bindContractEnvironment,
 	type ContractTest,
 	captureRejection,
 	chainContainsRetryable,
+	dataWithClassInstance,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
 
@@ -550,6 +552,29 @@ export function createLeasedIdempotencyStoreContractTests<TCtx>(
 					claim.status,
 					"reconciliation-required",
 					"a stale reconciliation receipt must not release the staged outcome of its successor",
+				);
+			}),
+		},
+		{
+			name: "an outcome with a class instance is rejected, and nothing is staged",
+			run: inEnv(async (env) => {
+				const claim = claimedHandle(
+					await env.run((ctx) => env.store.claim(ctx, "key-1", "fp-1")),
+					"a fresh key must be claimed",
+				);
+				await assertClassInstanceRejected("A leased idempotency store", () =>
+					env.run((ctx) =>
+						env.store.complete(ctx, claim, dataWithClassInstance()),
+					),
+				);
+				await env.expireLease(claim);
+				const next = await env.run((ctx) =>
+					env.store.claim(ctx, "key-1", "fp-1"),
+				);
+				assertEqual(
+					next.status,
+					"claimed",
+					"a rejected outcome must leave the claim pending, so that the key is claimable after the lease",
 				);
 			}),
 		},

@@ -5,10 +5,12 @@ import { deepEqual } from "../internal/structural/deep-equal";
 import type { SnapshotStore } from "../persistence/snapshot-store/snapshot-store";
 import {
 	assert,
+	assertClassInstanceRejected,
 	assertEqual,
 	assertKeptOrRejected,
 	bindContractEnvironment,
 	type ContractTest,
+	dataWithClassInstance,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
 
@@ -331,6 +333,23 @@ export function createSnapshotStoreContractTests(
 					reloaded?.state.total,
 					5,
 					"load must hand out a copy, never live internal state",
+				);
+			}),
+		},
+		{
+			name: "a state with a class instance is rejected, and the earlier snapshot stays",
+			run: inEnv(async (env) => {
+				const order = identity("Order", "o-1");
+				await env.store.save(order, snapshot(1, { total: 1, items: [] }));
+				const state =
+					dataWithClassInstance() as unknown as SnapshotStoreContractState;
+				await assertClassInstanceRejected("A snapshot store", () =>
+					env.store.save(order, snapshot(2, state)),
+				);
+				assertEqual(
+					(await env.store.load(order))?.version,
+					1,
+					"a rejected save must keep the stored snapshot",
 				);
 			}),
 		},

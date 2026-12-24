@@ -4,6 +4,7 @@ import type {
 	Version,
 } from "../../../domain/aggregate/aggregate";
 import type { Id } from "../../../domain/identity/id";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import { InMemoryTransactionScope } from "../../repository/adapters/in-memory-transaction-scope";
 import { InMemorySnapshotStore } from "./in-memory-snapshot-store";
 
@@ -47,6 +48,40 @@ describe("InMemorySnapshotStore aggregate identities", () => {
 			state: { label: "second" },
 			version: 2,
 		});
+	});
+});
+
+class OrderReference {
+	constructor(readonly orderId: string) {}
+}
+
+describe("InMemorySnapshotStore states", () => {
+	const order = { aggregateType: "Order", aggregateId: id("o-1") };
+
+	it("rejects a state with a class instance and names its path", async () => {
+		const store = new InMemorySnapshotStore();
+
+		await expect(
+			store.save(order, {
+				...snapshot("a", 1),
+				state: { order: new OrderReference("o-1") },
+			}),
+		).rejects.toThrow(
+			/^InMemorySnapshotStore\.save \(.*\): state\.order is a class instance \(OrderReference\)/,
+		);
+	});
+
+	it("keeps a state at the deepest level that the plain-data rule allows", async () => {
+		const store = new InMemorySnapshotStore();
+		const deepest = Array.from({ length: 99 }).reduce<object>(
+			(nested) => ({ nested }),
+			{},
+		);
+		expect(() => copyPlainData(deepest)).not.toThrow();
+
+		await store.save(order, { ...snapshot("a", 1), state: deepest });
+
+		expect((await store.load(order))?.state).toEqual(deepest);
 	});
 });
 

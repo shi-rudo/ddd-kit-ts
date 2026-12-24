@@ -4,6 +4,7 @@ import {
 	InMemoryCapacityExceededError,
 	idempotencyCompletionWithoutClaimError,
 } from "../../../errors/kit-errors";
+import { copyPlainData } from "../../../internal/structural/plain-data";
 import { assertPositiveSafeInteger } from "../../../internal/validate";
 import type {
 	InMemoryTransaction,
@@ -47,6 +48,9 @@ export interface InMemoryIdempotencyStoreOptions {
  * the claim, and the commit makes the outcome replayable. A `claim` or
  * `complete` outside such a transaction throws a `TypeError`, because a
  * failed attempt would otherwise block its key.
+ *
+ * `complete` rejects an outcome that is not plain data with a `TypeError`,
+ * because a replay would otherwise return a changed value.
  *
  * The scope runs one transaction at a time. A duplicate request therefore
  * waits for the first execution and then replays its outcome. A second claim
@@ -121,7 +125,7 @@ export class InMemoryIdempotencyStore<TCtx = unknown>
 		}
 		return {
 			status: "completed",
-			outcome: structuredClone(existing.outcome),
+			outcome: copyPlainData(existing.outcome),
 		};
 	}
 
@@ -140,7 +144,9 @@ export class InMemoryIdempotencyStore<TCtx = unknown>
 			fingerprint: existing.fingerprint,
 			status: "completed",
 			token,
-			outcome: structuredClone(outcome),
+			outcome: copyPlainData(outcome, {
+				subject: `InMemoryIdempotencyStore.complete (key "${key}"): outcome`,
+			}),
 		});
 	}
 
