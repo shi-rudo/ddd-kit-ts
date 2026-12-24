@@ -499,7 +499,7 @@ defect:
 - `no_expected_version`: the write carries no `expectedVersion`, so it did not
   come from a loaded aggregate.
 - `duplicate_check_failed`: `isDuplicateIdentity` threw. The insert failure
-  stays the cause, and the failure of the check is in `classifierCause`.
+  stays the cause, and the failure of the check is in `secondaryCause`.
 
 A wiring error never reaches `mapError`. The commit phase recognises the kit's
 wiring family and hands such an error to the caller unchanged. A mapper must
