@@ -116,6 +116,61 @@ describe("PgDeadlineStore", () => {
 		await database.teardown();
 	});
 
+	it.each([
+		["-infinity", -8.64e15],
+		["infinity", 8.64e15],
+		["294276-12-31 00:00:00+00", 8.64e15],
+	])(
+		"delivers a deadline with a due_at of %s at the nearest time that a Date can hold, with its neighbors",
+		async (stored, time) => {
+			const { database, store } = await openStore();
+			for (const key of ["forced", "neighbor"]) {
+				await store.schedule({
+					processName: "saga",
+					key,
+					dueAt: at,
+					payload: null,
+				});
+			}
+			await database.pool.query(
+				"UPDATE ddd_kit_deadline SET due_at = $1::timestamptz WHERE key = 'forced'",
+				[stored],
+			);
+
+			const due = await store.due(at, 10);
+
+			expect(due.map(({ key }) => key)).toEqual(["forced", "neighbor"]);
+			expect(due[0]?.dueAt).toStrictEqual(new Date(time));
+			await database.teardown();
+		},
+	);
+
+	it("reports and lists the dead letter of a deadline with a due_at of -infinity", async () => {
+		const { database, store } = await openStore();
+		for (const key of ["reported", "moved"]) {
+			await store.schedule({
+				processName: "saga",
+				key,
+				dueAt: at,
+				payload: null,
+			});
+		}
+		await database.pool.query(
+			"UPDATE ddd_kit_deadline SET due_at = '-infinity', attempts = 9",
+		);
+		const { rows } = await database.pool.query(
+			"SELECT delivery_id FROM ddd_kit_deadline ORDER BY sequence",
+		);
+		const earliest = { dueAt: new Date(-8.64e15) };
+
+		expect(await store.markFailed(rows[0].delivery_id)).toMatchObject(earliest);
+		expect(await store.moveToDeadLetters(rows[1].delivery_id)).toMatchObject(
+			earliest,
+		);
+		expect(await store.deadLetters()).toMatchObject([earliest, earliest]);
+		await database.teardown();
+	});
+
 	it("rejects an invalid dueAt and names the field", async () => {
 		const { database, store } = await openStore();
 

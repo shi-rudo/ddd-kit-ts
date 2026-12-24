@@ -25,6 +25,11 @@ export class PgSnapshotStore<TState = unknown>
 {
 	constructor(private readonly executor: PgQueryExecutor) {}
 
+	/**
+	 * Returns an invalid `snapshotAt` for a stored time that a `Date` cannot
+	 * hold. A rejection would block the aggregate, although a restore does not
+	 * read this time.
+	 */
 	async load(
 		identity: AggregateIdentity,
 	): Promise<AggregateSnapshot<TState> | undefined> {
@@ -49,7 +54,7 @@ export class PgSnapshotStore<TState = unknown>
 		return {
 			state: JSON.parse(row.state),
 			version: toVersion(Number(row.version)),
-			snapshotAt: dateFromMilliseconds(row.snapshot_at_ms, "snapshot_at"),
+			snapshotAt: dateFromMilliseconds(row.snapshot_at_ms),
 			...(row.schema_version === null
 				? {}
 				: { schemaVersion: row.schema_version }),

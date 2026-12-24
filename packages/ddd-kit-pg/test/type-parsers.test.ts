@@ -266,19 +266,17 @@ describe("a timestamp of a table", () => {
 		await database.teardown();
 	});
 
-	it.each([
-		["infinity", "Infinity"],
-		["-infinity", "-Infinity"],
-		["294276-12-31 00:00:00+00", "9224317929600000"],
-	])("rejects %s, which a Date cannot hold", async (stored, milliseconds) => {
-		const { database, store, setSnapshotAt } = await openSnapshotStore();
-		await setSnapshotAt(stored);
+	it.each([["infinity"], ["-infinity"], ["294276-12-31 00:00:00+00"]])(
+		"loads a snapshot with a snapshot_at of %s as an invalid Date",
+		async (stored) => {
+			const { database, store, setSnapshotAt } = await openSnapshotStore();
+			await setSnapshotAt(stored);
 
-		await expect(store.load(order)).rejects.toThrow(
-			new RangeError(
-				`snapshot_at is outside the range of a Date: ${milliseconds} milliseconds since 1970`,
-			),
-		);
-		await database.teardown();
-	});
+			const loaded = await store.load(order);
+
+			expect(loaded).toMatchObject({ state: {}, version: 1 });
+			expect(loaded?.snapshotAt).toStrictEqual(new Date(Number.NaN));
+			await database.teardown();
+		},
+	);
 });

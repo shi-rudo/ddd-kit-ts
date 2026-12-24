@@ -8,19 +8,22 @@ export const selectMilliseconds = (column: string): string =>
 	`floor(extract(epoch FROM ${column}) * 1000)::text`;
 
 /**
- * Builds the `Date` of a column that {@link selectMilliseconds} selected.
- * Throws a `RangeError` for a time that a `Date` cannot hold, for example
- * `infinity`: an invalid `Date` would fail later and name no column.
+ * Builds the `Date` of a column that {@link selectMilliseconds} selected. A time
+ * that a `Date` cannot hold, for example `infinity`, gives an invalid `Date`.
  */
-export function dateFromMilliseconds(
-	milliseconds: string,
-	column: string,
-): Date {
-	const date = new Date(Number(milliseconds));
-	if (Number.isNaN(date.getTime())) {
-		throw new RangeError(
-			`${column} is outside the range of a Date: ${milliseconds} milliseconds since 1970`,
-		);
-	}
-	return date;
-}
+export const dateFromMilliseconds = (milliseconds: string): Date =>
+	new Date(Number(milliseconds));
+
+const LARGEST_TIME_OF_A_DATE = 8.64e15;
+
+/**
+ * Builds the `Date` as {@link dateFromMilliseconds} does, but a time that a
+ * `Date` cannot hold gives the earliest or the latest valid `Date`.
+ */
+export const dateClampedToValidRange = (milliseconds: string): Date =>
+	new Date(
+		Math.min(
+			Math.max(Number(milliseconds), -LARGEST_TIME_OF_A_DATE),
+			LARGEST_TIME_OF_A_DATE,
+		),
+	);
