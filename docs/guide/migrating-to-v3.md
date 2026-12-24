@@ -2332,3 +2332,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
     `requeueDeadLetters`, clear the text.
 
   The two contract suites have a test for each rule.
+- `captureAggregateSnapshot` throws `SNAPSHOT_WITH_PENDING_EVENTS` for an
+  aggregate with pending events. Search for a capture before the commit or
+  inside `run()`, and move it after the commit. A test that captures a new
+  aggregate builds it with `reconstituteAggregateFromHistory` instead.

@@ -3,6 +3,7 @@ import {
 	type AggregateSnapshot,
 	captureAggregateSnapshot,
 	createDomainEvent,
+	reconstituteAggregateFromHistory,
 	type Version,
 } from "../../src";
 import { InMemoryEventStore, InMemorySnapshotStore } from "../../src/testing";
@@ -45,9 +46,12 @@ const itemAdded = (sku: string) =>
 
 /** The snapshot of the order after its first two events. */
 function snapshotAtTwo(): AggregateSnapshot<OrderState> {
-	const order = Order.place(id, "Ada");
-	order.addItem("a");
-	return captureAggregateSnapshot(orderSnapshots, order, SNAPSHOT_AT);
+	const loaded = reconstituteAggregateFromHistory(
+		() => Order.reconstitute(id),
+		[orderPlaced, itemAdded("a")],
+	);
+	if (loaded.isErr()) throw loaded.error;
+	return captureAggregateSnapshot(orderSnapshots, loaded.value, SNAPSHOT_AT);
 }
 
 /** A state that no replay gives, so a test sees which path loaded the order. */

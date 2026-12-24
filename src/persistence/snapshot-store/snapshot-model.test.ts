@@ -40,6 +40,59 @@ const model = defineSnapshotModel({
 	): Order => ({ id, state, version }),
 });
 
+type NoteId = Id<"NoteId">;
+type NoteWritten = DomainEvent<"NoteWritten", Record<string, never>>;
+
+class Note extends EventSourcedAggregate<
+	{ readonly writes: number },
+	NoteId,
+	NoteWritten
+> {
+	protected readonly aggregateType = "Note";
+
+	static bare(id: NoteId): Note {
+		return new Note(id, { writes: 0 });
+	}
+
+	static write(id: NoteId): Note {
+		const note = Note.bare(id);
+		note.write();
+		return note;
+	}
+
+	static fromSnapshot(
+		id: NoteId,
+		state: { readonly writes: number },
+		version: Version,
+	): Note {
+		const note = new Note(id, state, { trustInitialState: true });
+		note.markReconstituted(version);
+		return note;
+	}
+
+	get writes(): number {
+		return this.state.writes;
+	}
+
+	write(): void {
+		this.apply(this.createEvent("NoteWritten", {}));
+	}
+
+	protected readonly folds = {
+		NoteWritten: (state: { readonly writes: number }) => ({
+			writes: state.writes + 1,
+		}),
+	};
+}
+
+const noteModel = defineSnapshotModel({
+	aggregateType: "Note",
+	schemaVersion: 1,
+	capture: (note: Note) => ({ writes: note.writes }),
+	reconstitute: (id: NoteId, state: { readonly writes: number }, version) =>
+		Note.fromSnapshot(id, state, version),
+});
+
 describe("adapter-owned snapshot models", () => {
 	it("rejects invalid model identities and schema versions at definition time", () => {
 		expect(() => defineSnapshotModel({ ...model, aggregateType: "" })).toThrow(
@@ -162,6 +215,23 @@ describe("adapter-owned snapshot models", () => {
 		expect(() =>
 			captureAggregateSnapshot(model, order, 0 as unknown as Date),
 		).toThrow(SnapshotTimeValidationError);
+	});
+
+	it("rejects an aggregate with pending events, because its commit can still fail", () => {
+		const note = Note.write("note-1" as NoteId);
+
+		expect(() =>
+			captureAggregateSnapshot(noteModel, note, new Date(0)),
+		).toThrow(
+			expect.objectContaining({
+				code: "SNAPSHOT_WITH_PENDING_EVENTS",
+				details: {
+					identity: { aggregateType: "Note", aggregateId: "note-1" },
+					version: 1,
+					pendingEvents: 1,
+				},
+			}),
+		);
 	});
 
 	it("reconstitutes a fresh aggregate without aliasing stored state", () => {

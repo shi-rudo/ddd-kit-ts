@@ -3,6 +3,7 @@ import {
 	toVersion,
 	type Version,
 } from "../../domain/aggregate/aggregate";
+import { pendingEventLifecycleReadViewFor } from "../../domain/aggregate/pending-event-lifecycle";
 import { SnapshotTimeValidationError } from "../../domain/event/domain-event-errors";
 import type { Id } from "../../domain/identity/id";
 import { deepFreeze } from "../../domain/value-object/value-object";
@@ -12,7 +13,9 @@ import {
 	SnapshotCorruptedError,
 	SnapshotSchemaMismatchError,
 	snapshotVersionNotRestoredError,
+	snapshotWithPendingEventsError,
 } from "../../errors/kit-errors";
+import { assertNotFromAnotherKitCopy } from "../../internal/kit-copy";
 import { copyPlainData } from "../../internal/structural/plain-data";
 import { assertPositiveSafeInteger } from "../../internal/validate";
 
@@ -97,6 +100,9 @@ export function defineSnapshotModel<
  * `Date` mutator on the returned time throws. So a change between capture
  * and save cannot reach the store. The freeze walks the state DTO once per
  * capture; see {@link deepFreeze} for the built-ins it cannot seal.
+ *
+ * An aggregate with pending events throws `SNAPSHOT_WITH_PENDING_EVENTS`: its
+ * version counts events whose commit can still fail. Capture after the commit.
  */
 export function captureAggregateSnapshot<
 	TAggregate extends SnapshotAggregate,
@@ -107,6 +113,7 @@ export function captureAggregateSnapshot<
 	snapshotAt: Date,
 ): AggregateSnapshot<TSnapshotState> {
 	assertSnapshotModel(model);
+	assertNoPendingEvents(model.aggregateType, aggregate);
 	const recordedAt = copySnapshotAt(snapshotAt);
 	// Frozen from its own root, so the nesting limit does not count the envelope.
 	const state = deepFreeze(
@@ -252,6 +259,24 @@ function assertSnapshotModel(model: {
 	if (model.migrate !== undefined && typeof model.migrate !== "function") {
 		throw new TypeError("SnapshotModel.migrate must be a function when set");
 	}
+}
+
+function assertNoPendingEvents(
+	aggregateType: string,
+	aggregate: SnapshotAggregate,
+): void {
+	const lifecycle = pendingEventLifecycleReadViewFor(aggregate);
+	if (lifecycle === undefined) {
+		assertNotFromAnotherKitCopy(aggregate, "The aggregate");
+		return;
+	}
+	const pendingEvents = lifecycle.pendingEventCount();
+	if (pendingEvents === 0) return;
+	throw snapshotWithPendingEventsError({
+		identity: { aggregateType, aggregateId: aggregate.id },
+		version: aggregate.version,
+		pendingEvents,
+	});
 }
 
 function copySnapshotAt(snapshotAt: Date): Date {

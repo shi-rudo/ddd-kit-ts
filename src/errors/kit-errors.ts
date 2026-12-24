@@ -194,6 +194,7 @@ export type KitWiringErrorCode =
 	| "REENTRANT_EVENT_RECORDING"
 	| "REPOSITORY_ERROR_MAPPING_FAILED"
 	| "SNAPSHOT_VERSION_NOT_RESTORED"
+	| "SNAPSHOT_WITH_PENDING_EVENTS"
 	| "TRANSACTION_CLOSED"
 	| "UNMANAGED_INSTANCE"
 	| "UNPROJECTABLE_EVENT"
@@ -954,6 +955,40 @@ export function misattributedEventError(
 			expected: copyAggregateIdentity(options.expected),
 			actual: copyPartialAggregateIdentity(options.actual),
 			eventType: options.eventType,
+		},
+	});
+}
+
+/** Options of the `SNAPSHOT_WITH_PENDING_EVENTS` error. */
+export interface SnapshotWithPendingEventsErrorOptions {
+	/** The aggregate the error names. */
+	readonly identity: AggregateIdentity;
+	/** The version of the aggregate, its pending events included. */
+	readonly version: number;
+	/** The number of pending events. */
+	readonly pendingEvents: number;
+}
+
+/**
+ * Thrown by `captureAggregateSnapshot` for an aggregate with pending events.
+ * The version already counts them, but their commit can still fail. A stored
+ * snapshot would then hold events that the stream does not have. A wiring
+ * error: capture the snapshot after the commit.
+ */
+export function snapshotWithPendingEventsError(
+	options: SnapshotWithPendingEventsErrorOptions,
+): KitWiringError<"SNAPSHOT_WITH_PENDING_EVENTS"> {
+	return new KitWiringError({
+		code: "SNAPSHOT_WITH_PENDING_EVENTS",
+		message:
+			`captureAggregateSnapshot: ${describeAggregateIdentity(options.identity)} ` +
+			`at version ${options.version} has ${options.pendingEvents} pending ` +
+			"event(s), and their commit can still fail. Capture the snapshot " +
+			"after the commit, or from a freshly loaded aggregate.",
+		details: {
+			identity: copyAggregateIdentity(options.identity),
+			version: options.version,
+			pendingEvents: options.pendingEvents,
 		},
 	});
 }
@@ -2430,6 +2465,7 @@ export type KitErrorCode =
 	| "SNAPSHOT_SCHEMA_MISMATCH"
 	| "SNAPSHOT_TIME_INVALID"
 	| "SNAPSHOT_VERSION_NOT_RESTORED"
+	| "SNAPSHOT_WITH_PENDING_EVENTS"
 	| "TRANSACTION_CLOSED"
 	| "UNREGISTERED_CHANGES"
 	| "UNKNOWN_CURRENCY"

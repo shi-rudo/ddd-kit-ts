@@ -1298,6 +1298,11 @@ immutable. Run one kit version per process during a cutover.
   the store threw, counted nothing, and the delivery repeated without end. The
   new export `lastErrorText` is the rule for an adapter of your own, and the
   two contract suites check it.
+- `captureAggregateSnapshot` throws the wiring error
+  `SNAPSHOT_WITH_PENDING_EVENTS` for an aggregate with pending events. Before,
+  it captured events whose commit could still fail. If the commit failed and
+  the snapshot was saved, a later load returned a state with events that the
+  stream does not have.
 
 ## [2.2.0] - 2026-07-04
 

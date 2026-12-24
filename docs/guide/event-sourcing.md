@@ -880,6 +880,11 @@ async function snapshotAfterCommit(
 }
 ```
 
+Capture the snapshot after the commit, as its name says. An aggregate with
+pending events has a version that counts them, but their commit can still fail.
+`captureAggregateSnapshot` rejects such an aggregate with the wiring error
+`SNAPSHOT_WITH_PENDING_EVENTS`.
+
 At scale, move the decision to a background worker:
 
 ```ts
