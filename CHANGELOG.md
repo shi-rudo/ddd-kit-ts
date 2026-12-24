@@ -1300,6 +1300,9 @@ immutable. Run one kit version per process during a cutover.
   the store threw, counted nothing, and the delivery repeated without end. The
   new export `lastErrorText` is the rule for an adapter of your own, and the
   two contract suites check it.
+- `InMemoryEventStore.readStream` returns each event as the append stored it. A
+  record without a prototype in a payload or in the metadata keeps that shape.
+  Before, the read gave it the default prototype.
 
 ## [2.2.0] - 2026-07-04
 
