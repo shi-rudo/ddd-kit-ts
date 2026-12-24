@@ -18,7 +18,7 @@ export interface PollLoopOptions {
  * `DeadlineProcessor`, so the operationally tricky parts exist exactly
  * once: the never-rejecting `run(signal)` cadence (idle sleep after a
  * pass without a failure, jittered streak backoff after a failed pass),
- * the reentrancy-safe `drainOnce` that runs one pass at a time, and
+ * the pause that a failure of the receiver requests, the reentrancy-safe `drainOnce` that runs one pass at a time, and
  * option validation.
  * Subclasses implement one thing: {@link pass}, the delivery semantics
  * of their port. Internal plumbing, not exported from the package
@@ -37,6 +37,9 @@ export abstract class PollLoop {
 	 * empty cycles.
 	 */
 	protected consecutiveFailures = 0;
+
+	/** The end of the pause on the monotonic clock, which no clock change moves. */
+	private pausedUntil = 0;
 
 	private inFlightPass?: Promise<"drained" | "stopped">;
 
@@ -70,17 +73,14 @@ export abstract class PollLoop {
 	 * Runs the poll loop until `signal` aborts, then resolves. Never
 	 * rejects. A `"stopped"` pass with a failure streak sleeps the backoff
 	 * of that streak. Each other pass sleeps `pollIntervalMs`: a pass that
-	 * stopped without a failure has no failure to pace.
+	 * stopped without a failure has no failure to pace. A pause replaces
+	 * the two: the loop sleeps until the pause ends.
 	 */
 	async run(signal: AbortSignal): Promise<void> {
 		while (!signal.aborted) {
 			const outcome = await this.drainOnce(signal);
 			if (signal.aborted) return;
-			const failed = outcome === "stopped" && this.consecutiveFailures > 0;
-			await sleepResolvingOnAbort(
-				failed ? this.currentBackoff() : this.pollIntervalMs,
-				signal,
-			);
+			await sleepResolvingOnAbort(this.delayAfterPass(outcome), signal);
 		}
 	}
 
@@ -102,6 +102,10 @@ export abstract class PollLoop {
 	 * runtime's deadline (`AbortSignal.timeout(...)`) so the pass ends
 	 * cleanly; completed work stays acknowledged, the rest waits for
 	 * the next tick.
+	 *
+	 * During a pause that the failure classifier requested, the call starts
+	 * no pass and resolves with `"stopped"`. The instance holds the pause,
+	 * so keep the instance between the ticks.
 	 */
 	async drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		// The next pass comes first: when a pass ends, no pass is in flight
@@ -120,7 +124,22 @@ export abstract class PollLoop {
 		return joinWithoutBlockingOnAbort(this.nextPass, signal);
 	}
 
+	/**
+	 * Starts a pause of at least `minimumMs` and at least the backoff of the
+	 * current failure streak. The backoff paces a receiver that names no
+	 * time or the time `0`.
+	 */
+	protected pauseFor(minimumMs: number): void {
+		this.pausedUntil =
+			performance.now() + Math.max(minimumMs, this.currentBackoff());
+	}
+
+	private remainingPauseMs(): number {
+		return Math.max(0, Math.ceil(this.pausedUntil - performance.now()));
+	}
+
 	private startPass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
+		if (this.remainingPauseMs() > 0) return Promise.resolve("stopped");
 		const pass = this.pass(signal);
 		this.inFlightPass = pass;
 		const clear = (): void => {
@@ -128,6 +147,13 @@ export abstract class PollLoop {
 		};
 		void pass.then(clear, clear);
 		return pass;
+	}
+
+	private delayAfterPass(outcome: "drained" | "stopped"): number {
+		const pauseMs = this.remainingPauseMs();
+		if (pauseMs > 0) return pauseMs;
+		const failed = outcome === "stopped" && this.consecutiveFailures > 0;
+		return failed ? this.currentBackoff() : this.pollIntervalMs;
 	}
 
 	/** Backoff for the current consecutive-failure streak. */

@@ -190,6 +190,15 @@ delay applies. `onDeliveryError` then gets the `classifierError` in its
 assessment. A permanent failure has no next delivery, so the delay has no
 effect there.
 
+The delay holds back one deadline. The processor delivers the other due
+deadlines, so a receiver that limits the rate gets a request for each of them.
+If all the deadlines go to one receiver, add `pausesWorker: true` to the
+answer. The processor then acknowledges the delivered deadlines, ends the
+pass, and delivers nothing until the pause ends. The
+[outbox guide](./outbox.md#pause-for-a-throttled-receiver) states the rules.
+They are the same here. If the handler calls two or more receivers, do not use
+the pause.
+
 A transient failure consumes no attempt, except when `deliveryTimeoutMs`
 expired. So a deadline that fails as transient each time before that expiry
 stays pending and never reaches the dead letters. If a failure can

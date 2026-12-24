@@ -2364,3 +2364,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   forbids. Compare the stored `commitSize`, the source head, and, for a known
   `eventId`, the stored source and position before you write. See
   [the outbox guide](./outbox.md).
+- `classifyFailure` can answer `pausesWorker: true` next to
+  `redeliveryDelayMs`. `OutboxDispatcher` and `DeadlineProcessor` then deliver
+  nothing until the delay ends. No change is necessary. If all the deliveries
+  of a worker go to one receiver that limits the rate, add the property. See
+  [Pause for a throttled receiver](./outbox.md#pause-for-a-throttled-receiver).

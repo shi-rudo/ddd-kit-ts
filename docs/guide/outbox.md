@@ -867,6 +867,48 @@ the delay of the classifier. These rules apply:
 - The assessment that `onDispatchError` gets has the delay of the classifier
   in `redeliveryDelayMs`, before the ceiling and the computed delay.
 
+### Pause for a throttled receiver
+
+The redelivery delay holds back one record and the later records of its
+source. The records of the other sources flow, so a receiver that limits the
+rate still gets requests. If one receiver gets all the records of the
+dispatcher, add `pausesWorker: true`:
+
+```ts
+if (error instanceof RateLimitedError) {
+  return {
+    kind: "transient",
+    redeliveryDelayMs: retryAfterMs(error.retryAfter) ?? 30_000,
+    pausesWorker: true,
+  };
+}
+```
+
+The dispatcher then acknowledges the delivered records, reports the failure,
+and ends the pass. It sends nothing until the pause ends. These rules apply:
+
+- The pause lasts for `redeliveryDelayMs`, up to `maxRedeliveryDelayMs`. It
+  lasts at least for the failure backoff of the dispatcher, which ends at
+  `maxDelayMs`. So without a delay, or with the delay `0`, the pause is short.
+  Give a default, as the example does.
+- `run` sleeps until the pause ends. A `drainOnce` call during the pause does
+  not poll, and it returns `"stopped"`.
+- The pause applies after each kind of failure, and also without a tracking
+  outbox.
+- Each dispatcher instance keeps its pause in memory. With two instances, each
+  one sends one record before it pauses. After a restart, or with a new
+  instance for each tick, the dispatcher sends one record again.
+- With a claiming outbox, the other records of the batch stay claimed until
+  their lease ends.
+- If the value is not a boolean, the dispatcher does not pause.
+  `onDispatchError` gets the `classifierError` in its assessment.
+
+Do not use the pause when the sink sends to two or more receivers. One
+throttled receiver then stops the deliveries to the others. A rate limiter in
+the sink for each receiver is the alternative.
+
+### Choose the kind of a failure
+
 The default rule reads no marker of a client library. Such a marker states
 the retry policy of that client, and each library gives it another shape and
 another default. For example, the AWS SDK sets the object `$retryable`.
