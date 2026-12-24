@@ -8,6 +8,7 @@ import type {
 	DeliveryFailureClassifier,
 	DomainErrorClass,
 	DomainEvent,
+	DrainOutcome,
 	DurableCommandMessage,
 	Fold,
 	ICommandBus,
@@ -109,10 +110,12 @@ const publicDeadlineObservers: DeadlineProcessorObservers<never> = {
 };
 const publicDeliveryClassifier: DeliveryFailureClassifier = () => "unknown";
 const publicDeliveryAssessment: DeliveryFailureAssessment = { kind: "unknown" };
+const publicDrainOutcome: DrainOutcome = "paused";
 void publicOutboxObservers;
 void publicDeadlineObservers;
 void publicDeliveryClassifier;
 void publicDeliveryAssessment;
+void publicDrainOutcome;
 void (undefined as unknown as PublicExecutionContext);
 void (undefined as unknown as PublicContractRepository);
 

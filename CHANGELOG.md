@@ -885,8 +885,9 @@ immutable. Run one kit version per process during a cutover.
 - `classifyFailure` can pause the worker. With `pausesWorker: true` next to
   `redeliveryDelayMs`, `OutboxDispatcher` and `DeadlineProcessor` deliver
   nothing until the delay ends. Without it, a receiver that limits the rate
-  still gets the other due deliveries during the time that it named. The
-  worker keeps the pause in memory. See
+  still gets the other due deliveries during the time that it named. A
+  `drainOnce` call during the pause resolves with the new result `"paused"`.
+  The worker keeps the pause in memory. See
   [Pause for a throttled receiver](docs/guide/outbox.md#pause-for-a-throttled-receiver).
 - `assessDeliveryFailure(error, classifier?)` applies a classifier and never
   throws. It returns a `DeliveryFailureAssessment` with the kind, the valid

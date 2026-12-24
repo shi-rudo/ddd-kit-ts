@@ -1,4 +1,11 @@
 /**
+ * The answer of a `drainOnce` call. `"drained"`: the backlog has no more
+ * deliverable work. `"stopped"`: a failure or an abort ended the pass.
+ * `"paused"`: no pass started, because the worker pauses.
+ */
+export type DrainOutcome = "drained" | "stopped" | "paused";
+
+/**
  * Awaits a shared pass on behalf of a joining caller without
  * letting a signal-less pass hold the joiner hostage: on the joiner's
  * abort this resolves `"stopped"` and leaves the pass running for its
@@ -7,9 +14,9 @@
  * once the pass settles.
  */
 export function joinWithoutBlockingOnAbort(
-	pass: Promise<"drained" | "stopped">,
+	pass: Promise<DrainOutcome>,
 	signal: AbortSignal | undefined,
-): Promise<"drained" | "stopped"> {
+): Promise<DrainOutcome> {
 	if (signal === undefined) return pass;
 	if (signal.aborted) return Promise.resolve("stopped");
 	return new Promise((resolve) => {

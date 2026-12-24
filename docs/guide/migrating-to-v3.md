@@ -2367,5 +2367,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
 - `classifyFailure` can answer `pausesWorker: true` next to
   `redeliveryDelayMs`. `OutboxDispatcher` and `DeadlineProcessor` then deliver
   nothing until the delay ends. No change is necessary. If all the deliveries
-  of a worker go to one receiver that limits the rate, add the property. See
+  of a worker go to one receiver that limits the rate, add the property.
+  `drainOnce` has the new result `"paused"` for a call during such a pause. If
+  you declare its result type yourself, use the new type `DrainOutcome`. See
   [Pause for a throttled receiver](./outbox.md#pause-for-a-throttled-receiver).

@@ -2371,7 +2371,7 @@ describe("DeadlineProcessor pause for a throttled receiver", () => {
 		await vi.advanceTimersByTimeAsync(30_000);
 		const afterThePause = await processor.drainOnce();
 
-		expect(duringThePause).toBe("stopped");
+		expect(duringThePause).toBe("paused");
 		expect(readsDuringThePause).toBe(0);
 		expect(afterThePause).toBe("drained");
 		expect(delivered.sort()).toEqual(["a", "b"]);
@@ -2459,6 +2459,37 @@ describe("DeadlineProcessor pause for a throttled receiver", () => {
 			expect(handler.mock.calls.length).toBeLessThan(20);
 		},
 	);
+
+	it("pauses only for the time that the receiver named when each pass delivers a part of the backlog", async () => {
+		const store = await seeded(
+			Array.from({ length: 40 }, (_, n) => ({ key: `${n}` })),
+		);
+		let calls = 0;
+		const processor = fastProcessor({
+			store,
+			handler: () => {
+				calls += 1;
+				if (calls % 3 === 0) throttled();
+			},
+			clock: now,
+			baseDelayMs: 500,
+			maxDelayMs: 60_000,
+			random: () => 1,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 1_000,
+				pausesWorker: true,
+			}),
+		});
+
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+		await vi.advanceTimersByTimeAsync(9_500);
+		stop.abort();
+		await loop;
+
+		expect(calls).toBe(30);
+	});
 
 	it("pauses after a permanent failure too", async () => {
 		const store = await seeded([{ key: "a" }, { key: "b" }]);

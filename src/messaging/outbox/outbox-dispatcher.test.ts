@@ -2144,7 +2144,7 @@ describe("OutboxDispatcher", () => {
 			const afterThePause = await dispatcher.drainOnce();
 
 			expect(deliveredBeforeThePause).toEqual([1]);
-			expect(duringThePause).toBe("stopped");
+			expect(duringThePause).toBe("paused");
 			expect(pollsDuringThePause).toBe(0);
 			expect(afterThePause).toBe("drained");
 			expect(delivered.sort()).toEqual([1, 2, 3]);

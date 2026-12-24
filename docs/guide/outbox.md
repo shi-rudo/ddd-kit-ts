@@ -892,7 +892,9 @@ and ends the pass. It sends nothing until the pause ends. These rules apply:
   `maxDelayMs`. So without a delay, or with the delay `0`, the pause is short.
   Give a default, as the example does.
 - `run` sleeps until the pause ends. A `drainOnce` call during the pause does
-  not poll, and it returns `"stopped"`.
+  not poll, and it returns `"paused"`. The pass that requested the pause
+  returns `"stopped"`. A `"paused"` call resolves at once, so do not call
+  `drainOnce` in a loop without a delay of your own.
 - The pause applies after each kind of failure, and also without a tracking
   outbox.
 - Each dispatcher instance keeps its pause in memory. With two instances, each

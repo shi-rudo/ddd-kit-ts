@@ -113,6 +113,10 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   and the job completes. So the retry of the queue is not sufficient for this
   work. Keep a schedule that sends a drain job. The first job after the end of
   the delay delivers the work.
+- **A job during a pause completes.** If the classifier requested a
+  [pause](./outbox.md#pause-for-a-throttled-receiver), `drainOnce` resolves
+  with `"paused"` and starts no pass. The first job after the pause delivers
+  the work, so the schedule is necessary here too.
 - **An event that the codec cannot decode does not fail the job.** `PgOutbox`
   holds back the event and reports it to `onUndecodableEvent`. The pass delivers
   the other events, and the job completes. After you deploy a codec that decodes

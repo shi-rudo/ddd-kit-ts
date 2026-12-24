@@ -313,6 +313,41 @@ describe("drainOnJob", () => {
 		expect(await outbox.deadLetters()).toEqual([]);
 	});
 
+	it("completes a job that arrives during a pause of the dispatcher, and delivers nothing", async () => {
+		const { outbox, addEvents } = await openOutbox();
+		await addEvents("event-1", "event-2");
+		let publications = 0;
+		const dispatcher = new OutboxDispatcher<ThingHappened>({
+			outbox,
+			sink: {
+				publish: async () => {
+					publications += 1;
+					throw new Error("the receiver limits the rate");
+				},
+			},
+			observers: silent,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 60_000,
+				pausesWorker: true,
+			}),
+		});
+		await dispatcher.drainOnce();
+		await running.boss.createQueue("drain-outbox", { retryLimit: 0 });
+		await running.boss.work(
+			"drain-outbox",
+			fastPolling,
+			drainOnJob(dispatcher),
+		);
+
+		await running.boss.send("drain-outbox");
+
+		await expect
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
+			.toEqual(["completed"]);
+		expect(publications).toBe(1);
+	});
+
 	it("leaves the job failed when the pass stopped and the queue allows no retry", async () => {
 		const { outbox, addEvents, dispatcherTo } = await openOutbox();
 		await addEvents("event-1");

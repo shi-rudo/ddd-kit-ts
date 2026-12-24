@@ -305,7 +305,8 @@ not wrap it in a tight `while` loop without your own delay. The `"stopped"`
 return value tells you that the pass ended before the backlog was empty: the
 store failed, the signal aborted, a postponement ended while the pass ran, or
 the pass reached 10000 failed deadlines. In the last case, the backlog can also
-be empty.
+be empty. `"paused"` tells you that the call started no pass, because the
+classifier requested a pause.
 `"drained"` does not tell you that each handler succeeded; `onDeliveryError`
 reports a handler failure.
 

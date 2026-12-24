@@ -1,7 +1,7 @@
 import { boundMember } from "../member-function";
 import { assertPositiveInteger, assertTimerDelay } from "../validate";
 import { computeBackoffDelay } from "./backoff";
-import { joinWithoutBlockingOnAbort } from "./in-flight";
+import { type DrainOutcome, joinWithoutBlockingOnAbort } from "./in-flight";
 import { sleepResolvingOnAbort } from "./sleep";
 
 /** Numeric options every kit poll loop shares; see the concrete classes. */
@@ -41,13 +41,13 @@ export abstract class PollLoop {
 	/** The end of the pause on the monotonic clock, which no clock change moves. */
 	private pausedUntil = 0;
 
-	private inFlightPass?: Promise<"drained" | "stopped">;
+	private inFlightPass?: Promise<DrainOutcome>;
 
 	/**
 	 * The pass that starts when the pass in flight ends. All the calls that
 	 * arrive during the pass in flight share it.
 	 */
-	private nextPass?: Promise<"drained" | "stopped">;
+	private nextPass?: Promise<DrainOutcome>;
 
 	protected constructor(context: string, options: PollLoopOptions) {
 		const batchSize = options.batchSize ?? 32;
@@ -104,10 +104,11 @@ export abstract class PollLoop {
 	 * the next tick.
 	 *
 	 * During a pause that the failure classifier requested, the call starts
-	 * no pass and resolves with `"stopped"`. The instance holds the pause,
-	 * so keep the instance between the ticks.
+	 * no pass and resolves with `"paused"`. It resolves without I/O, so a
+	 * loop that calls again at once blocks the event loop. The instance
+	 * holds the pause, so keep the instance between the ticks.
 	 */
-	async drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped"> {
+	async drainOnce(signal?: AbortSignal): Promise<DrainOutcome> {
 		// The next pass comes first: when a pass ends, no pass is in flight
 		// until the next pass starts, and a call in that gap must not start
 		// a competing pass.
@@ -115,7 +116,7 @@ export abstract class PollLoop {
 			const inFlight = this.inFlightPass;
 			if (inFlight === undefined) return this.startPass(signal);
 			if (signal?.aborted) return "stopped";
-			const startNextPass = (): Promise<"drained" | "stopped"> => {
+			const startNextPass = (): Promise<DrainOutcome> => {
 				this.nextPass = undefined;
 				return this.startPass(signal);
 			};
@@ -138,8 +139,10 @@ export abstract class PollLoop {
 		return Math.max(0, Math.ceil(this.pausedUntil - performance.now()));
 	}
 
-	private startPass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
-		if (this.remainingPauseMs() > 0) return Promise.resolve("stopped");
+	private startPass(signal?: AbortSignal): Promise<DrainOutcome> {
+		if (!signal?.aborted && this.remainingPauseMs() > 0) {
+			return Promise.resolve("paused");
+		}
 		const pass = this.pass(signal);
 		this.inFlightPass = pass;
 		const clear = (): void => {
@@ -149,7 +152,7 @@ export abstract class PollLoop {
 		return pass;
 	}
 
-	private delayAfterPass(outcome: "drained" | "stopped"): number {
+	private delayAfterPass(outcome: DrainOutcome): number {
 		const pauseMs = this.remainingPauseMs();
 		if (pauseMs > 0) return pauseMs;
 		const failed = outcome === "stopped" && this.consecutiveFailures > 0;
