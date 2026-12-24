@@ -3,7 +3,7 @@ import {
 	type AggregateSnapshot,
 	assertJsonSafe,
 	type SnapshotStore,
-	toVersion,
+	type Version,
 } from "@shirudo/ddd-kit";
 import type { PgQueryExecutor } from "./pg-query-executor";
 
@@ -39,7 +39,9 @@ export class PgSnapshotStore<TState = unknown>
 		if (row === undefined) return undefined;
 		return {
 			state: JSON.parse(row.state),
-			version: toVersion(Number(row.version)),
+			// Not checked here: an error from load would hide a corrupt version from
+			// the load path, which discards such a snapshot.
+			version: Number(row.version) as Version,
 			snapshotAt: row.snapshot_at,
 			...(row.schema_version === null
 				? {}
