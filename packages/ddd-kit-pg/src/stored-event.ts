@@ -63,25 +63,28 @@ export function encodeStoredEvent<Evt extends AnyDomainEvent>(
 	return stored;
 }
 
-/** Builds the domain event of a row. The source is the identity of the row. */
+/**
+ * Builds the domain event of a row. The source is the identity of the row. Throws
+ * a `PgEventDecodeError` if the codec fails, or if a `Date` cannot hold the time
+ * of the event.
+ */
 export function decodeStoredEvent<Evt extends AnyDomainEvent>(
 	row: StoredEventRow,
 	source: AggregateIdentity,
 	codec: PgEventCodec<Evt> | undefined,
 ): Evt {
-	const stored: AnyDomainEvent = {
-		eventId: row.event_id,
-		type: row.event_type,
-		aggregateType: source.aggregateType,
-		aggregateId: source.aggregateId,
-		payload: row.payload === null ? undefined : JSON.parse(row.payload),
-		occurredAt: dateFromMilliseconds(row.occurred_at_ms, "occurred_at"),
-		schemaVersion: row.schema_version,
-		...(row.metadata === null ? {} : { metadata: JSON.parse(row.metadata) }),
-	};
-	if (codec === undefined) return stored as Evt;
 	try {
-		return codec.decode(stored);
+		const stored: AnyDomainEvent = {
+			eventId: row.event_id,
+			type: row.event_type,
+			aggregateType: source.aggregateType,
+			aggregateId: source.aggregateId,
+			payload: row.payload === null ? undefined : JSON.parse(row.payload),
+			occurredAt: occurredAtOf(row),
+			schemaVersion: row.schema_version,
+			...(row.metadata === null ? {} : { metadata: JSON.parse(row.metadata) }),
+		};
+		return codec === undefined ? (stored as Evt) : codec.decode(stored);
 	} catch (cause) {
 		throw new PgEventDecodeError({
 			eventId: row.event_id,
@@ -91,4 +94,14 @@ export function decodeStoredEvent<Evt extends AnyDomainEvent>(
 			cause,
 		});
 	}
+}
+
+function occurredAtOf(row: StoredEventRow): Date {
+	const occurredAt = dateFromMilliseconds(row.occurred_at_ms);
+	if (Number.isNaN(occurredAt.getTime())) {
+		throw new RangeError(
+			`occurred_at is outside the range of a Date: ${row.occurred_at_ms} milliseconds since 1970`,
+		);
+	}
+	return occurredAt;
 }

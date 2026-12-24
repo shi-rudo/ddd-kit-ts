@@ -240,9 +240,21 @@ only reads. It does not compare types, constraints or indexes.
 The stores return the same values whatever type parsers your pool sets for
 `timestamptz`, `bigint`, and `jsonb`, and each timestamp is a `Date`. A timestamp
 keeps its milliseconds exactly. A `Date` has no microseconds, so a read drops the
-microseconds that another writer stored. A read of a time that a `Date` cannot
-hold, for example `infinity`, throws a `RangeError` that names the column. The
-stores write the years 1 to 9999, and PostgreSQL rejects another year.
+microseconds that another writer stored. The stores write the years 1 to 9999,
+and PostgreSQL rejects another year.
+
+Another writer can store a time that a `Date` cannot hold, for example
+`infinity`. Such a row blocks no other aggregate and no other deadline:
+
+- **An event** gives a `PgEventDecodeError` with a `RangeError` as its `cause`. A
+  read of its stream rejects with it. A poll of the outbox holds back only its
+  aggregate and calls `onUndecodableEvent`, also without a `codec`. Without a
+  `codec` the option is not required, so set it to see such an event.
+- **A deadline** is delivered with the earliest or the latest valid `Date` as its
+  `dueAt`. So `-infinity` in `due_at` and `deliverable_at` makes a deadline due at
+  once.
+- **A snapshot** loads with an invalid `Date` as its `snapshotAt`. A restore does
+  not read that time.
 
 ### Upgrade the tables
 
@@ -436,8 +448,8 @@ actions:
   decode the record. No subscriber receives the event, and the later events of
   its aggregate go out without it.
 
-`deadLetters()` returns no partial list. If the codec cannot decode one of the
-dead letters, the call rejects with `PgEventDecodeError`.
+`deadLetters()` returns no partial list. If one of the dead letters cannot be
+decoded, the call rejects with `PgEventDecodeError`.
 
 The table keeps delivered records and dead letters. Wire `deadLetters()` to your
 alerts, and delete old delivered records with your own job. Never delete a row of

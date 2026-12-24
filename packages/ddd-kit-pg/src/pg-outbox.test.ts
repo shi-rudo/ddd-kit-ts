@@ -379,6 +379,56 @@ describe("PgOutbox", () => {
 		});
 	});
 
+	describe.each([
+		["without claiming", undefined],
+		["with claiming", { leaseMs: 60_000 }],
+	])("an event whose occurred_at no Date can hold, %s", (_name, claim) => {
+		it.each([
+			["without a codec", undefined],
+			["with a codec", codecWithout()],
+		])("holds back only its source, %s", async (_codec, codec) => {
+			const reported: PgEventDecodeError[] = [];
+			const { add, database, outbox, teardown } = await openOutbox({
+				claim,
+				codec,
+				onUndecodableEvent: (error: PgEventDecodeError) => {
+					reported.push(error);
+				},
+			});
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await add([candidate(eventNamed("a-2"), 2, "a")]);
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
+			await database.pool.query(
+				"UPDATE ddd_kit_outbox SET occurred_at = 'infinity' WHERE event_id = 'a-1'",
+			);
+
+			expect(idsOf(await outbox.getPending(10))).toEqual(["b-1"]);
+			expect(reported).toHaveLength(1);
+			expect(reported[0]).toBeInstanceOf(PgEventDecodeError);
+			expect(reported[0]).toMatchObject({
+				eventId: "a-1",
+				cause: expect.any(RangeError),
+			});
+			await teardown();
+		});
+	});
+
+	it("rejects deadLetters with PgEventDecodeError for an occurred_at that no Date can hold", async () => {
+		const { add, database, outbox, teardown } = await openOutbox();
+		await add([candidate(eventNamed("event-1"))]);
+		await outbox.moveToDeadLetters({ dispatchId: "event-1" }, {});
+		await database.pool.query(
+			"UPDATE ddd_kit_outbox SET occurred_at = 'infinity'",
+		);
+
+		await expect(outbox.deadLetters()).rejects.toMatchObject({
+			code: "PG_EVENT_DECODE_FAILED",
+			eventId: "event-1",
+			cause: expect.any(RangeError),
+		});
+		await teardown();
+	});
+
 	it("rejects a codec without a report for the events that it cannot decode", async () => {
 		const { database, teardown } = await openOutbox();
 

@@ -64,12 +64,19 @@ interface PgOutboxBaseOptions {
 	readonly claim?: { readonly leaseMs: number } | undefined;
 }
 
-/** A codec can fail to decode an event, so it needs a report for that event. */
+/** A codec can fail to decode an event, so it requires a report for that event. */
 export type PgOutboxCodecOptions<Evt extends AnyDomainEvent> =
 	| {
 			/** Without a codec, payloads must already be JSON. */
 			readonly codec?: undefined;
-			readonly onUndecodableEvent?: undefined;
+			/**
+			 * Gets each event whose stored time a `Date` cannot hold, for example
+			 * `infinity`. A poll holds back this event and the later events of its
+			 * source. Without this option, no signal shows such an event.
+			 */
+			readonly onUndecodableEvent?:
+				| ((error: PgEventDecodeError) => void)
+				| undefined;
 	  }
 	| {
 			/** Maps events to JSON and back. */

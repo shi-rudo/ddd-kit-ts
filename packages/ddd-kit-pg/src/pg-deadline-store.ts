@@ -9,7 +9,7 @@ import {
 import { lastErrorColumn } from "./last-error-column";
 import type { PgQueryExecutor } from "./pg-query-executor";
 import {
-	dateFromMilliseconds,
+	dateClampedToValidRange,
 	selectMilliseconds,
 } from "./timestamp-milliseconds";
 
@@ -45,6 +45,10 @@ const DEADLINE_COLUMNS = `
  *
  * The table keeps JSON. `schedule` rejects a payload that JSON does not keep
  * exactly. Map such a value before the call.
+ *
+ * Each read returns a valid `dueAt`. A stored time that a `Date` cannot hold, for
+ * example `-infinity`, gives the earliest or the latest valid `Date`. So such a
+ * deadline is delivered, and it does not block the others.
  *
  * `due` does not claim its records, so run one poll loop per store. A second loop
  * delivers each deadline twice.
@@ -224,7 +228,7 @@ function toDueDeadline<TPayload>(row: DeadlineRow): DueDeadline<TPayload> {
 		deliveryId: row.delivery_id,
 		processName: row.process_name,
 		key: row.key,
-		dueAt: dateFromMilliseconds(row.due_at_ms, "due_at"),
+		dueAt: dateClampedToValidRange(row.due_at_ms),
 		payload: (row.payload === null
 			? undefined
 			: JSON.parse(row.payload)) as TPayload,

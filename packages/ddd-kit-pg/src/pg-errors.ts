@@ -195,10 +195,11 @@ export class PgEventStreamCorruptError extends InfrastructureError<"PG_EVENT_STR
 }
 
 /**
- * The codec threw for a stored event, for example because the deploy of a new
- * event type did not reach this process yet. A read of its stream rejects with
+ * A stored event cannot be decoded. The codec threw, for example because the
+ * deploy of a new event type did not reach this process yet, or a `Date` cannot
+ * hold the stored `occurred_at`, for example `infinity`. A read of its stream rejects with
  * this error. A poll of the outbox reports it to `onUndecodableEvent`, and holds
- * back the event and the later events of its source. The codec failure is the
+ * back the event and the later events of its source. The failure is the
  * `cause`.
  */
 export class PgEventDecodeError extends InfrastructureError<"PG_EVENT_DECODE_FAILED"> {
@@ -217,10 +218,11 @@ export class PgEventDecodeError extends InfrastructureError<"PG_EVENT_DECODE_FAI
 		super({
 			code: "PG_EVENT_DECODE_FAILED",
 			message:
-				`The codec could not decode the stored event ${options.eventId} ` +
+				`The stored event ${options.eventId} ` +
 				`(${options.eventType}, schema version ${options.schemaVersion}) of ` +
-				`${options.identity.aggregateType}/${options.identity.aggregateId}. ` +
-				"Deploy a codec that decodes it. Until then, a read of the stream " +
+				`${options.identity.aggregateType}/${options.identity.aggregateId} cannot ` +
+				"be decoded; the cause names the reason. Deploy a codec that decodes " +
+				"it, or correct the stored row. Until then, a read of the stream " +
 				"fails, and the outbox holds back this event and the later events of " +
 				"its source.",
 			cause: options.cause,

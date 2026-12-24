@@ -260,6 +260,43 @@ describe("PgEventStore", () => {
 			await teardown();
 		});
 
+		it("names an event whose occurred_at no Date can hold, and still reads another stream", async () => {
+			const { client, store, teardown } = await openStore();
+			const other = { aggregateType: "Note", aggregateId: "note-2" };
+			await store.append(stream, [noteWritten({}, { eventId: "event-1" })], {
+				expectedVersion: 0,
+			});
+			await store.append(
+				other,
+				[
+					createDomainEvent(
+						"NoteWritten",
+						{},
+						{ eventId: "event-2", ...other },
+					),
+				],
+				{ expectedVersion: 0 },
+			);
+			await client.query(
+				"UPDATE ddd_kit_event_stream SET occurred_at = '-infinity' WHERE event_id = 'event-1'",
+			);
+
+			const failure = await store
+				.readStream(stream, { limit: 1 })
+				.catch((error: unknown) => error);
+
+			expect(failure).toBeInstanceOf(PgEventDecodeError);
+			expect(failure).toMatchObject({
+				eventId: "event-1",
+				identity: stream,
+				cause: expect.any(RangeError),
+			});
+			expect((await store.readStream(other, { limit: 1 })).events).toHaveLength(
+				1,
+			);
+			await teardown();
+		});
+
 		it("upcasts a stored event of an older schema version on the read", async () => {
 			const { client, store, teardown } = await openStore({
 				encode: (event) => event,
