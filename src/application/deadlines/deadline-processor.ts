@@ -424,6 +424,11 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				// One streak bump per failed cycle; run()'s backoff sleep
 				// paces the retry (a bare drainOnce loop gets its pacing
 				// from the tick cadence instead).
+				const receiverAccepted =
+					requestedPauseMs !== undefined && delivered.length > 0;
+				if (receiverAccepted && acked && !storeFailed) {
+					this.consecutiveFailures = 0;
+				}
 				this.consecutiveFailures += 1;
 				if (requestedPauseMs !== undefined) this.pauseFor(requestedPauseMs);
 				return "stopped";
