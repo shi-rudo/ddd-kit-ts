@@ -121,6 +121,7 @@ export interface DeadlineProcessorOptions<TPayload> {
 	/**
 	 * Maximum time to await one deadline handler. The handler receives the same
 	 * deadline as an AbortSignal and an absolute `deadlineAt`. Default `30000`ms.
+	 * The expiry consumes an attempt, whatever {@link classifyFailure} says.
 	 */
 	deliveryTimeoutMs?: number;
 
@@ -137,7 +138,9 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * Classifies handler failures as transient, permanent, or unknown. A
 	 * transient failure postpones the deadline and counts no attempt, so a
 	 * deadline that keeps failing as transient stays pending and never
-	 * reaches the dead letters. An unknown failure counts an attempt, and the
+	 * reaches the dead letters. The exception is the expiry of
+	 * `deliveryTimeoutMs`: it counts an attempt also when the classifier
+	 * answers transient. An unknown failure counts an attempt, and the
 	 * store dead-letters the deadline at its ceiling. A permanent failure
 	 * counts an attempt and moves the deadline to the dead letters, whatever
 	 * its attempt count. The default is `classifyDeliveryFailure`, which

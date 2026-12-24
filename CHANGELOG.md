@@ -1251,6 +1251,10 @@ immutable. Run one kit version per process during a cutover.
   can be delivered again without the error. The JSDoc of
   `Outbox.markDispatched` states the rule for the adapter: no poll returns a
   record after its acknowledgement.
+- The outbox guide, the deadlines guide, and the JSDoc of `classifyFailure`
+  and `deliveryTimeoutMs` give one rule for the expiry of
+  `deliveryTimeoutMs`: it counts an attempt, whatever the classifier says.
+  The behavior did not change.
 
 ## [2.2.0] - 2026-07-04
 
