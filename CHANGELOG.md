@@ -1137,6 +1137,8 @@ immutable. Run one kit version per process during a cutover.
   `NESTED_UNIT_OF_WORK`, and the first `run()` still resolved. The follow-up
   was lost, and only `onPublishError` or `onPersistError` reported it. A
   `run()` while the transaction is open still throws `NESTED_UNIT_OF_WORK`.
+  A shared instance runs only one follow-up at a time, so construct one
+  `UnitOfWork` per event handler. The guide gives the reasons.
 - `UnitOfWork.run` reports a failed rollback as `RollbackError` also when a
   step after the work failed inside the transaction, for example the outbox
   write. Before, it reported a `CommitError` whose cause was the rollback

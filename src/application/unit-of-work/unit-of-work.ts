@@ -697,9 +697,13 @@ export interface UnitOfWorkDeps<
  * different clothes. Construct one `UnitOfWork` per operation
  * (construction is cheap; the shareable singleton is the deps object).
  * Sequential reuse of an instance is fine. The instance is free again when
- * the transaction ended, before `onPersisted` and the event bus run. An
- * event handler can thus write a follow-up through the same instance, in a
- * transaction of its own.
+ * the transaction ended, before `onPersisted` and the event bus run.
+ *
+ * An event handler is an operation of its own, so give it its own
+ * `UnitOfWork`. On a shared instance, only one follow-up can run at a time:
+ * the event bus runs the handlers of one event in parallel, and the second
+ * one gets `NESTED_UNIT_OF_WORK`. A follow-up that outlives its run, for
+ * example after `postCommitTimeoutMs`, also blocks the next `run()`.
  *
  * **Error pass-through:** an error thrown by the work callback (a
  * repository's `ConcurrencyConflictError`, a `DomainError`, anything)
