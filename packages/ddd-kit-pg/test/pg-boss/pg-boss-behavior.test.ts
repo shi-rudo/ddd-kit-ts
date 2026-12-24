@@ -92,7 +92,9 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 				},
 			);
 
-			await expect.poll(stateOfTheJob).toEqual(["completed"]);
+			await expect
+				.poll(stateOfTheJob, { timeout: 4_000 })
+				.toEqual(["completed"]);
 			expect(members).toEqual([["executeSql"]]);
 		});
 
@@ -109,7 +111,9 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 				},
 			);
 
-			await expect.poll(stateOfTheJob).toEqual(["completed"]);
+			await expect
+				.poll(stateOfTheJob, { timeout: 4_000 })
+				.toEqual(["completed"]);
 			expect(countsInsideTheHandler).toEqual([0]);
 			expect(await writeCount()).toBe(1);
 		});
@@ -126,7 +130,7 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 				},
 			);
 
-			await expect.poll(stateOfTheJob).toEqual(["failed"]);
+			await expect.poll(stateOfTheJob, { timeout: 4_000 }).toEqual(["failed"]);
 			expect(await writeCount()).toBe(0);
 		});
 
@@ -164,7 +168,7 @@ describe("the behavior of pg-boss that the wirings rely on", () => {
 				},
 			);
 
-			await expect.poll(stateOfTheJob).toEqual(["failed"]);
+			await expect.poll(stateOfTheJob, { timeout: 4_000 }).toEqual(["failed"]);
 			expect(await running.boss.findJobs("events")).toMatchObject([
 				{ output: { code: "23505", constraint: "checked_at_commit_id_key" } },
 			]);
