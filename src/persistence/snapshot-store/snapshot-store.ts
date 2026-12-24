@@ -41,6 +41,10 @@ export interface SnapshotStore<TState = unknown> {
 	/**
 	 * The latest snapshot for the aggregate, or `undefined` when none
 	 * exists. The repository falls back to a full replay then.
+	 *
+	 * The store returns the stored version as it is, also a corrupt one.
+	 * `reconstituteAggregateFromSnapshot` rejects it with
+	 * `SnapshotCorruptedError`, so the load path can discard the snapshot.
 	 */
 	load(
 		identity: AggregateIdentity,

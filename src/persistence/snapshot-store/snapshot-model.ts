@@ -129,7 +129,8 @@ export function captureAggregateSnapshot<
  * a snapshot is DERIVED data, so the caller's discard-and-refold branch must
  * see one catchable corruption channel instead of a raw domain rejection
  * escaping `getById` after a rule change. A stored version that is not a
- * valid `Version` is surfaced the same way. `SnapshotSchemaMismatchError`
+ * valid `Version` is surfaced the same way, so call this function before the
+ * stream read and pass the version of the returned aggregate as `fromVersion`. `SnapshotSchemaMismatchError`
  * (a configuration gap, not corruption) and non-domain throws propagate,
  * including an `INVALID_VERSION` the factory itself throws. A factory
  * that returns an aggregate at a version other than the snapshot version

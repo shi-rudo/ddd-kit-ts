@@ -637,13 +637,15 @@ for a query that reports the head instead. `readStreamPages` rejects
 `toVersion: 0` with `RangeError` before it reads. Version `0` is the state
 before the first event, and no replay can end there.
 
-A combined snapshot and point-in-time read passes both bounds:
-`{ fromVersion: snapshot.version, toVersion, limit }`. On `reachable: false`
-the caller tells three cases apart from its own inputs:
+A combined snapshot and point-in-time read reconstitutes the snapshot first, as
+the [snapshot recipe](#snapshots) does. If the snapshot is corrupt or has
+another schema, discard it and replay from zero up to `toVersion`. Else the read
+passes both bounds: `{ fromVersion: restored.version, toVersion, limit }`. On
+`reachable: false` the caller tells three cases apart from its own inputs:
 
 ```ts
 if (!read.reachable) {
-  if (!read.exists || snapshot.version > read.lastVersion) {
+  if (!read.exists || restored.version > read.lastVersion) {
     await snapshots.delete(identity);
   }
   if (!read.exists || toVersion > read.lastVersion) return null;
@@ -668,50 +670,22 @@ latency. The snapshot path is:
 
 1. Load the latest snapshot.
 2. Reconstitute a fresh aggregate through its adapter-owned `SnapshotModel`.
-3. Read and replay stream events after `snapshot.version`.
+3. Read and replay the stream events after the version of that aggregate.
 4. If the snapshot is missing or invalid, fall back to full replay.
 
-```ts
-const SNAPSHOT_DISCARD_CODES: ReadonlySet<string> = new Set<KitErrorCode>([
-  "SNAPSHOT_SCHEMA_MISMATCH",
-  "SNAPSHOT_CORRUPTED",
-]);
+<<< ../../examples/snapshot-loading/snapshot-loading-example.ts#find-order-by-id{ts}
 
-async function findById(id: OrderId): Promise<Order | null> {
-  const identity = { aggregateType: "Order", aggregateId: id };
-  const discardSnapshotAndReplay = async (): Promise<Order | null> => {
-    const replayed = await replayFromZero(id);
-    await snapshots.delete(identity);
-    return replayed;
-  };
+`replayFromZero` is the full load from
+[Loading from history](#loading-from-history). The complete code is in
+`examples/snapshot-loading`.
 
-  const snapshot = await snapshots.load(identity);
-  if (snapshot === undefined) return replayFromZero(id);
-
-  const read = await readStreamPages(eventStore, identity, {
-    fromVersion: snapshot.version,
-    limit: 256,
-  });
-  if (!read.reachable) return discardSnapshotAndReplay();
-
-  try {
-    const reconstituted = await reconstituteAggregateFromStreamPages(
-      () => reconstituteAggregateFromSnapshot(orderSnapshots, id, snapshot),
-      read,
-    );
-    if (reconstituted.isErr()) return discardSnapshotAndReplay();
-    return reconstituted.value;
-  } catch (error) {
-    if (
-      isInfrastructureErrorLike(error) &&
-      SNAPSHOT_DISCARD_CODES.has(error.code)
-    ) {
-      return discardSnapshotAndReplay();
-    }
-    throw error;
-  }
-}
-```
+Reconstitute the snapshot before you read the stream, and start the read after
+`restored.version`, never after `snapshot.version`. The stored version can be
+corrupt, for example `-1`. `reconstituteAggregateFromSnapshot` reports it as
+`SnapshotCorruptedError`, and the recipe discards the snapshot.
+`readStreamPages` rejects the same value with a `RangeError`. If the read starts
+at `snapshot.version`, that error escapes the recipe, and the aggregate stays
+unloadable until someone deletes the snapshot.
 
 Every failure that the derived snapshot can explain discards it and replays
 from the stream. An absent stream means that the snapshot cannot establish
@@ -1041,8 +1015,8 @@ or the replay itself, builds the value from an in-memory tail with
 the adapter. Its optional `limit` slices the tail into pages, so a
 repository test can cross a page boundary.
 
-The snapshot catch-up differs in three places. The cursor is
-`snapshot.version`, and a snapshot above the head makes the window
-unreachable (rule 2). The replay target comes from
-`reconstituteAggregateFromSnapshot`. And the discard set of the
+The snapshot catch-up differs in three places. The replay target comes from
+`reconstituteAggregateFromSnapshot`, and it exists before the first query. The
+cursor is the version of that replay target, and a snapshot above the head makes
+the window unreachable (rule 2). And the discard set of the
 [snapshot recipe](#snapshots) applies.

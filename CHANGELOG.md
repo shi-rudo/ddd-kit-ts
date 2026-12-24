@@ -1255,6 +1255,13 @@ immutable. Run one kit version per process during a cutover.
   and `deliveryTimeoutMs` give one rule for the expiry of
   `deliveryTimeoutMs`: it counts an attempt, whatever the classifier says.
   The behavior did not change.
+- The snapshot recipe in the event sourcing guide loads an aggregate whose
+  snapshot has a corrupt stored version, for example `-1`. The recipe discards
+  the snapshot and replays the full stream. Before, `readStreamPages` threw a
+  `RangeError` for that version, and the aggregate stayed unloadable. The
+  recipe now reconstitutes the snapshot first and reads the events after
+  `restored.version`. The guide shows the tested code of
+  `examples/snapshot-loading`.
 
 ## [2.2.0] - 2026-07-04
 

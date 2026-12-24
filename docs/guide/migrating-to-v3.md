@@ -375,7 +375,7 @@ const order = reconstituteAggregateFromSnapshot(
 );
 ```
 
-For event sourcing, read the events after `snapshot.version` with
+For event sourcing, read the events after `order.version` with
 `readStreamPages` and replay them onto the restored aggregate with
 `reconstituteAggregateFromStreamPages`. See
 [Event Sourcing -> Snapshots](./event-sourcing.md#snapshots). Snapshot
@@ -2294,3 +2294,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   pass can deliver the record again without an
   `AcknowledgedRecordPendingError`. Check that no poll of your adapter returns
   a record after `markDispatched` resolved.
+- The snapshot recipe of the guide reconstitutes the snapshot before it reads
+  the stream. Before, a snapshot with a corrupt stored version made
+  `readStreamPages` throw a `RangeError`, and the aggregate stayed unloadable.
+  If you copied the recipe, reconstitute the snapshot first and pass
+  `restored.version` as `fromVersion`. See
+  [Snapshots](./event-sourcing.md#snapshots).

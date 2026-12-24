@@ -1,4 +1,10 @@
-import { type AggregateSnapshot, type Id, toVersion } from "@shirudo/ddd-kit";
+import {
+	type AggregateSnapshot,
+	defineSnapshotModel,
+	type Id,
+	reconstituteAggregateFromSnapshot,
+	toVersion,
+} from "@shirudo/ddd-kit";
 import { createSnapshotStoreContractTests } from "@shirudo/ddd-kit/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { openIsolatedSchema } from "../test/isolated-schema";
@@ -25,6 +31,47 @@ describe("PgSnapshotStore contract suite", () => {
 	it("runs with zero skips", () => {
 		expect(tests.filter((test) => test.skipped)).toEqual([]);
 	});
+});
+
+describe("PgSnapshotStore.load of a corrupt row", () => {
+	it.each(["-1", "9007199254740993"])(
+		"returns the snapshot with the stored version %s, and the reconstitution reports it as corrupt",
+		async (storedVersion) => {
+			const database = await openIsolatedSchema();
+			try {
+				await database.applySql("snapshot.sql");
+				const id = "customer-1" as Id<"CustomerId">;
+				const customer = { aggregateType: "Customer", aggregateId: id };
+				const store = new PgSnapshotStore(fromPgPool(database.pool));
+				await store.save(customer, {
+					state: { name: "Ada" },
+					version: toVersion(1),
+					snapshotAt: new Date("2026-01-05T10:20:30.456Z"),
+				});
+				await database.pool.query("UPDATE ddd_kit_snapshot SET version = $1", [
+					storedVersion,
+				]);
+
+				const snapshot = await store.load(customer);
+
+				if (snapshot === undefined) throw new Error("expected a snapshot");
+				const model = defineSnapshotModel({
+					aggregateType: "Customer",
+					schemaVersion: 1,
+					capture: () => ({}),
+					reconstitute: (_id: Id<"CustomerId">, _state, version) => ({
+						id,
+						version,
+					}),
+				});
+				expect(() =>
+					reconstituteAggregateFromSnapshot(model, id, snapshot),
+				).toThrow(expect.objectContaining({ code: "SNAPSHOT_CORRUPTED" }));
+			} finally {
+				await database.teardown();
+			}
+		},
+	);
 });
 
 describe("PgSnapshotStore.endSnapshots in an open transaction", () => {
