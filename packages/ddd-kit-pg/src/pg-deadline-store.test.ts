@@ -116,6 +116,24 @@ describe("PgDeadlineStore", () => {
 		await database.teardown();
 	});
 
+	it("rejects an invalid dueAt and names the field", async () => {
+		const { database, store } = await openStore();
+
+		await expect(
+			store.schedule({
+				processName: "checkout",
+				key: "o-1",
+				dueAt: new Date("not a date"),
+				payload: null,
+			}),
+		).rejects.toThrow(
+			new TypeError(
+				"PgDeadlineStore.schedule (checkout/o-1): dueAt must be a valid Date, got an invalid Date",
+			),
+		);
+		await database.teardown();
+	});
+
 	it("postpones a deadline whose count of postponements is at the largest integer of the column", async () => {
 		const { database, store } = await openStore();
 		await store.schedule({

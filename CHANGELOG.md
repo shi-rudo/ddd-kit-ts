@@ -1237,6 +1237,11 @@ immutable. Run one kit version per process during a cutover.
   dropped the methods of such a value without an error. So the first call
   returned a `Result` with `isOk`, and the replay returned an object without
   it. The contract suites of the four ports have a case for this rule.
+- `InMemoryDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. Before, the store kept the
+  deadline, and no poll ever returned it. The port states this rule for every
+  adapter, and the deadline contract suite checks it. The new export
+  `assertValidDueAt` is the check for an adapter of your own.
 
 ## [2.2.0] - 2026-07-04
 

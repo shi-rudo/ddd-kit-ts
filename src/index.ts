@@ -43,6 +43,7 @@ export {
 	type QueryBusOptions,
 } from "./application/cqrs/query/query-bus";
 // Deadlines: durable timeout-as-input
+export { assertValidDueAt } from "./application/deadlines/assert-valid-due-at";
 export {
 	DeadlineProcessor,
 	type DeadlineProcessorObservers,

@@ -109,7 +109,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   transaction. `PgSnapshotStore.endSnapshots` marks the row of a removed aggregate as
   ended, and a save that lands later stores nothing. The checkpoint locks name their table, like the other locks. One
   statement takes the checkpoint locks of a batch, in an order that cannot
-  deadlock. A deadline failure whose message holds a NUL byte still counts as
+  deadlock. `PgDeadlineStore.schedule` rejects a `dueAt` that is not a valid
+  `Date` with a `TypeError` that names the field. A deadline failure whose message holds a NUL byte still counts as
   an attempt. A deadline failure report without an error keeps the reason of an
   earlier report. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are

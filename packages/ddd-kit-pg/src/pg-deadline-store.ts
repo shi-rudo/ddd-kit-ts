@@ -1,5 +1,6 @@
 import {
 	assertJsonSafe,
+	assertValidDueAt,
 	type DeadLetterDeadline,
 	type DeadlineStore,
 	type DueDeadline,
@@ -68,11 +69,10 @@ export class PgDeadlineStore<TPayload = unknown>
 		dueAt: Date;
 		payload: TPayload;
 	}): Promise<void> {
+		const subject = `PgDeadlineStore.schedule (${deadline.processName}/${deadline.key})`;
+		assertValidDueAt(deadline.dueAt, subject);
 		if (deadline.payload !== undefined) {
-			assertJsonSafe(
-				deadline.payload,
-				`PgDeadlineStore.schedule ${deadline.processName}/${deadline.key} payload`,
-			);
+			assertJsonSafe(deadline.payload, `${subject}: payload`);
 		}
 		// A new delivery id makes a late acknowledgement of the replaced
 		// incarnation a no-op.

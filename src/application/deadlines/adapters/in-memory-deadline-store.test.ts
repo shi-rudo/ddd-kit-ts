@@ -26,6 +26,25 @@ describe("InMemoryDeadlineStore payloads", () => {
 	});
 });
 
+describe("InMemoryDeadlineStore.schedule", () => {
+	it("rejects an invalid dueAt and names the field", async () => {
+		const store = new InMemoryDeadlineStore();
+
+		await expect(
+			store.schedule({
+				processName: "checkout",
+				key: "o-1",
+				dueAt: new Date("not a date"),
+				payload: null,
+			}),
+		).rejects.toThrow(
+			new TypeError(
+				"InMemoryDeadlineStore.schedule (checkout/o-1): dueAt must be a valid Date, got an invalid Date",
+			),
+		);
+	});
+});
+
 describe("InMemoryDeadlineStore capacity", () => {
 	it("allows replacing an address at capacity and cancel releases its slot", async () => {
 		const store = new InMemoryDeadlineStore({ maxRecords: 1 });

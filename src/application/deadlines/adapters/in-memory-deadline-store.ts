@@ -8,6 +8,7 @@ import type {
 	InMemoryTransaction,
 	InMemoryTransactionParticipant,
 } from "../../../persistence/repository/in-memory-transaction";
+import { assertValidDueAt } from "../assert-valid-due-at";
 import type {
 	DeadLetterDeadline,
 	DeadlineStore,
@@ -146,9 +147,11 @@ export class InMemoryDeadlineStore<TPayload = unknown>
 	}): Promise<void> {
 		const processName = deadline.processName;
 		const key = deadline.key;
+		const subject = `InMemoryDeadlineStore.schedule (${processName}/${key})`;
+		assertValidDueAt(deadline.dueAt, subject);
 		const dueAt = new Date(deadline.dueAt);
 		const payload = copyPlainData(deadline.payload, {
-			subject: `InMemoryDeadlineStore.schedule (${processName}/${key}): payload`,
+			subject: `${subject}: payload`,
 		});
 		const deadlineAddress = address(processName, key);
 		if (

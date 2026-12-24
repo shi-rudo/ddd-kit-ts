@@ -11,7 +11,10 @@ import {
 	bindContractEnvironment,
 	type ContractTest,
 	ContractViolation,
+	captureRejection,
+	chainContainsErrorNamed,
 	dataWithClassInstance,
+	describeError,
 	gatedContractTest,
 	plainValuesThatJsonDoesNotKeep,
 } from "./contract-assertions";
@@ -188,6 +191,33 @@ export function createDeadlineStoreContractTests(
 					(await env.store.due(at(T1), 10)).length,
 					0,
 					"a rejected schedule must store no deadline",
+				);
+			}),
+		},
+		{
+			name: "a schedule with an invalid dueAt is rejected with a TypeError, and the earlier deadline stays",
+			run: inEnv(async (env) => {
+				const deadline = {
+					processName: "checkout-saga",
+					key: "order-1",
+					payload: { kind: "payment-timeout" },
+				};
+				await env.run(() => env.store.schedule({ ...deadline, dueAt: at(T0) }));
+				const rejection = await captureRejection(
+					env.run(() =>
+						env.store.schedule({ ...deadline, dueAt: at("not a date") }),
+					),
+				);
+				assert(
+					chainContainsErrorNamed(rejection, "TypeError"),
+					"schedule must reject an invalid dueAt with a TypeError: no poll returns such a deadline, " +
+						`so its process never wakes up. An adapter can call assertValidDueAt. Got ${describeError(rejection)}`,
+				);
+				const due = await env.store.due(at(T1), 10);
+				assertEqual(
+					due[0]?.dueAt.getTime(),
+					at(T0).getTime(),
+					"a rejected schedule must not replace the deadline of its address",
 				);
 			}),
 		},

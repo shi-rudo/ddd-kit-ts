@@ -110,7 +110,8 @@ export interface DeadlineStore<TPayload = unknown> {
 	 * one pending deadline exists per address, and scheduling an
 	 * occupied address replaces its due time, payload, attempt count,
 	 * postponement count, and incarnation. Called inside the write
-	 * transaction.
+	 * transaction. A `dueAt` that is not a valid `Date` rejects with a
+	 * `TypeError` before anything is written; `assertValidDueAt` is that check.
 	 */
 	schedule(deadline: {
 		processName: string;

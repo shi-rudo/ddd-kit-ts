@@ -2280,3 +2280,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   in the handler. The contract suites of these ports now also write a class
   instance. An adapter that stores JSON passes when it calls `assertJsonSafe`
   before it writes.
+- `DeadlineStore.schedule` must reject a `dueAt` that is not a valid `Date`
+  with a `TypeError`, before it writes. In a custom adapter, call
+  `assertValidDueAt(deadline.dueAt, subject)` first. The deadline contract
+  suite checks the rule. `InMemoryDeadlineStore` kept such a deadline without
+  an error before and never returned it. So a test that schedules with a wrong
+  date calculation can now fail.

@@ -67,6 +67,11 @@ write and a second transaction-bound port must be coordinated manually. For
 ordinary aggregate-only application writes, prefer the standard
 [`UnitOfWork`](./unit-of-work.md) repository protocol.
 
+`schedule` rejects a `dueAt` that is not a valid `Date` with a `TypeError`. A
+date calculation with a missing field gives such a value, and no poll would
+ever return the deadline. A custom adapter calls `assertValidDueAt` before it
+writes.
+
 There is at most one pending deadline per address. Scheduling an occupied
 address replaces it, which is also how you reschedule: no separate operation,
 just schedule again with the new due time. Each scheduling is a fresh
