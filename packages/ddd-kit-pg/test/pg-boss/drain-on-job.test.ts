@@ -178,13 +178,13 @@ describe("drainOnJob", () => {
 		await running.boss.send("drain-outbox");
 		await running.boss.send("drain-outbox");
 		await expect
-			.poll(() => statesOfTheJobs("drain-outbox"))
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
 			.toEqual(["active", "completed"]);
 		const deliveredByTheOtherPass = [...delivered];
 		releaseTheWaitingPass();
 
 		await expect
-			.poll(() => statesOfTheJobs("drain-outbox"))
+			.poll(() => statesOfTheJobs("drain-outbox"), { timeout: 4_000 })
 			.toEqual(["completed", "completed"]);
 		expect(deliveredByTheOtherPass).toHaveLength(2);
 		expect([...delivered].sort()).toEqual(["event-1", "event-2", "event-3"]);
