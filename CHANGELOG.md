@@ -1230,6 +1230,13 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- The snapshot recipe in the event sourcing guide loads an aggregate whose
+  snapshot has a corrupt stored version, for example `-1`. The recipe discards
+  the snapshot and replays the full stream. Before, `readStreamPages` threw a
+  `RangeError` for that version, and the aggregate stayed unloadable. The
+  recipe now reconstitutes the snapshot first and reads the events after
+  `restored.version`. The guide shows the tested code of
+  `examples/snapshot-loading`.
 
 ## [2.2.0] - 2026-07-04
 

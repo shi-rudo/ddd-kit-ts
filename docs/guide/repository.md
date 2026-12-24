@@ -1064,28 +1064,28 @@ await snapshotStore.save(identity, snapshot);
 ```
 
 Loading creates a fresh aggregate. For event sourcing, replay the events after
-`snapshot.version` on that fresh instance and let the kit check that the
-replay ends at the stream head:
+the version of that instance, and let the kit check that the replay ends at
+the stream head:
 
 ```ts
-const discardSnapshotAndReplay = async (): Promise<Order | undefined> => {
-  const replayed = await replayFromZero(orderId);
-  await snapshotStore.delete(identity);
-  return replayed;
-};
+const restored = reconstituteAggregateFromSnapshot(
+  orderSnapshots,
+  orderId,
+  snapshot,
+);
 
 const read = await readStreamPages(eventStore, identity, {
-  fromVersion: snapshot.version,
+  fromVersion: restored.version,
   limit: 256,
 });
 if (!read.reachable) return discardSnapshotAndReplay();
 
-const reconstituted = await reconstituteAggregateFromStreamPages(
-  () => reconstituteAggregateFromSnapshot(orderSnapshots, orderId, snapshot),
+const caughtUp = await reconstituteAggregateFromStreamPages(
+  () => restored,
   read,
 );
-if (reconstituted.isErr()) return discardSnapshotAndReplay();
-const order = reconstituted.value;
+if (caughtUp.isErr()) return discardSnapshotAndReplay();
+const order = caughtUp.value;
 ```
 
 A snapshot beyond the head outlived its stream. `readStreamPages` reports
@@ -1094,7 +1094,8 @@ the snapshot. `readStreamPages` reads the events after the snapshot page by
 page. Pages that end short of the target version throw
 `ReplayTargetMismatchError`, and a page that runs past it throws
 `InvalidEventStreamPageError`: in both cases the adapter broke its contract.
-The complete recipe with the coded discard set is in
+The complete recipe, with `discardSnapshotAndReplay` and the coded discard set
+for the reconstitution, is in
 [Event Sourcing -> Snapshots](./event-sourcing.md#snapshots).
 
 `captureAggregateSnapshot` supplies no hidden clock and performs no I/O. It
