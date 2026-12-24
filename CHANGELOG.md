@@ -1130,6 +1130,15 @@ immutable. Run one kit version per process during a cutover.
   batch entry that is not an object, for example `null`, rejects too. Before,
   the store dropped the prototype of a class instance, ran accessors, and
   could keep part of a failed batch.
+- `UnitOfWork` and `IdempotentUnitOfWork` accept a new `run()` on the same
+  instance as soon as the transaction of the earlier run ended. Before, the
+  instance stayed blocked while `onPersisted` and the event bus ran. An event
+  handler that wrote a follow-up through the same instance got
+  `NESTED_UNIT_OF_WORK`, and the first `run()` still resolved. The follow-up
+  was lost, and only `onPublishError` or `onPersistError` reported it. A
+  `run()` while the transaction is open still throws `NESTED_UNIT_OF_WORK`.
+  A shared instance runs only one follow-up at a time, so construct one
+  `UnitOfWork` per event handler. The guide gives the reasons.
 - `UnitOfWork.run` reports a failed rollback as `RollbackError` also when a
   step after the work failed inside the transaction, for example the outbox
   write. Before, it reported a `CommitError` whose cause was the rollback

@@ -17,8 +17,8 @@ import type { CommitOutcome } from "../../persistence/repository/scope";
 import type { AggregateWriteIntent } from "./persistence-contract";
 
 /**
- * Thrown when `UnitOfWork.run()` is called while the same instance is
- * already executing a unit of work: either a genuinely nested `run()`
+ * Thrown when `UnitOfWork.run()` is called while the transaction of another
+ * run on the same instance is open: either a genuinely nested `run()`
  * inside the work callback, or two concurrent operations sharing one
  * instance.
  *
@@ -40,7 +40,7 @@ export function nestedUnitOfWorkError(
 	return new KitWiringError({
 		code: "NESTED_UNIT_OF_WORK",
 		message:
-			`${className}.run() was called while this instance is already running. ` +
+			`${className}.run() was called while the transaction of another run on this instance is open. ` +
 			"A nested run() would open an independent transaction, not join the " +
 			"outer one - merge the work into a single run() callback. For " +
 			`concurrent operations, construct one ${className} per operation.`,

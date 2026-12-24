@@ -2249,3 +2249,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - A client or an alert that reads `INTERNAL_ERROR` or status 500 for these
     cases must change. The [table of the public
     codes](./result-vs-throw.md#public-error-views) gives each status.
+- `UnitOfWork` and `IdempotentUnitOfWork` accept a new `run()` on the same
+  instance as soon as the transaction of the earlier run ended. Before, a
+  `run()` from `onPersisted` or from an event handler on the bus threw
+  `NESTED_UNIT_OF_WORK`. Now its writes commit. Search for a handler that
+  shares its instance with the use case that publishes the event, and
+  construct a `UnitOfWork` of its own for it. A shared instance still rejects
+  a second handler that runs at the same time. If the follow-up outlives its
+  run, the next `run()` of the caller throws `NESTED_UNIT_OF_WORK`. Before,
+  that `run()` succeeded. If a workaround already repeats the write of the
+  handler, remove the workaround.

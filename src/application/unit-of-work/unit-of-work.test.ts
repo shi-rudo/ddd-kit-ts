@@ -266,6 +266,7 @@ function createUow(overrides?: {
 		write: AggregatePersistenceWrite<MockAggregate, Version | undefined>,
 	) => Promise<void>;
 	onTracking?: (tracking: RepositoryTracking<MockAggregate>) => void;
+	onPersisted?: (aggregate: Aggregate<Id<string>, TestEvent>) => Promise<void>;
 }) {
 	const outbox = overrides?.outbox ?? recordingOutbox<TestEvent>();
 	const bus = overrides?.bus ?? createMockBus();
@@ -274,6 +275,7 @@ function createUow(overrides?: {
 		scope,
 		outbox,
 		bus,
+		onPersisted: overrides?.onPersisted,
 		repositories: {
 			orders: defineTestRepository({
 				aggregate: MockAggregate,
@@ -2824,6 +2826,102 @@ describe("UnitOfWork", () => {
 			expect(await uow.run(async () => "second attempt")).toBe(
 				"second attempt",
 			);
+		});
+	});
+
+	describe("a run on the same instance after the commit", () => {
+		it("commits when an event handler starts it", async () => {
+			const bus = createMockBus();
+			const outbox = recordingOutbox<TestEvent>();
+			const { uow } = createUow({
+				outbox,
+				bus: {
+					...bus,
+					publish: async ([event]) => {
+						if (event?.payload.orderId !== "o-1") return;
+						await uow.run(async ({ repositories }) => {
+							repositories.orders.add(
+								createMockAggregate("follow-up", [testEvent("follow-up")]),
+							);
+						});
+					},
+				},
+			});
+
+			await uow.run(async ({ repositories }) => {
+				repositories.orders.add(createMockAggregate("o-1", [testEvent("o-1")]));
+			});
+
+			expect(
+				outbox.added.flat().map(({ event }) => event.payload.orderId),
+			).toEqual(["o-1", "follow-up"]);
+		});
+
+		it("commits when onPersisted starts it", async () => {
+			const outbox = recordingOutbox<TestEvent>();
+			const { uow } = createUow({
+				outbox,
+				onPersisted: async (aggregate) => {
+					if (aggregate.id !== "o-1") return;
+					await uow.run(async ({ repositories }) => {
+						repositories.orders.add(
+							createMockAggregate("follow-up", [testEvent("follow-up")]),
+						);
+					});
+				},
+			});
+
+			await uow.run(async ({ repositories }) => {
+				repositories.orders.add(createMockAggregate("o-1", [testEvent("o-1")]));
+			});
+
+			expect(
+				outbox.added.flat().map(({ event }) => event.payload.orderId),
+			).toEqual(["o-1", "follow-up"]);
+		});
+
+		it("still rejects a third run after the first run ended", async () => {
+			let endFollowUp = () => {};
+			const followUpWork = new Promise<void>((resolve) => {
+				endFollowUp = resolve;
+			});
+			let followUp: Promise<void> | undefined;
+			const { uow } = createUow({
+				onPersisted: async () => {
+					followUp = uow.run(async () => followUpWork);
+				},
+			});
+			await uow.run(async ({ repositories }) => {
+				repositories.orders.add(createMockAggregate("o-1"));
+			});
+
+			const third = uow.run(async () => undefined);
+
+			await expect(third).rejects.toMatchObject({
+				code: "NESTED_UNIT_OF_WORK",
+			});
+			endFollowUp();
+			await followUp;
+		});
+
+		it("is rejected while the transaction still commits", async () => {
+			let duringCommit: Promise<unknown> | undefined;
+			const { uow } = createUow({
+				scope: {
+					transactional: async (fn) => {
+						const result = await fn(undefined);
+						duringCommit ??= uow.run(async () => undefined);
+						await duringCommit.catch(() => undefined);
+						return result;
+					},
+				},
+			});
+
+			await uow.run(async () => undefined);
+
+			await expect(duringCommit).rejects.toMatchObject({
+				code: "NESTED_UNIT_OF_WORK",
+			});
 		});
 	});
 

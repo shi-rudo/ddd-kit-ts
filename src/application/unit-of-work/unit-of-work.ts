@@ -690,13 +690,20 @@ export interface UnitOfWorkDeps<
  * Nested transactions, savepoints, and transaction joining remain outside
  * this boundary. One `run()` is one consistency transaction.
  *
- * **Instance discipline:** one instance owns one logical operation at
- * a time. `run()` while a run is active throws
+ * **Instance discipline:** one instance runs one transaction at a time.
+ * `run()` while the transaction of another run is open throws
  * `NESTED_UNIT_OF_WORK` - that covers genuine nesting AND two
  * concurrent requests sharing one instance, which is the same bug in
  * different clothes. Construct one `UnitOfWork` per operation
  * (construction is cheap; the shareable singleton is the deps object).
- * Sequential reuse of an instance is fine.
+ * Sequential reuse of an instance is fine. The instance is free again when
+ * the transaction ended, before `onPersisted` and the event bus run.
+ *
+ * An event handler is an operation of its own, so give it its own
+ * `UnitOfWork`. On a shared instance, only one follow-up can run at a time:
+ * the event bus runs the handlers of one event in parallel, and the second
+ * one gets `NESTED_UNIT_OF_WORK`. A follow-up that outlives its run, for
+ * example after `postCommitTimeoutMs`, also blocks the next `run()`.
  *
  * **Error pass-through:** an error thrown by the work callback (a
  * repository's `ConcurrencyConflictError`, a `DomainError`, anything)
@@ -770,7 +777,7 @@ export type TrackedWork<TRepos> = <R>(
 
 /**
  * The run path of a unit of work. One runner owns the rule that its instance
- * runs one operation at a time.
+ * runs one transaction at a time.
  */
 export class UnitOfWorkRunner<
 	Evt extends AnyDomainEvent,
@@ -817,7 +824,6 @@ export class UnitOfWorkRunner<
 		if (this.active) {
 			throw nestedUnitOfWorkError(this.className);
 		}
-		this.active = true;
 
 		let session: Session<Evt> | undefined;
 		// Every session of the run, so that the run can end them all: a
@@ -833,7 +839,7 @@ export class UnitOfWorkRunner<
 				{
 					outbox: this.deps.outbox,
 					bus: this.deps.bus,
-					scope,
+					scope: this.markActiveDuring(scope),
 					onPublishError: this.deps.onPublishError,
 					onPersisted: this.deps.onPersisted,
 					onPersistError: this.deps.onPersistError,
@@ -927,8 +933,28 @@ export class UnitOfWorkRunner<
 			throw classifyRunError(error, attempt, options?.signal);
 		} finally {
 			for (const ended of sessions) ended.end();
-			this.active = false;
 		}
+	}
+
+	/**
+	 * Marks the instance as active for the time of the transaction. The mark
+	 * ends before the post-commit phase, so an observer or an event handler
+	 * can start the next run. That run then owns the mark: the end of the
+	 * earlier run must not clear it.
+	 */
+	private markActiveDuring(
+		scope: TransactionScope<TCtx>,
+	): TransactionScope<TCtx> {
+		return {
+			transactional: async (fn, options) => {
+				this.active = true;
+				try {
+					return await scope.transactional(fn, options);
+				} finally {
+					this.active = false;
+				}
+			},
+		};
 	}
 
 	private buildRepositories(
