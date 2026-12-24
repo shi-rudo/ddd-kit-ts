@@ -37,6 +37,10 @@ const order: AggregateIdentity = {
 	aggregateId: "order-1",
 };
 const at = new Date("2026-11-25T00:13:31.513Z");
+const EARLIEST_TIMESTAMPTZ = new Date("-004713-11-24T00:00:00.000Z");
+const BEFORE_TIMESTAMPTZ = new Date(EARLIEST_TIMESTAMPTZ.getTime() - 1);
+const EARLIEST_DATE = new Date(-8.64e15);
+const LATEST_DATE = new Date(8.64e15);
 
 /** Runs `work` on a schema whose pool overrides the type parsers. */
 async function withOverriddenParsers(
@@ -234,12 +238,25 @@ describe("a timestamp of a table", () => {
 
 	it("round-trips each millisecond that the kit writes", async () => {
 		const { database, store } = await openSnapshotStore();
-		const first = Date.parse("0001-01-01T00:00:00.000Z");
-		const last = Date.parse("9999-12-31T23:59:59.999Z");
+		const first = EARLIEST_TIMESTAMPTZ.getTime();
+		const last = LATEST_DATE.getTime();
 		const spread = Array.from({ length: 200 }, (_, index) =>
 			Math.floor(first + ((last - first) * index) / 200 + index * 7),
 		);
-		const milliseconds = [first, -1001, -1000, -999, -1, 0, 1, 999, last];
+		const edgesOfTheYearFormats = [
+			"0000-01-01T00:00:00.000Z",
+			"0001-01-01T00:00:00.000Z",
+			"0100-01-01T00:00:00.000Z",
+			"+010000-01-01T00:00:00.000Z",
+			"+100000-01-01T00:00:00.000Z",
+		].flatMap((edge) => [Date.parse(edge) - 1, Date.parse(edge)]);
+		const milliseconds = [
+			...[first, first + 1, -1001, -1000, -999, -1, 0, 1, 999, last - 1, last],
+			...edgesOfTheYearFormats,
+			// 29 February of the years 5 BC and 12024.
+			Date.parse("-000004-02-29T12:00:00.123Z"),
+			Date.parse("+012024-02-29T12:00:00.123Z"),
+		];
 
 		for (const time of [...milliseconds, ...spread]) {
 			await store.save(order, {
@@ -251,7 +268,7 @@ describe("a timestamp of a table", () => {
 			expect((await store.load(order))?.snapshotAt.getTime()).toBe(time);
 		}
 		await database.teardown();
-	});
+	}, 60_000);
 
 	it.each([
 		["1969-12-31 23:59:59.999999+00", "1969-12-31T23:59:59.999Z"],
@@ -279,4 +296,178 @@ describe("a timestamp of a table", () => {
 			await database.teardown();
 		},
 	);
+});
+
+describe("a time outside the years 1 to 9999", () => {
+	const farTimes = [
+		EARLIEST_TIMESTAMPTZ,
+		new Date("-000043-03-15T12:00:00.123Z"),
+		at,
+		new Date("+012026-01-01T00:00:00.001Z"),
+		LATEST_DATE,
+	];
+
+	const withSchema = async (
+		ddlFile: string,
+		work: (database: IsolatedSchema) => Promise<void>,
+	): Promise<void> => {
+		const database = await openIsolatedSchema();
+		try {
+			await database.applySql(ddlFile);
+			await work(database);
+		} finally {
+			await database.teardown();
+		}
+	};
+
+	const eventAt = (occurredAt: Date, index: number): OrderPlaced =>
+		createDomainEvent(
+			"OrderPlaced",
+			{ total: index },
+			{
+				eventId: `event-${index}`,
+				occurredAt,
+				...order,
+				metadata: { userId: "u-1" },
+			},
+		);
+
+	const candidateOf = (
+		event: OrderPlaced,
+		index: number,
+	): EventCommitCandidate<OrderPlaced> => ({
+		event,
+		source: order,
+		position: { aggregateVersion: index + 1, commitSequence: 0, commitSize: 1 },
+	});
+
+	const scheduleAt = (store: PgDeadlineStore<unknown>, dueAt: Date) =>
+		store.schedule({
+			processName: "checkout",
+			key: dueAt.toISOString(),
+			dueAt,
+			payload: {},
+		});
+
+	it("round-trips through one append of PgEventStore", async () => {
+		await withSchema("event-stream.sql", async ({ pool }) => {
+			const events = farTimes.map(eventAt);
+			await new PgTransactionScope(pool).transactional((tx) =>
+				new PgEventStore<OrderPlaced>(tx).append(order, events, {
+					expectedVersion: 0,
+				}),
+			);
+
+			const read = await new PgEventStore<OrderPlaced>(
+				fromPgPool(pool),
+			).readStream(order, { limit: 10 });
+
+			expect(read.events).toStrictEqual(events);
+		});
+	});
+
+	it("round-trips through PgOutbox", async () => {
+		await withSchema("outbox.sql", async ({ pool }) => {
+			const outbox = new PgOutbox<OrderPlaced>({ pool });
+			const events = farTimes.map(eventAt);
+			for (const [index, event] of events.entries()) {
+				await new PgTransactionScope(pool).transactional((tx) =>
+					outbox.add([candidateOf(event, index)], tx),
+				);
+			}
+
+			const pending = await outbox.getPending(10);
+
+			expect(pending.map((record) => record.event)).toStrictEqual(events);
+		});
+	});
+
+	it("round-trips through PgDeadlineStore, and a poll compares it exactly", async () => {
+		await withSchema("deadline.sql", async ({ pool }) => {
+			const store = new PgDeadlineStore(fromPgPool(pool));
+			for (const dueAt of farTimes) await scheduleAt(store, dueAt);
+
+			for (const [index, dueAt] of farTimes.entries()) {
+				const oneMillisecondBefore = new Date(dueAt.getTime() - 1);
+				expect(await store.due(oneMillisecondBefore, 10)).toHaveLength(index);
+				const due = await store.due(dueAt, 10);
+				expect(due.map((deadline) => deadline.dueAt)).toStrictEqual(
+					farTimes.slice(0, index + 1),
+				);
+			}
+		});
+	});
+
+	it("does not fail a poll or a postponement before the first timestamptz", async () => {
+		await withSchema("deadline.sql", async ({ pool }) => {
+			const store = new PgDeadlineStore(fromPgPool(pool));
+			await scheduleAt(store, EARLIEST_TIMESTAMPTZ);
+			const [deadline] = await store.due(EARLIEST_TIMESTAMPTZ, 1);
+
+			await store.postpone(deadline?.deliveryId ?? "", BEFORE_TIMESTAMPTZ);
+
+			expect(await store.due(BEFORE_TIMESTAMPTZ, 1)).toEqual([]);
+			expect(await store.due(EARLIEST_DATE, 1)).toEqual([]);
+			expect(await store.due(EARLIEST_TIMESTAMPTZ, 1)).toMatchObject([
+				{ dueAt: EARLIEST_TIMESTAMPTZ, postponements: 1 },
+			]);
+		});
+	});
+
+	it("rejects a write before the first timestamptz with a RangeError that names the field", async () => {
+		await withSchema("deadline.sql", async (database) => {
+			const { pool } = database;
+			for (const file of ["event-stream.sql", "outbox.sql", "snapshot.sql"]) {
+				await database.applySql(file);
+			}
+			const scope = new PgTransactionScope(pool);
+			const event = eventAt(BEFORE_TIMESTAMPTZ, 0);
+			const rejectionOf = (write: Promise<unknown>) =>
+				write.then(
+					() => undefined,
+					(error: unknown) => error,
+				);
+
+			const rejections = [
+				await rejectionOf(
+					scheduleAt(new PgDeadlineStore(fromPgPool(pool)), BEFORE_TIMESTAMPTZ),
+				),
+				await rejectionOf(
+					new PgSnapshotStore(fromPgPool(pool)).save(order, {
+						state: {},
+						version: toVersion(1),
+						snapshotAt: BEFORE_TIMESTAMPTZ,
+					}),
+				),
+				await rejectionOf(
+					scope.transactional((tx) =>
+						new PgEventStore<OrderPlaced>(tx).append(order, [event], {
+							expectedVersion: 0,
+						}),
+					),
+				),
+				await rejectionOf(
+					scope.transactional((tx) =>
+						new PgOutbox<OrderPlaced>({ pool }).add(
+							[candidateOf(event, 0)],
+							tx,
+						),
+					),
+				),
+			];
+
+			for (const [index, field] of [
+				"dueAt",
+				"snapshotAt",
+				"occurredAt",
+				"occurredAt",
+			].entries()) {
+				expect(rejections[index]).toBeInstanceOf(RangeError);
+				expect(String(rejections[index])).toContain(field);
+				expect(String(rejections[index])).toContain(
+					BEFORE_TIMESTAMPTZ.toISOString(),
+				);
+			}
+		});
+	});
 });

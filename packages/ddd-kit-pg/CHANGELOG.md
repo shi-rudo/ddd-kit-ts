@@ -41,9 +41,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgTransactionNotOpenError`.
 - The stores do not depend on the type parsers of the pool. `occurredAt`,
   `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
-  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
-  time that a `Date` cannot hold, for example `infinity`, blocks no other
-  aggregate and no other deadline. An event with such a time gives a
+  the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. The
+  stores write each `Date` from 24 November 4714 BC, the earliest `timestamptz`
+  of PostgreSQL. An earlier time rejects with a `RangeError` that names the
+  field. A stored time that a `Date` cannot hold, for example `infinity`, blocks
+  no other aggregate and no other deadline. An event with such a time gives a
   `PgEventDecodeError`, a deadline gets the nearest valid `Date`, and a snapshot
   gets an invalid `Date`. `PgOutbox` accepts `onUndecodableEvent` without a
   `codec`.

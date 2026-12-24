@@ -240,8 +240,13 @@ only reads. It does not compare types, constraints or indexes.
 The stores return the same values whatever type parsers your pool sets for
 `timestamptz`, `bigint`, and `jsonb`, and each timestamp is a `Date`. A timestamp
 keeps its milliseconds exactly. A `Date` has no microseconds, so a read drops the
-microseconds that another writer stored. The stores write the years 1 to 9999,
-and PostgreSQL rejects another year.
+microseconds that another writer stored.
+
+The stores write each `Date` from 24 November 4714 BC, the earliest `timestamptz`
+of PostgreSQL, to the latest `Date` in the year 275760. A write of an earlier
+time rejects with a `RangeError` that names the field. A poll of the deadlines
+with an earlier time finds no deadline that a store wrote. A postponement until
+an earlier time ends at the due time.
 
 Another writer can store a time that a `Date` cannot hold, for example
 `infinity`. Such a row blocks no other aggregate and no other deadline:

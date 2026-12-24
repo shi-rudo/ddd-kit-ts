@@ -35,6 +35,7 @@ import {
 	type StoredEventRow,
 	storedEventColumns,
 } from "./stored-event";
+import { timestamptzText } from "./timestamp-milliseconds";
 
 const DEFAULT_MAX_DELIVERY_ATTEMPTS = 10;
 /** Serializes the end of a source with the acknowledgements of its records. */
@@ -836,7 +837,7 @@ async function addOne<Evt extends AnyDomainEvent>(
 			admission.previousEventfulAggregateVersion,
 			event.type,
 			event.schemaVersion,
-			event.occurredAt.toISOString(),
+			timestamptzText(event.occurredAt),
 			JSON.stringify(event.payload),
 			JSON.stringify(event.metadata),
 		],
