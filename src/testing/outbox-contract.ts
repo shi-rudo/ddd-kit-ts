@@ -182,7 +182,7 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	/**
 	 * Declare `true` when `add()` dedupes on `eventId` (the unique-key
 	 * constraint the port RECOMMENDS). The dedupe tests of a pending record and
-	 * of an ended source are gated on this: an adapter without the constraint satisfies the port's normative
+	 * of an ended source, and the test of a reused `eventId`, are gated on this: an adapter without the constraint satisfies the port's normative
 	 * requirements and must not fail the suite, but the skip stays
 	 * visible as the unproven recommendation it is.
 	 */
@@ -268,6 +268,56 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 			await env.outbox.markDispatched([record.dispatchId]);
 		}
 		return records;
+	};
+
+	/** Adds `conflict`, and proves that the outbox rejects it and keeps `stored`. */
+	const assertRejectedWithoutATrace = async (
+		env: Env,
+		conflict: EventCommitCandidate<Evt>,
+		stored: ReadonlyArray<EventCommitCandidate<Evt>>,
+		rule: string,
+	): Promise<void> => {
+		const rejection = await captureRejection(env.addCommitted([conflict]));
+		assert(rejection !== undefined, `${rule} must reject`);
+
+		const records = await takeAndAck(env, stored.length);
+		const identityOf = ({
+			event,
+			source,
+			position,
+		}: Pick<OutboxRecord<Evt>, "event" | "source"> & {
+			readonly position: EventCommitCandidate<Evt>["position"];
+		}) => [
+			event.eventId,
+			source.aggregateType,
+			source.aggregateId,
+			position.aggregateVersion,
+			position.commitSequence,
+			position.commitSize,
+		];
+		assert(
+			deepEqual(records.map(identityOf), stored.map(identityOf)),
+			`${rule} must leave the stored records unchanged`,
+		);
+		assertEqual(
+			(await env.outbox.getPending(10)).length,
+			0,
+			`${rule} must leave no record of the rejected event`,
+		);
+	};
+	const assertHead = async (
+		env: Env,
+		next: ReadonlyArray<EventCommitCandidate<Evt>>,
+		head: number | null,
+		rule: string,
+	): Promise<void> => {
+		await env.addCommitted(next);
+		const [record] = await takeAndAck(env, 1);
+		assertEqual(
+			record?.position.previousEventfulAggregateVersion,
+			head,
+			`${rule} must leave the source head unchanged`,
+		);
 	};
 
 	const trackingEnabled = harness.failuresToDeadLetter !== undefined;
@@ -429,6 +479,39 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 					1,
 					"the rejected collision must not change the source head",
 				);
+			}),
+		},
+		{
+			name: "rejects an event whose commit size differs from the stored events of its commit",
+			run: inEnv(async (env) => {
+				const rule = "an event with another commitSize than its stored commit";
+				const stored = commit([harness.createEvent(1), harness.createEvent(2)]);
+				await env.addCommitted(stored);
+
+				await assertRejectedWithoutATrace(
+					env,
+					{
+						event: harness.createEvent(3),
+						source: defaultSource,
+						position: { aggregateVersion: 1, commitSequence: 2, commitSize: 3 },
+					},
+					stored,
+					rule,
+				);
+				await assertHead(env, commit([harness.createEvent(4)], 2), 1, rule);
+			}),
+		},
+		{
+			name: "rejects a new event below the source head",
+			run: inEnv(async (env) => {
+				const rule = "a new event below the source head";
+				const stored = commit([harness.createEvent(1)], 3);
+				await env.addCommitted(stored);
+
+				for (const conflict of commit([harness.createEvent(2)], 2)) {
+					await assertRejectedWithoutATrace(env, conflict, stored, rule);
+				}
+				await assertHead(env, commit([harness.createEvent(3)], 4), 3, rule);
 			}),
 		},
 		{
@@ -752,6 +835,68 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						"the same eventId must yield one record (unique-key dedupe)",
 					);
 				}),
+			},
+		),
+		gatedContractTest(
+			{
+				capability: "dedupesOnEventId",
+				satisfiedBy: harness.dedupesOnEventId === true,
+			},
+			{
+				// A later version of the same source is not a case here: an outbox
+				// that cannot see a rollback moves its pending record to that version.
+				name: "rejects an event id that is reused for another source, sequence, or commit size",
+				run: async () => {
+					const otherSource: AggregateIdentity = {
+						aggregateType: "OtherContractAggregate",
+						aggregateId: defaultSource.aggregateId,
+					};
+					const reuses = [
+						{
+							place: "another source",
+							source: otherSource,
+							commitSequence: 0,
+							commitSize: 2,
+						},
+						{
+							place: "another commitSequence",
+							source: defaultSource,
+							commitSequence: 1,
+							commitSize: 2,
+						},
+						{
+							place: "another commitSize",
+							source: defaultSource,
+							commitSequence: 0,
+							commitSize: 3,
+						},
+					];
+					for (const { place, source, commitSequence, commitSize } of reuses) {
+						await inEnv(async (env) => {
+							const rule = `an eventId that is reused for ${place}`;
+							const event = harness.createEvent(1);
+							const stored = commit([event, harness.createEvent(2)]);
+							await env.addCommitted(stored);
+
+							await assertRejectedWithoutATrace(
+								env,
+								{
+									event,
+									source,
+									position: { aggregateVersion: 1, commitSequence, commitSize },
+								},
+								stored,
+								rule,
+							);
+							await assertHead(
+								env,
+								commit([harness.createEvent(3)], 2, source),
+								source === defaultSource ? 1 : null,
+								rule,
+							);
+						})();
+					}
+				},
 			},
 		),
 		gatedContractTest(
