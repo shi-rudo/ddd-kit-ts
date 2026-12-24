@@ -1,4 +1,11 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vite-plus/test";
 import {
 	createDomainEvent,
 	type DomainEvent,
@@ -2069,6 +2076,122 @@ describe("OutboxDispatcher", () => {
 		]);
 		expect(markFailed).not.toHaveBeenCalled();
 		expect(postpone).not.toHaveBeenCalled();
+	});
+
+	describe("pause for a throttled receiver", () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		const pauseFor30Seconds = () => ({
+			kind: "transient" as const,
+			redeliveryDelayMs: 30_000,
+			pausesWorker: true,
+		});
+
+		it("sends no record of another source until the time that the receiver named ends", async () => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);
+			const publish = vi.fn(async () => {
+				throw new Error("429");
+			});
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: { publish },
+				classifyFailure: pauseFor30Seconds,
+			});
+
+			const stop = new AbortController();
+			const loop = dispatcher.run(stop.signal);
+			await vi.advanceTimersByTimeAsync(29_900);
+			const callsDuringThePause = publish.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(200);
+			const callsAfterThePause = publish.mock.calls.length;
+			stop.abort();
+			await loop;
+
+			expect(callsDuringThePause).toBe(1);
+			expect(callsAfterThePause).toBe(2);
+		});
+
+		it("acknowledges the records that it delivered before the pause and polls again after it", async () => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1), makeCommitted(2), makeCommitted(3)]);
+			const getPending = vi.spyOn(outbox, "getPending");
+			const delivered: number[] = [];
+			let isThrottled = true;
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: async ({ event }) => {
+						if (isThrottled && event.payload.n === 2) throw new Error("429");
+						delivered.push(event.payload.n);
+					},
+				},
+				classifyFailure: pauseFor30Seconds,
+			});
+
+			await dispatcher.drainOnce();
+			isThrottled = false;
+			const deliveredBeforeThePause = [...delivered];
+			getPending.mockClear();
+			const duringThePause = await dispatcher.drainOnce();
+			const pollsDuringThePause = getPending.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(31_000);
+			const afterThePause = await dispatcher.drainOnce();
+
+			expect(deliveredBeforeThePause).toEqual([1]);
+			expect(duringThePause).toBe("paused");
+			expect(pollsDuringThePause).toBe(0);
+			expect(afterThePause).toBe("drained");
+			expect(delivered.sort()).toEqual([1, 2, 3]);
+		});
+
+		it("pauses when the outbox does not track the dispatch", async () => {
+			const inner = new InMemoryOutbox<TestEvent>();
+			await inner.add([makeCommitted(1), makeCommitted(2)]);
+			const publish = vi.fn(async () => {
+				throw new Error("429");
+			});
+			const dispatcher = fastDispatcher({
+				outbox: interceptOutbox(inner, {}),
+				sink: { publish },
+				classifyFailure: pauseFor30Seconds,
+			});
+
+			const stop = new AbortController();
+			const loop = dispatcher.run(stop.signal);
+			await vi.advanceTimersByTimeAsync(29_900);
+			const callsDuringThePause = publish.mock.calls.length;
+			await vi.advanceTimersByTimeAsync(200);
+			stop.abort();
+			await loop;
+
+			expect(callsDuringThePause).toBe(1);
+			expect(publish).toHaveBeenCalledTimes(2);
+		});
+
+		it("pauses when the outbox does not store the failure report", async () => {
+			const outbox = new InMemoryOutbox<TestEvent>();
+			await outbox.add([makeCommitted(1), makeCommitted(2)]);
+			vi.spyOn(outbox, "postpone").mockRejectedValue(new Error("store down"));
+			const publish = vi.fn(async () => {
+				throw new Error("429");
+			});
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: { publish },
+				classifyFailure: pauseFor30Seconds,
+			});
+
+			await dispatcher.drainOnce();
+			await dispatcher.drainOnce();
+
+			expect(publish).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	it("reports a failed ack once per record of the delivered prefix", async () => {

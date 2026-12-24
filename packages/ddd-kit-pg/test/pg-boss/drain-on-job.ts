@@ -1,9 +1,10 @@
+import type { DrainOutcome } from "@shirudo/ddd-kit";
 import type { Job } from "pg-boss";
 
 // #region drain-on-job
 /** The part of `OutboxDispatcher` and `DeadlineProcessor` that a job starts. */
 export interface PollLoopPass {
-	drainOnce(signal?: AbortSignal): Promise<"drained" | "stopped">;
+	drainOnce(signal?: AbortSignal): Promise<DrainOutcome>;
 }
 
 /**
@@ -13,7 +14,8 @@ export interface PollLoopPass {
  * or shuts down. A pass that stopped rejects the job. pg-boss then runs the job
  * again by the retry options of the queue. The work that failed waits for its
  * redelivery delay. A retry that runs before the end of that delay finds no
- * work and completes, and a later job delivers the work.
+ * work and completes, and a later job delivers the work. A job during a pause
+ * of the loop completes too, because no delivery failed in it.
  */
 export function drainOnJob(loop: PollLoopPass) {
 	return async (jobs: ReadonlyArray<Pick<Job, "signal">>): Promise<void> => {

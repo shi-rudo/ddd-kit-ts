@@ -291,7 +291,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * A classifier can answer a `DeliveryFailureClassification` in place of
 	 * the kind, and give the redelivery delay with it. Without a tracking
 	 * outbox, that delay has no effect: the outbox cannot store it, and the
-	 * failure backoff of the dispatcher applies.
+	 * failure backoff of the dispatcher applies. With `pausesWorker: true`,
+	 * the dispatcher sends nothing during the delay, also without a tracking
+	 * outbox. Use it when one receiver gets all the records of the
+	 * dispatcher.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 }
@@ -596,15 +599,21 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			// not redeliver when the report fails.
 			const acked = await this.acknowledge(delivered, pass, signal);
 			delivered = [];
+			const assessment = assessDeliveryFailure(
+				failed.error,
+				this.classifyFailure,
+			);
 			const failedRecord = await this.reportFailedDelivery(
 				record,
 				failed.error,
+				assessment,
 				failed.ownBudgetExpired,
 				signal,
 			);
 			if (
 				!acked ||
 				failedRecord === "unreported" ||
+				assessment.pausesWorker ||
 				this.trackingOutbox === undefined ||
 				pass.failuresInARow >= FAILURES_IN_A_ROW_THAT_END_A_PASS
 			) {
@@ -612,6 +621,11 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				// failures occurred, so the backoff grows exactly one
 				// exponential step per cycle as documented.
 				this.consecutiveFailures += 1;
+				if (assessment.pausesWorker) {
+					this.pauseFor(
+						this.capRedeliveryDelay(assessment.redeliveryDelayMs ?? 0),
+					);
+				}
 				return false;
 			}
 			// A dead letter does not hold back its source.
@@ -683,10 +697,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	private async reportFailedDelivery(
 		record: OutboxRecord<Evt>,
 		error: unknown,
+		assessment: DeliveryFailureAssessment,
 		ownBudgetExpired: boolean,
 		signal?: AbortSignal,
 	): Promise<"pending" | "dead-lettered" | "unreported"> {
-		const assessment = assessDeliveryFailure(error, this.classifyFailure);
 		reportToObserver(() =>
 			this.observers.onDispatchError(error, record, assessment),
 		);

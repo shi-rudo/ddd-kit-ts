@@ -150,7 +150,9 @@ export interface DeadlineProcessorOptions<TPayload> {
 	 * original handler error.
 	 *
 	 * A classifier can answer a `DeliveryFailureClassification` in place of
-	 * the kind, and give the redelivery delay with it.
+	 * the kind, and give the redelivery delay with it. With
+	 * `pausesWorker: true`, the processor delivers nothing during that
+	 * delay. Use it when all the deadlines go to one receiver.
 	 */
 	classifyFailure?: DeliveryFailureClassifier;
 
@@ -281,8 +283,8 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	/**
 	 * One full delivery pass (the `run`/`drainOnce` shell lives on the
 	 * shared poll loop): delivers due deadlines batch by batch until
-	 * nothing is due, the store failed, or the pass reached its limit of
-	 * failed deadlines.
+	 * nothing is due, the store failed, a failure requested a pause, or the
+	 * pass reached its limit of failed deadlines.
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const failedInThisPass = new Set<string>();
@@ -319,6 +321,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			// itself. A store failure does: it signals the write path, and
 			// each later handler would run against it.
 			let storeFailed = false;
+			let requestedPauseMs: number | undefined;
 			const delivered: DueDeadline<TPayload>[] = [];
 			for (const deadline of batch) {
 				if (signal?.aborted) break;
@@ -340,6 +343,11 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 					reportToObserver(() =>
 						this.observers.onDeliveryError(error, deadline, assessment),
 					);
+					if (assessment.pausesWorker) {
+						requestedPauseMs = this.capRedeliveryDelay(
+							assessment.redeliveryDelayMs ?? 0,
+						);
+					}
 					// The processor's own delivery budget expiring is
 					// deterministic evidence against THIS deliveryId, not a
 					// transient infrastructure hiccup: without consuming an
@@ -372,6 +380,7 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 						);
 						break;
 					}
+					if (requestedPauseMs !== undefined) break;
 				}
 			}
 
@@ -411,11 +420,17 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 				}
 			}
 
-			if (storeFailed || !acked) {
+			if (storeFailed || !acked || requestedPauseMs !== undefined) {
 				// One streak bump per failed cycle; run()'s backoff sleep
 				// paces the retry (a bare drainOnce loop gets its pacing
 				// from the tick cadence instead).
+				const receiverAccepted =
+					requestedPauseMs !== undefined && delivered.length > 0;
+				if (receiverAccepted && acked && !storeFailed) {
+					this.consecutiveFailures = 0;
+				}
 				this.consecutiveFailures += 1;
+				if (requestedPauseMs !== undefined) this.pauseFor(requestedPauseMs);
 				return "stopped";
 			}
 			this.consecutiveFailures = 0;

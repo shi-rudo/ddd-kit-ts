@@ -24,6 +24,18 @@ export interface DeliveryFailureClassification {
 	 * assessment then holds a `classifierError`.
 	 */
 	readonly redeliveryDelayMs?: number | undefined;
+	/**
+	 * `true` states that the failure belongs to the receiver of all the
+	 * deliveries of the worker, for example a receiver that limits the rate
+	 * of the requests. The worker then ends its pass and delivers nothing
+	 * during the pause. The pause lasts for `redeliveryDelayMs`, up to the
+	 * `maxRedeliveryDelayMs` of the worker, and at least for the failure
+	 * backoff of the worker. So give the two properties together. The pause
+	 * applies after each kind of failure. Each worker instance keeps its
+	 * pause in memory. If the value is not a boolean, the worker does not
+	 * pause, and the assessment holds a `classifierError`.
+	 */
+	readonly pausesWorker?: boolean | undefined;
 }
 
 /** Consumer-owned translation from an adapter error to delivery semantics. */
@@ -41,6 +53,8 @@ export interface DeliveryFailureAssessment {
 	 * Absent when the classifier gave no valid delay.
 	 */
 	readonly redeliveryDelayMs?: number;
+	/** `true` when the classifier requested a pause of the worker. */
+	readonly pausesWorker?: true;
 	/** Classifier bug or invalid return value, when classification itself failed. */
 	readonly classifierError?: unknown;
 }
@@ -152,9 +166,10 @@ function isUnitOfWorkErrorWithoutCommit(node: object): boolean {
 /**
  * Applies a classifier to the error of a failed delivery, and never throws.
  * If the classifier throws or returns an invalid kind, the kind is
- * `"unknown"`, and `classifierError` holds the fault. An invalid redelivery
- * delay keeps the kind, and `classifierError` holds a `TypeError`. Without
- * a classifier, {@link classifyDeliveryFailure} applies. The assessment is
+ * `"unknown"`, and `classifierError` holds the fault. An invalid
+ * `redeliveryDelayMs` or `pausesWorker` keeps the rest of the answer, and
+ * `classifierError` holds a `TypeError` for the first of them. Without a
+ * classifier, {@link classifyDeliveryFailure} applies. The assessment is
  * frozen.
  */
 export function assessDeliveryFailure(
@@ -163,10 +178,14 @@ export function assessDeliveryFailure(
 ): DeliveryFailureAssessment {
 	try {
 		const answer = classifier(error);
-		const { kind, redeliveryDelayMs } =
+		const { kind, redeliveryDelayMs, pausesWorker } =
 			typeof answer === "object" && answer !== null
 				? answer
-				: { kind: answer, redeliveryDelayMs: undefined };
+				: {
+						kind: answer,
+						redeliveryDelayMs: undefined,
+						pausesWorker: undefined,
+					};
 		if (!KINDS.has(kind)) {
 			return Object.freeze({
 				kind: "unknown",
@@ -175,17 +194,25 @@ export function assessDeliveryFailure(
 				),
 			});
 		}
-		if (redeliveryDelayMs === undefined) return Object.freeze({ kind });
-		if (isRedeliveryDelay(redeliveryDelayMs)) {
-			return Object.freeze({ kind, redeliveryDelayMs });
-		}
-		// The classifier knows the kind, so only the delay falls to the
-		// rule of the worker.
+		// The classifier knows the kind, so only the invalid property falls to
+		// the rule of the worker.
+		const invalid = [
+			redeliveryDelayMs === undefined || isRedeliveryDelay(redeliveryDelayMs)
+				? undefined
+				: `redeliveryDelayMs: ${String(redeliveryDelayMs)}`,
+			pausesWorker === undefined || typeof pausesWorker === "boolean"
+				? undefined
+				: `pausesWorker: ${String(pausesWorker)}`,
+		].find((fault) => fault !== undefined);
 		return Object.freeze({
 			kind,
-			classifierError: new TypeError(
-				`Delivery failure classifier returned invalid redeliveryDelayMs: ${String(redeliveryDelayMs)}`,
-			),
+			...(isRedeliveryDelay(redeliveryDelayMs) && { redeliveryDelayMs }),
+			...(pausesWorker === true && { pausesWorker }),
+			...(invalid !== undefined && {
+				classifierError: new TypeError(
+					`Delivery failure classifier returned invalid ${invalid}`,
+				),
+			}),
 		});
 	} catch (classifierError) {
 		return Object.freeze({ kind: "unknown", classifierError });

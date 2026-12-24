@@ -190,6 +190,15 @@ delay applies. `onDeliveryError` then gets the `classifierError` in its
 assessment. A permanent failure has no next delivery, so the delay has no
 effect there.
 
+The delay holds back one deadline. The processor delivers the other due
+deadlines, so a receiver that limits the rate gets a request for each of them.
+If all the deadlines go to one receiver, add `pausesWorker: true` to the
+answer. The processor then acknowledges the delivered deadlines, ends the
+pass, and delivers nothing until the pause ends. The
+[outbox guide](./outbox.md#pause-for-a-throttled-receiver) states the rules.
+They are the same here. If the handler calls two or more receivers, do not use
+the pause.
+
 A transient failure consumes no attempt, except when `deliveryTimeoutMs`
 expired. So a deadline that fails as transient each time before that expiry
 stays pending and never reaches the dead letters. If a failure can
@@ -296,7 +305,8 @@ not wrap it in a tight `while` loop without your own delay. The `"stopped"`
 return value tells you that the pass ended before the backlog was empty: the
 store failed, the signal aborted, a postponement ended while the pass ran, or
 the pass reached 10000 failed deadlines. In the last case, the backlog can also
-be empty.
+be empty. `"paused"` tells you that the call started no pass, because the
+classifier requested a pause.
 `"drained"` does not tell you that each handler succeeded; `onDeliveryError`
 reports a handler failure.
 

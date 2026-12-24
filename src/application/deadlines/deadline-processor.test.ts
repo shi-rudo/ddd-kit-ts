@@ -1,4 +1,11 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vite-plus/test";
 import type { ExecutionContext } from "../../internal/async/execution";
 import { InMemoryDeadlineStore } from "./adapters/in-memory-deadline-store";
 import {
@@ -2295,4 +2302,228 @@ describe("DeadlineProcessor", () => {
 		// The fake clock yields to the real event loop for each of more than 2000
 		// polls, so a busy computer needs more than the default 5 seconds.
 	}, 60_000);
+});
+
+describe("DeadlineProcessor pause for a throttled receiver", () => {
+	beforeEach(() => {
+		vi.useFakeTimers({ now: at(T1) });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const now = () => new Date();
+	const throttled = () => {
+		throw new Error("429");
+	};
+
+	it("delivers no other due deadline until the time that the receiver named ends", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }, { key: "c" }]);
+		const handler = vi.fn(throttled);
+		const processor = fastProcessor({
+			store,
+			handler,
+			clock: now,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 30_000,
+				pausesWorker: true,
+			}),
+		});
+
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+		await vi.advanceTimersByTimeAsync(29_900);
+		const callsDuringThePause = handler.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(200);
+		const callsAfterThePause = handler.mock.calls.length;
+		stop.abort();
+		await loop;
+
+		expect(callsDuringThePause).toBe(1);
+		expect(callsAfterThePause).toBe(2);
+	});
+
+	it("does not read the store in a drainOnce call during the pause", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }]);
+		const due = vi.spyOn(store, "due");
+		const delivered: string[] = [];
+		let isThrottled = true;
+		const processor = fastProcessor({
+			store,
+			handler: (deadline) => {
+				if (isThrottled) throttled();
+				delivered.push(deadline.key);
+			},
+			clock: now,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 30_000,
+				pausesWorker: true,
+			}),
+		});
+
+		await processor.drainOnce();
+		isThrottled = false;
+		due.mockClear();
+		const duringThePause = await processor.drainOnce();
+		const readsDuringThePause = due.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(30_000);
+		const afterThePause = await processor.drainOnce();
+
+		expect(duringThePause).toBe("paused");
+		expect(readsDuringThePause).toBe(0);
+		expect(afterThePause).toBe("drained");
+		expect(delivered.sort()).toEqual(["a", "b"]);
+	});
+
+	it("acknowledges the deadlines that it delivered before the pause", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }, { key: "c" }]);
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			handler: (deadline) => {
+				handled.push(deadline.key);
+				if (handled.length === 2) throttled();
+			},
+			clock: now,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 30_000,
+				pausesWorker: true,
+			}),
+		});
+
+		await processor.drainOnce();
+
+		const pending = await store.due(new Date(Date.now() + 60_000), 10);
+		expect(handled).toHaveLength(2);
+		expect(pending.map((deadline) => deadline.key)).not.toContain(handled[0]);
+		expect(pending).toHaveLength(2);
+	});
+
+	it("ends the pause at maxRedeliveryDelayMs when the receiver names a longer time", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }]);
+		const handler = vi.fn(throttled);
+		const processor = fastProcessor({
+			store,
+			handler,
+			clock: now,
+			maxRedeliveryDelayMs: 10_000,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 86_400_000,
+				pausesWorker: true,
+			}),
+		});
+
+		await processor.drainOnce();
+		await vi.advanceTimersByTimeAsync(9_900);
+		await processor.drainOnce();
+		const callsBeforeTheCeiling = handler.mock.calls.length;
+		await vi.advanceTimersByTimeAsync(100);
+		await processor.drainOnce();
+
+		expect(callsBeforeTheCeiling).toBe(1);
+		expect(handler).toHaveBeenCalledTimes(2);
+	});
+
+	it.each([undefined, 0])(
+		"pauses for a growing failure backoff when the classifier gives the delay %s",
+		async (redeliveryDelayMs) => {
+			const store = await seeded(
+				Array.from({ length: 50 }, (_, n) => ({ key: `${n}` })),
+			);
+			const handler = vi.fn(throttled);
+			const processor = fastProcessor({
+				store,
+				handler,
+				clock: now,
+				baseDelayMs: 1_000,
+				maxDelayMs: 8_000,
+				random: () => 1,
+				classifyFailure: () => ({
+					kind: "transient",
+					redeliveryDelayMs,
+					pausesWorker: true,
+				}),
+			});
+
+			const stop = new AbortController();
+			const loop = processor.run(stop.signal);
+			await vi.advanceTimersByTimeAsync(60_000);
+			stop.abort();
+			await loop;
+
+			expect(handler.mock.calls.length).toBeGreaterThan(5);
+			expect(handler.mock.calls.length).toBeLessThan(20);
+		},
+	);
+
+	it("pauses only for the time that the receiver named when each pass delivers a part of the backlog", async () => {
+		const store = await seeded(
+			Array.from({ length: 40 }, (_, n) => ({ key: `${n}` })),
+		);
+		let calls = 0;
+		const processor = fastProcessor({
+			store,
+			handler: () => {
+				calls += 1;
+				if (calls % 3 === 0) throttled();
+			},
+			clock: now,
+			baseDelayMs: 500,
+			maxDelayMs: 60_000,
+			random: () => 1,
+			classifyFailure: () => ({
+				kind: "transient",
+				redeliveryDelayMs: 1_000,
+				pausesWorker: true,
+			}),
+		});
+
+		const stop = new AbortController();
+		const loop = processor.run(stop.signal);
+		await vi.advanceTimersByTimeAsync(9_500);
+		stop.abort();
+		await loop;
+
+		expect(calls).toBe(30);
+	});
+
+	it("pauses after a permanent failure too", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }]);
+		const handler = vi.fn(throttled);
+		const processor = fastProcessor({
+			store,
+			handler,
+			clock: now,
+			classifyFailure: () => ({
+				kind: "permanent",
+				redeliveryDelayMs: 30_000,
+				pausesWorker: true,
+			}),
+		});
+
+		await processor.drainOnce();
+		await processor.drainOnce();
+
+		expect(await store.deadLetters()).toHaveLength(1);
+		expect(handler).toHaveBeenCalledTimes(1);
+	});
+
+	it("delivers the other due deadlines when the classifier gives a delay without a pause", async () => {
+		const store = await seeded([{ key: "a" }, { key: "b" }, { key: "c" }]);
+		const handler = vi.fn(throttled);
+		const processor = fastProcessor({
+			store,
+			handler,
+			clock: now,
+			classifyFailure: () => ({ kind: "transient", redeliveryDelayMs: 30_000 }),
+		});
+
+		await processor.drainOnce();
+
+		expect(handler).toHaveBeenCalledTimes(3);
+	});
 });

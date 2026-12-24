@@ -761,7 +761,21 @@ The costs: a classifier cannot make the delay shorter than the computed
 delay. A `DeliveryFailureClassifier` returns a kind or an object, so code
 that calls a classifier uses `assessDeliveryFailure`, which reads the two
 forms. Deliveries that got the same delay from one peer come back at the
-same time.
+same time, except when the classifier requests a pause.
+
+**The classifier can pause the worker.** A redelivery delay belongs to one
+delivery. A receiver that limits the rate states a time for all of them. With
+`pausesWorker: true`, the worker delivers nothing during the delay. The
+classifier requests the pause, because only the application knows whether all
+the deliveries go to one receiver. Jitter is not the solution: it spreads the
+next requests, and the receiver still gets requests during its delay. A
+limiter in the handler cannot stop the worker, which continues to read and
+postpone each delivery.
+
+The costs: a pause holds back the deliveries to each receiver of the worker.
+The worker keeps the pause in memory, so each instance finds the limit with
+one delivery of its own, and a restart ends the pause. A stored pause would
+need a write in each port.
 
 **The default classifier reads the connection codes of the platform.** An
 error with `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`, `EAI_AGAIN`, `EPIPE`,

@@ -484,4 +484,65 @@ describe("assessDeliveryFailure", () => {
 
 		expect(Object.isFrozen(assessment)).toBe(true);
 	});
+
+	it.each(["transient", "unknown", "permanent"] as const)(
+		"gives the pause that a classifier requests with a %s failure",
+		(kind) => {
+			const assessment = assessDeliveryFailure(delivery, () => ({
+				kind,
+				redeliveryDelayMs: 90_000,
+				pausesWorker: true,
+			}));
+
+			expect(assessment).toStrictEqual({
+				kind,
+				redeliveryDelayMs: 90_000,
+				pausesWorker: true,
+			});
+		},
+	);
+
+	it.each([false, undefined])(
+		"gives no pause for a classification with pausesWorker %s",
+		(pausesWorker) => {
+			const assessment = assessDeliveryFailure(delivery, () => ({
+				kind: "transient",
+				pausesWorker,
+			}));
+
+			expect(assessment).toStrictEqual({ kind: "transient" });
+		},
+	);
+
+	it("keeps the requested pause when the redelivery delay is not valid", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: Number.NaN,
+			pausesWorker: true,
+		}));
+
+		expect(assessment).toStrictEqual({
+			kind: "transient",
+			pausesWorker: true,
+			classifierError: new TypeError(
+				"Delivery failure classifier returned invalid redeliveryDelayMs: NaN",
+			),
+		});
+	});
+
+	it("keeps the kind and the redelivery delay when pausesWorker is not a boolean", () => {
+		const assessment = assessDeliveryFailure(delivery, () => ({
+			kind: "transient",
+			redeliveryDelayMs: 90_000,
+			pausesWorker: "yes" as unknown as boolean,
+		}));
+
+		expect(assessment).toStrictEqual({
+			kind: "transient",
+			redeliveryDelayMs: 90_000,
+			classifierError: new TypeError(
+				"Delivery failure classifier returned invalid pausesWorker: yes",
+			),
+		});
+	});
 });

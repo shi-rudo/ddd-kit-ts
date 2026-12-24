@@ -294,6 +294,7 @@ export {
 export { nearestRetryableMarker } from "./errors/retryable-marker";
 export { assertValidDate } from "./internal/assert-valid-date";
 export type { ExecutionContext } from "./internal/async/execution";
+export type { DrainOutcome } from "./internal/async/in-flight";
 export {
 	assessDeliveryFailure,
 	classifyDeliveryFailure,
