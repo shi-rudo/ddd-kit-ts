@@ -235,6 +235,13 @@ The names are the names of the files in `sql/`. If a table or a column is
 missing, the call rejects with a `PgSchemaMismatchError` that names it. The check
 only reads. It does not compare types, constraints or indexes.
 
+### Key order
+
+The tables use `jsonb`, which sorts the keys of an object. A read therefore
+returns the same keys and values, but not the order in which you wrote the keys.
+If the order has a meaning, store an array. If you hash or sign a payload, use a
+canonical form with sorted keys.
+
 ### Timestamps and type parsers
 
 The stores return the same values whatever type parsers your pool sets for

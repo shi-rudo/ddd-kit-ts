@@ -47,8 +47,8 @@ export type SharedDomainEventStampOptions = Omit<
  * Stamping is atomic with respect to the aggregate's pending list: if stamp
  * creation or validation fails, every decision remains unstamped. A
  * successful second call returns the same event objects and does not read the
- * factory again, so an instance that a retried attempt registers again keeps
- * its event identities.
+ * factory again, so a new instance that a retried attempt registers again
+ * keeps its event identities.
  *
  * Pass a `DomainEventFactory` (only its `createStamp` role is required) for one
  * uniform stamping policy. Add `stampOptions` for metadata that every

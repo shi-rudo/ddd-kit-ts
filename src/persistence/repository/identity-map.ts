@@ -66,8 +66,8 @@ export type AggregateClass<TAgg> =
  * deleted aggregate can never sneak back into the unit of work, even
  * through a repository whose row delete is deferred.
  *
- * Lifetime is ONE unit of work: the `UnitOfWork` creates a fresh map
- * per `run()` and clears it on close. Never cache across operations;
+ * Lifetime is ONE attempt of a unit of work: the `UnitOfWork` creates a new
+ * map per attempt and drops it afterwards. Never cache across operations;
  * that would silently bypass optimistic concurrency control.
  */
 export class IdentityMap {
@@ -237,7 +237,7 @@ export class IdentityMap {
 		tombstones.add(id);
 	}
 
-	/** Empties all stores and tombstones. Called by the unit of work on close. */
+	/** Empties all stores and tombstones, for a caller that uses one map again. */
 	public clear(): void {
 		this._stores.clear();
 		this._deleted.clear();

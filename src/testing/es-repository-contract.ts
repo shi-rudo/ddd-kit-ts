@@ -414,9 +414,8 @@ export function createEsRepositoryContractTests<
 						throw new Error("rollback probe");
 					}),
 				);
-				// The documented retry carve-out: a never-persisted instance has
-				// no row or stream to reload, so the caller re-adds the SAME
-				// instance with its retained pending batch.
+				// An instance that no commit stored has no stream to load, so the
+				// caller can add the same instance again after a rollback.
 				await environment.run(async ({ repository }) => {
 					repository.add(aggregate);
 				});

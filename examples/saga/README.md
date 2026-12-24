@@ -46,6 +46,7 @@ PlaceOrder ──▶ Order.place ──▶ OrderPlaced ─┐
 - **`checkout-participant-commands.ts`** contains the application map from
   private facts to addressed commands. `routeEventsToCommandOutbox` runs this
   map in the process transaction. It does not publish the private facts.
+- **`payment-timeout.ts`** delivers a due payment deadline to the saga.
 - **`saga.spec.ts`**: wiring + tests. Three scenarios:
   1. The happy path confirms the order after payment and shipping.
   2. Payment failure cancels the order and creates no shipment.

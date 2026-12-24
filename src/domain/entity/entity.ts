@@ -250,7 +250,7 @@ export abstract class Entity<TState, TId extends Id<string>>
 	 * This accessor is deliberately protected: returning the generic
 	 * `TState` publicly would expose the aggregate's live object graph and
 	 * let nested mutation bypass behavior, validation, versioning, and
-	 * dirty tracking. Concrete entities should expose business-meaningful queries or
+	 * the events. Concrete entities should expose business-meaningful queries or
 	 * immutable DTOs (`deepFreeze(copyPlainData(this.state))` for a
 	 * plain-data state). Snapshot projection belongs to the persistence
 	 * adapter, which captures the aggregate from outside through those
@@ -570,8 +570,8 @@ export function hasEntityId<
 
 /**
  * Removes an entity with the given ID from the collection. Returns the
- * ORIGINAL array when the id is absent (structural sharing for the
- * reference-based dirty tracking; see `updateEntityById`), otherwise a
+ * ORIGINAL array when the id is absent (structural sharing for
+ * adapter-owned persistence captures; see `updateEntityById`), otherwise a
  * new array without the entity.
  *
  * @param entities - Array of entities

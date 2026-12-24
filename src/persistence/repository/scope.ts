@@ -35,8 +35,8 @@ export interface TransactionalOptions {
  *
  * `TCtx` is the persistence layer's transaction handle: Drizzle's `tx`,
  * Prisma's `tx`, Mongo's session, etc. The scope opens the transaction
- * and passes the handle to `fn`; the use case binds its repositories to
- * that handle (typically by constructing a tx-scoped repo from the ctx).
+ * and passes the handle to `fn`, and the repositories of the transaction use
+ * that handle.
  *
  * No default for `TCtx`: every implementor names their context type
  * explicitly. For genuinely context-free scopes (in-memory tests, naive
@@ -62,23 +62,24 @@ export interface TransactionalOptions {
  * }
  * ```
  *
- * @example Use site: bind repos to the live transaction
+ * @example Use site: a unit of work owns the scope
  * ```typescript
- * await scope.transactional(async (tx) => {
- *   // Construct tx-bound repos from ctx (your factory / DI of choice)
- *   const orderRepository = makeOrderRepository(tx);
+ * const uow = new UnitOfWork({ scope, outbox, repositories: { orders } });
  *
- *   const order = await orderRepository.getById(orderId);
+ * await uow.run(async ({ repositories }) => {
+ *   const order = await repositories.orders.getById(orderId);
  *   order.confirm();
- *   orderRepository.update(order, { expectedVersion: versionAtLoad });
+ *   repositories.orders.update(order, { expectedVersion });
  * });
  * ```
  *
+ * The `UnitOfWork` opens the transaction and gives its handle to the `create`
+ * and `flush` of each repository definition. The scope alone flushes no change
+ * and collects no event.
+ *
  * Repository contracts take no tx handle: it
  * is wired into a concrete repository at construction time, not threaded
- * through every call. Different ORMs have different idioms for that
- * (constructor injection, factory functions, `withTx` chains); pick one
- * and keep it consistent.
+ * through every call.
  *
  * **A rejection after `fn` resolved.** The commit can be durable although
  * the scope rejects, for example when the connection fails after the scope

@@ -299,9 +299,10 @@ match current code.
 
 Use one of these strategies:
 
-- bump `snapshotSchemaVersion` and discard mismatched snapshots
-- implement `migrateSnapshotState(...)` when the old snapshot shape can be
-  upgraded safely
+- raise the `schemaVersion` of the `SnapshotModel` and discard mismatched
+  snapshots
+- add a `migrate` function to the `SnapshotModel` when the old snapshot shape
+  can be upgraded safely
 - rebuild affected snapshots as part of the migration
 
 Do not update event upcasters and forget snapshots. That creates the classic

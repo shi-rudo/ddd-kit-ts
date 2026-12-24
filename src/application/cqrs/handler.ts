@@ -449,7 +449,9 @@ function createCommitRegistry<Evt extends AnyDomainEvent>(
  * through the same observer paths and never changes the committed result.
  *
  * If the transaction rolls back, no acknowledgement occurs: the aggregate
- * keeps its pending events, so the caller can retry or discard the instance.
+ * keeps its pending events. Discard a loaded instance and load it again. An
+ * instance that no commit stored has nothing to load, so the caller can register
+ * the same instance again.
  *
  * Registration captures an exact version and event batch. Re-registering the same
  * aggregate after it changes rejects. `UnitOfWork` additionally seals the
