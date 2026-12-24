@@ -899,7 +899,11 @@ or HTTP `2xx`. The shell timeout bounds how long the dispatcher waits; it cannot
 terminate an arbitrary promise. Ignoring both signal and deadline can overlap a
 late publish with its retry and is not a production-safe adapter. If you
 fire-and-forget and return early, the dispatcher will
-mark the record as dispatched even though the broker may never store it. A
+mark the record as dispatched even though the broker may never store it.
+
+With a tracking outbox, the expiry of the shell timeout (`deliveryTimeoutMs`)
+consumes an attempt, whatever the classifier says. So a record whose delivery
+always reaches that timeout becomes a dead letter at the attempt ceiling. A
 `TimeoutError` that the sink raises before `deliveryTimeoutMs` expires is a
 transient delivery failure by default. It leaves the record pending and
 consumes no attempt. So a record whose delivery fails with such a timeout

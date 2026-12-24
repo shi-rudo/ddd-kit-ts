@@ -1230,6 +1230,10 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
+- The outbox guide, the deadlines guide, and the JSDoc of `classifyFailure`
+  and `deliveryTimeoutMs` give one rule for the expiry of
+  `deliveryTimeoutMs`: it counts an attempt, whatever the classifier says.
+  The behavior did not change.
 
 ## [2.2.0] - 2026-07-04
 

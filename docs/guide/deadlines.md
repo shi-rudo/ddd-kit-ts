@@ -185,8 +185,9 @@ delay applies. `onDeliveryError` then gets the `classifierError` in its
 assessment. A permanent failure has no next delivery, so the delay has no
 effect there.
 
-A transient failure consumes no attempt. So a deadline that fails as transient
-each time stays pending and never reaches the dead letters. If a failure can
+A transient failure consumes no attempt, except when `deliveryTimeoutMs`
+expired. So a deadline that fails as transient each time before that expiry
+stays pending and never reaches the dead letters. If a failure can
 stay with one deadline for good, let `classifyFailure` report it as
 `"permanent"` or `"unknown"`. Return `"permanent"` only for a failure that no
 retry can repair, because the deadline gets no second attempt.
