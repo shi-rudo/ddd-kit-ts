@@ -1298,6 +1298,11 @@ immutable. Run one kit version per process during a cutover.
   the store threw, counted nothing, and the delivery repeated without end. The
   new export `lastErrorText` is the rule for an adapter of your own, and the
   two contract suites check it.
+- A pass of `DeadlineProcessor` ends after the batch in which it reaches 10000
+  failed deadlines, and `drainOnce` returns `"stopped"`. Before, a pass kept
+  the id of each failed deadline until the backlog was empty, so the memory
+  grew without a limit while handlers failed under steady load. No failure
+  backoff follows, and the next pass delivers the deadlines that are still due.
 
 ## [2.2.0] - 2026-07-04
 

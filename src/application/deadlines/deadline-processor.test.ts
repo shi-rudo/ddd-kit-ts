@@ -405,6 +405,62 @@ describe("DeadlineProcessor", () => {
 		expect(outcome).toBe("drained");
 	});
 
+	it("ends a pass after 10000 failed deadlines and delivers the healthy deadline behind them in the next pass", async () => {
+		const store = await seeded([
+			...Array.from({ length: 10_000 }, (_, n) => ({ key: `failing-${n}` })),
+			{ key: "healthy" },
+		]);
+		const handled: string[] = [];
+		const processor = fastProcessor({
+			store,
+			batchSize: 1_000,
+			classifyFailure: () => "permanent",
+			handler: (deadline) => {
+				handled.push(deadline.key);
+				if (deadline.key !== "healthy") throw new Error("invalid payload");
+			},
+		});
+
+		const first = await processor.drainOnce();
+		const handledInFirstPass = [...handled];
+		const second = await processor.drainOnce();
+
+		expect(first).toBe("stopped");
+		expect(handledInFirstPass).toHaveLength(10_000);
+		expect(second).toBe("drained");
+		expect(handled.slice(10_000)).toEqual(["healthy"]);
+		const deadLetters = await store.deadLetters();
+		expect(new Set(deadLetters.map(({ key }) => key)).size).toBe(10_000);
+		expect(deadLetters.every(({ attempts }) => attempts === 1)).toBe(true);
+	});
+
+	it("keeps the poll interval after a pass that ends at its limit of failed deadlines", async () => {
+		const store = await seeded([
+			...Array.from({ length: 10_000 }, (_, n) => ({ key: `failing-${n}` })),
+			{ key: "healthy" },
+		]);
+		let healthyDelivered = false;
+		const processor = fastProcessor({
+			store,
+			batchSize: 1_000,
+			// A failure backoff would keep the healthy deadline waiting.
+			baseDelayMs: 60_000,
+			maxDelayMs: 60_000,
+			classifyFailure: () => "permanent",
+			handler: (deadline) => {
+				if (deadline.key !== "healthy") throw new Error("invalid payload");
+				healthyDelivered = true;
+			},
+		});
+
+		await runUntil(processor, () =>
+			vi.waitFor(() => expect(healthyDelivered).toBe(true), {
+				interval: 1,
+				timeout: 4_000,
+			}),
+		);
+	});
+
 	it("keeps the poll interval for a healthy deadline while another deadline keeps failing as transient", async () => {
 		vi.useFakeTimers();
 		const store = await seeded([{ key: "sick" }]);
