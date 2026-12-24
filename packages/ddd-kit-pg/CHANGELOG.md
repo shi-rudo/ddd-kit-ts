@@ -31,8 +31,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   executor when the transaction ends. Its executor runs statements that start
   together, for example from `Promise.all`, one after another, and `COMMIT` and
   `ROLLBACK` wait for them. The option `isolationLevel` begins each
-  transaction at that level. After a `COMMIT` that PostgreSQL answered with an
-  error, the connection returns to the pool. It sends the `BEGIN` when the
+  transaction at that level. After a `COMMIT` that PostgreSQL answered with the
+  severity `ERROR`, the connection returns to the pool. After a `FATAL`, a
+  `PANIC`, or a translated severity, the scope destroys the connection. It sends the `BEGIN` when the
   callback runs its first statement. On the JavaScript client of `pg`, a first
   statement with values carries the `BEGIN` in the same round trip. For a
   callback that runs no statement, it sends no statement to PostgreSQL. If the

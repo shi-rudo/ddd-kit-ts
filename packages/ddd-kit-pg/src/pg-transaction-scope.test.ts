@@ -537,6 +537,30 @@ describe("PgTransactionScope", () => {
 			expect(pidAfter).toBe(pidOfFailedCommit);
 			await single.teardown();
 		});
+
+		it.each([
+			["returns", "ERROR", "23505", false],
+			["destroys", "FATAL", "57P01", true],
+			["destroys", "PANIC", "XX000", true],
+			["destroys", "FEHLER", "23505", true],
+			["destroys", "ВАЖНО", "57P01", true],
+		] as const)(
+			"%s the connection after the severity %s and rejects with the answer",
+			async (_action, severity, code, destroyed) => {
+				const answer = Object.assign(new Error("the answer"), {
+					code,
+					severity,
+				});
+				const { client, pool } = poolRejecting("COMMIT", answer);
+
+				const failure = await new PgTransactionScope(pool)
+					.transactional((executor) => executor.query("SELECT 1"))
+					.catch((error: unknown) => error);
+
+				expect(failure).toBe(answer);
+				expect(client.release.mock.calls).toEqual([[destroyed]]);
+			},
+		);
 	});
 
 	describe("a COMMIT that PostgreSQL did not answer", () => {
@@ -574,13 +598,20 @@ describe("PgTransactionScope", () => {
 			expect(await counterValue(1)).toBe(1);
 		});
 
-		it("destroys the connection", async () => {
-			const { client, pool } = poolRejecting("COMMIT", lostAnswer);
+		it.each([
+			["closes without a code", lostAnswer],
+			[
+				"is reset",
+				Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+			],
+		])("destroys the connection when the socket %s", async (_loss, loss) => {
+			const { client, pool } = poolRejecting("COMMIT", loss);
 
-			await new PgTransactionScope(pool)
+			const failure = await new PgTransactionScope(pool)
 				.transactional((executor) => executor.query("SELECT 1"))
-				.catch(() => {});
+				.catch((error: unknown) => error);
 
+			expect(failure).toBeInstanceOf(PgCommitOutcomeUnknownError);
 			expect(client.release).toHaveBeenCalledWith(true);
 		});
 	});

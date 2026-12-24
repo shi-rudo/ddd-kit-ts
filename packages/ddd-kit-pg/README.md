@@ -116,6 +116,13 @@ the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
 the answer to the `COMMIT`, for example for a deferred constraint, reaches
 the caller unchanged, and its `commitOutcome` is `"unknown"`.
 
+After such an answer with the severity `ERROR`, the connection returns to the
+pool. A `FATAL` or a `PANIC`, for example from `pg_terminate_backend`, ends the
+session, so the scope destroys the connection. The driver gives only the
+severity in the language of `lc_messages`. If your server translates `ERROR`,
+the scope destroys the connection after each error at the `COMMIT`, and the pool
+opens a new one.
+
 ### A restart of PostgreSQL
 
 `test/postgres-restart.test.ts` kills PostgreSQL during a write and during the

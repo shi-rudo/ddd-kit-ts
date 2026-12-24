@@ -83,9 +83,12 @@ export interface PgTransactionScopeOptions {
  * The scope destroys the connection after a `BEGIN` that PostgreSQL did not
  * confirm, after a failed `ROLLBACK`, and after a `COMMIT` that PostgreSQL did
  * not answer, because its state is then unknown. An answered `COMMIT` ends the
- * transaction, also with an error. After a `BEGIN` without confirmation, each
- * statement of the callback rejects with the failure of the `BEGIN`. A callback
- * that caught that failure and resolves makes the scope reject with it.
+ * transaction, also with an error. After an answer with the severity `ERROR`, the
+ * connection returns to the pool. The scope destroys it after each other
+ * severity, because a `FATAL` or a `PANIC` also ends the session. After a `BEGIN`
+ * without confirmation, each statement of the callback rejects with the failure
+ * of the `BEGIN`. A callback that caught that failure and resolves makes the
+ * scope reject with it.
  *
  * The executor runs statements that start together, for example from
  * `Promise.all`, one after another, in call order. `COMMIT` and `ROLLBACK` wait
@@ -178,9 +181,9 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 				try {
 					await commit(session);
 				} catch (commitFailure) {
-					connectionClean = !(
-						commitFailure instanceof PgCommitOutcomeUnknownError
-					);
+					connectionClean =
+						commitFailure instanceof PgCommitRolledBackError ||
+						isAnswerOfOpenSession(commitFailure);
 					// The last statement ended the session or aborted the transaction,
 					// so this COMMIT cannot commit. The client can report the loss
 					// later than the answer to that statement.
@@ -299,6 +302,16 @@ const SERVER_SHUTDOWN_SQLSTATES: ReadonlySet<string> = new Set([
  */
 function isServerShutdown(error: unknown): boolean {
 	return isErrorResponse(error) && SERVER_SHUTDOWN_SQLSTATES.has(error.code);
+}
+
+/**
+ * Tells if PostgreSQL answered with `failure` and keeps the session open. A
+ * `FATAL` or a `PANIC` is an answer too, but it ends the session. pg gives only
+ * the severity that PostgreSQL translates with `lc_messages`, so a translated
+ * `ERROR` does not count.
+ */
+function isAnswerOfOpenSession(failure: unknown): boolean {
+	return findInCauseChain(failure, isErrorResponse)?.severity === "ERROR";
 }
 
 /** An error response of PostgreSQL. A failure of the socket has no severity. */
