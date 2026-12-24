@@ -1,6 +1,7 @@
 import type { Aggregate } from "../../domain/aggregate/aggregate";
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import type { Id } from "../../domain/identity/id";
+import { boundMember } from "../../internal/member-function";
 import { deepEqual } from "../../internal/structural/deep-equal";
 import {
 	type ChildRowChanges,
@@ -318,11 +319,11 @@ function childTablesInReferenceOrder<TCtx, TName extends string>(
 		const referenceFunctions = referenceFunctionsOf(name, table);
 		return {
 			name,
-			key: table.key as Table["key"],
-			equals: table.equals as Table["equals"],
-			insert: table.insert as Table["insert"],
-			update: table.update as Table["update"],
-			remove: table.remove as Table["remove"],
+			key: boundMember(table, "key") as Table["key"],
+			equals: boundMember(table, "equals") as Table["equals"],
+			insert: boundMember(table, "insert") as Table["insert"],
+			update: boundMember(table, "update") as Table["update"],
+			remove: boundMember(table, "remove") as Table["remove"],
 			references: Object.keys(referenceFunctions)
 				.sort()
 				.map((referencedTable) => ({
@@ -546,7 +547,7 @@ export function relationalPersistence<
 		type ChangeSet = RelationalChangeSet<TRootRow, TChildRows>;
 		type RowChanges = Omit<ChangeSet, "missingReferencedChildRows">;
 
-		const { rows: uncheckedRows } = definition;
+		const uncheckedRows = boundMember(definition, "rows");
 		const tables = childTablesInReferenceOrder<TCtx, keyof TChildRows & string>(
 			definition.children,
 		);
@@ -596,7 +597,9 @@ export function relationalPersistence<
 			({ removalCascade }) => removalCascade === "definition",
 		);
 		const flushRoot = versionedFlush(definition.root);
-		const { remove: rootRemove, lock, currentVersion } = definition.root;
+		const rootRemove = definition.root.remove;
+		const lock = boundMember(definition.root, "lock");
+		const currentVersion = boundMember(definition.root, "currentVersion");
 		const tableThatNeedsLock = tablesWithRemovalByDefinition.at(-1);
 		if (
 			rootRemove !== undefined &&

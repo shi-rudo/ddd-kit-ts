@@ -3,6 +3,7 @@ import {
 	assertNotFromAnotherKitCopy,
 	markKitCopy,
 } from "../../internal/kit-copy";
+import { boundMember } from "../../internal/member-function";
 import { copyPlainData, isDate } from "../../internal/structural/plain-data";
 import { uuidV7 } from "../../internal/uuid-v7";
 import { deepFreeze } from "../value-object/value-object";
@@ -363,8 +364,9 @@ function buildDomainEventFactory(
 	options: DomainEventFactoryOptions,
 	createOperation: string,
 ): DomainEventFactory {
-	const eventIdFactory = options.eventIdFactory ?? defaultEventIdFactory;
-	const clock = options.clock ?? defaultClockFactory;
+	const eventIdFactory =
+		boundMember(options, "eventIdFactory") ?? defaultEventIdFactory;
+	const clock = boundMember(options, "clock") ?? defaultClockFactory;
 	const { source } = options;
 	const create = (<T extends string, P>(
 		type: T | DomainEventDefinition<T>,

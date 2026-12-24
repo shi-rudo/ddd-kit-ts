@@ -4,7 +4,7 @@ import {
 	eventCollectionError,
 } from "../../errors/kit-errors";
 import { computeBackoffDelay } from "../../internal/async/backoff";
-import { RetryingTransactionScope } from "./retrying-scope";
+import { RetryingTransactionScope, type RetryPolicy } from "./retrying-scope";
 import type { TransactionScope } from "./scope";
 
 /** A scope whose callback runs immediately (no real transaction). */
@@ -86,6 +86,88 @@ describe("computeBackoffDelay", () => {
 });
 
 describe("RetryingTransactionScope", () => {
+	describe("a policy that is a class instance", () => {
+		it("classifies an error on that instance", async () => {
+			class NamePolicy implements RetryPolicy {
+				readonly sleep = instantSleep;
+				private readonly retryableNames = new Set(["DriverBusy"]);
+				isRetryable(error: unknown): boolean {
+					return this.retryableNames.has((error as Error).name);
+				}
+			}
+			const inner = flakyScope(2, () =>
+				Object.assign(new Error("busy"), { name: "DriverBusy" }),
+			);
+
+			const result = new RetryingTransactionScope(
+				inner,
+				new NamePolicy(),
+			).transactional(async () => "ok");
+
+			await expect(result).resolves.toBe("ok");
+			expect(inner.attempts).toBe(3);
+		});
+
+		it("reports each retry on that instance", async () => {
+			class CountingPolicy implements RetryPolicy {
+				readonly sleep = instantSleep;
+				readonly retries: number[] = [];
+				onRetry(info: { attempt: number }): void {
+					this.retries.push(info.attempt);
+				}
+			}
+			const policy = new CountingPolicy();
+
+			await new RetryingTransactionScope(
+				flakyScope(2, conflict),
+				policy,
+			).transactional(async () => "ok");
+
+			expect(policy.retries).toEqual([1, 2]);
+		});
+
+		it("waits and draws the jitter on that instance", async () => {
+			class RecordingPolicy implements RetryPolicy {
+				readonly baseDelayMs = 100;
+				readonly waits: number[] = [];
+				private readonly jitter = 0.5;
+				async sleep(ms: number): Promise<void> {
+					this.waits.push(ms);
+				}
+				random(): number {
+					return this.jitter;
+				}
+			}
+			const policy = new RecordingPolicy();
+
+			await new RetryingTransactionScope(
+				flakyScope(2, conflict),
+				policy,
+			).transactional(async () => "ok");
+
+			expect(policy.waits).toEqual([100, 200]);
+		});
+
+		it("does not follow a later reassignment of a policy member", async () => {
+			const retries: number[] = [];
+			const policy: RetryPolicy = {
+				sleep: instantSleep,
+				isRetryable: () => true,
+				onRetry: ({ attempt }) => retries.push(attempt),
+			};
+			const scope = new RetryingTransactionScope(
+				flakyScope(1, conflict),
+				policy,
+			);
+			policy.isRetryable = () => false;
+			policy.onRetry = () => {};
+
+			await expect(scope.transactional(async () => "ok")).resolves.toBe("ok");
+
+			expect(retries).toEqual([1]);
+		});
+	});
+
 	describe("onRetry observer neutralisation", () => {
 		it("a throwing onRetry neither stops retries nor fails the operation", async () => {
 			const inner = flakyScope(1, conflict);

@@ -5,6 +5,7 @@ import {
 	InMemoryCapacityExceededError,
 	idempotencyCompletionWithoutClaimError,
 } from "../../../errors/kit-errors";
+import { boundMember } from "../../../internal/member-function";
 import {
 	assertPositiveSafeInteger,
 	MAX_TIMER_DELAY_MS,
@@ -104,9 +105,10 @@ export class InMemoryLeasedIdempotencyStore<TCtx = unknown>
 	private tokenGeneration = 0;
 
 	constructor(options: InMemoryLeasedIdempotencyStoreOptions = {}) {
-		this.clock = options.clock ?? (() => new Date());
+		this.clock = boundMember(options, "clock") ?? (() => new Date());
 		this.claimTokenFactory =
-			options.claimTokenFactory ?? (() => globalThis.crypto.randomUUID());
+			boundMember(options, "claimTokenFactory") ??
+			(() => globalThis.crypto.randomUUID());
 		this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS;
 		this.renewAfterMs =
 			options.renewAfterMs ?? Math.floor(this.leaseDurationMs / 2);

@@ -3,6 +3,7 @@ import {
 	type AggregateIdentity,
 	encodeAggregateIdentity,
 } from "../../../domain/aggregate/aggregate-identity";
+import { boundMember } from "../../../internal/member-function";
 import { assertPositiveSafeInteger } from "../../../internal/validate";
 import type {
 	InMemoryTransaction,
@@ -74,7 +75,7 @@ export class InMemorySnapshotStore<TState = unknown>
 		}
 		this.maxEntries = options.maxEntries;
 		this.ttlMs = options.ttlMs;
-		this.clock = options.clock ?? (() => new Date());
+		this.clock = boundMember(options, "clock") ?? (() => new Date());
 	}
 
 	/**

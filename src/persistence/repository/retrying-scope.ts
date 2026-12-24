@@ -2,6 +2,7 @@ import { nearestRetryableMarker } from "../../errors/retryable-marker";
 import { abortReason } from "../../internal/async/abort";
 import { computeBackoffDelay } from "../../internal/async/backoff";
 import { sleepRejectingOnAbort } from "../../internal/async/sleep";
+import { boundMember } from "../../internal/member-function";
 import { reportToObserver } from "../../internal/observer";
 import {
 	assertPositiveInteger,
@@ -131,10 +132,11 @@ export class RetryingTransactionScope<TCtx> implements TransactionScope<TCtx> {
 		);
 		assertTimerDelay("RetryingTransactionScope", "maxDelayMs", this.maxDelayMs);
 		this.isRetryable =
-			policy.isRetryable ?? ((error) => nearestRetryableMarker(error) === true);
-		this.sleep = policy.sleep ?? defaultSleep;
-		this.random = policy.random ?? Math.random;
-		this.onRetry = policy.onRetry;
+			boundMember(policy, "isRetryable") ??
+			((error) => nearestRetryableMarker(error) === true);
+		this.sleep = boundMember(policy, "sleep") ?? defaultSleep;
+		this.random = boundMember(policy, "random") ?? Math.random;
+		this.onRetry = boundMember(policy, "onRetry");
 	}
 
 	async transactional<T>(

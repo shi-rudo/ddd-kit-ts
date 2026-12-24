@@ -1,3 +1,4 @@
+import { boundMember } from "../member-function";
 import { assertTimerDelay } from "../validate";
 import { computeBackoffDelay } from "./backoff";
 
@@ -33,11 +34,16 @@ export function createRedeliveryDelay(
 	owner: string,
 	options: RedeliveryDelayOptions,
 ): (earlierFailures: number) => number {
-	return createGrowingDelay(owner, options.redeliveryDelayMs, options.random, {
-		option: "maxRedeliveryDelayMs",
-		given: options.maxRedeliveryDelayMs,
-		defaultMs: DEFAULT_MAX_REDELIVERY_DELAY_MS,
-	});
+	return createGrowingDelay(
+		owner,
+		options.redeliveryDelayMs,
+		boundMember(options, "random"),
+		{
+			option: "maxRedeliveryDelayMs",
+			given: options.maxRedeliveryDelayMs,
+			defaultMs: DEFAULT_MAX_REDELIVERY_DELAY_MS,
+		},
+	);
 }
 
 /**
@@ -66,11 +72,16 @@ export function createTransientRedeliveryDelay(
 	owner: string,
 	options: TransientRedeliveryDelayOptions,
 ): (earlierTransientFailures: number) => number {
-	return createGrowingDelay(owner, options.redeliveryDelayMs, options.random, {
-		option: "maxTransientRedeliveryDelayMs",
-		given: options.maxTransientRedeliveryDelayMs,
-		defaultMs: DEFAULT_MAX_TRANSIENT_REDELIVERY_DELAY_MS,
-	});
+	return createGrowingDelay(
+		owner,
+		options.redeliveryDelayMs,
+		boundMember(options, "random"),
+		{
+			option: "maxTransientRedeliveryDelayMs",
+			given: options.maxTransientRedeliveryDelayMs,
+			defaultMs: DEFAULT_MAX_TRANSIENT_REDELIVERY_DELAY_MS,
+		},
+	);
 }
 
 interface DelayCeiling {

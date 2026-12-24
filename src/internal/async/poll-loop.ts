@@ -1,3 +1,4 @@
+import { boundMember } from "../member-function";
 import { assertPositiveInteger, assertTimerDelay } from "../validate";
 import { computeBackoffDelay } from "./backoff";
 import { joinWithoutBlockingOnAbort } from "./in-flight";
@@ -55,7 +56,7 @@ export abstract class PollLoop {
 		assertTimerDelay(context, "pollIntervalMs", this.pollIntervalMs);
 		assertTimerDelay(context, "baseDelayMs", this.baseDelayMs);
 		assertTimerDelay(context, "maxDelayMs", this.maxDelayMs);
-		this.jitter = options.random ?? Math.random;
+		this.jitter = boundMember(options, "random") ?? Math.random;
 	}
 
 	/**

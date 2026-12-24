@@ -20,6 +20,7 @@ import {
 	type ExecutionContext,
 	runBoundedExecution,
 } from "../../internal/async/execution";
+import { boundMember } from "../../internal/member-function";
 import { reportToObserver } from "../../internal/observer";
 import { assertTimerDelay } from "../../internal/validate";
 import type {
@@ -490,6 +491,35 @@ export async function withCommit<Evt extends AnyDomainEvent, R, TCtx>(
 	);
 }
 
+/**
+ * The members of `deps` as an object literal that a caller can spread. `deps`
+ * can be a class instance: a spread of it loses its methods, and a copied
+ * observer loses its `this`. The return type names each member, so a new
+ * member that this function does not copy fails the build.
+ */
+export function copyCommitDeps<Evt extends AnyDomainEvent, TCtx>(
+	deps: WithCommitDeps<Evt, TCtx>,
+): {
+	[K in keyof Required<WithCommitDeps<Evt, TCtx>>]: WithCommitDeps<
+		Evt,
+		TCtx
+	>[K];
+} {
+	return {
+		outbox: deps.outbox,
+		bus: deps.bus,
+		scope: deps.scope,
+		publishChain: deps.publishChain,
+		onPublishError: boundMember(deps, "onPublishError"),
+		onPersisted: boundMember(deps, "onPersisted"),
+		onPersistError: boundMember(deps, "onPersistError"),
+		postCommitTimeoutMs: deps.postCommitTimeoutMs,
+		signal: deps.signal,
+		eventStampFactory: deps.eventStampFactory,
+		stampOptions: deps.stampOptions,
+	};
+}
+
 /** A work result that also carries the check of its own attempt. */
 export interface CheckedWorkResult<R> {
 	readonly result: R;
@@ -706,7 +736,7 @@ export async function withCheckedCommit<Evt extends AnyDomainEvent, R, TCtx>(
 	// observer receives the version captured before any observer ran, so an
 	// earlier callback cannot rewrite a later callback's commit receipt.
 	const postCommitDeadlineAt = Date.now() + postCommitTimeoutMs;
-	const onPersisted = deps.onPersisted;
+	const onPersisted = boundMember(deps, "onPersisted");
 	if (onPersisted) {
 		for (const { aggregate, version } of persistedObservations) {
 			try {

@@ -1,5 +1,6 @@
 import type { AnyDomainEvent } from "../../domain/event/domain-event";
 import { missingHandlerError } from "../../errors/kit-errors";
+import { boundMember } from "../../internal/member-function";
 import type { Projection } from "./ports";
 
 /**
@@ -72,10 +73,10 @@ export function projectionFromHandlers<Evt extends AnyDomainEvent, TCtx>(
 ): Projection<Evt, TCtx> {
 	return {
 		name: options.name,
-		truncate: options.truncate,
+		truncate: boundMember(options, "truncate"),
 		apply: async (ctx, event) => {
 			const entry = Object.hasOwn(options.handlers, event.type)
-				? (options.handlers[event.type as Evt["type"]] as
+				? (boundMember(options.handlers, event.type as Evt["type"]) as
 						| RuntimeProjectionHandlerEntry<TCtx, Evt>
 						| undefined)
 				: undefined;

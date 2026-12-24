@@ -8,6 +8,7 @@ import { MAX_TIMER_DELAY_MS } from "../../internal/validate";
 import type { TransactionScope } from "../../persistence/repository/scope";
 import {
 	type CommitRegistration,
+	copyCommitDeps,
 	type WithCommitDeps,
 	withCommit,
 } from "../cqrs/handler";
@@ -705,7 +706,7 @@ export async function withIdempotentCommit<Evt extends AnyDomainEvent, R, TCtx>(
 ): Promise<IdempotentCommitResult<R>> {
 	const steps = idempotentCommitSteps(deps, request);
 	const outcome = await withCommit<Evt, IdempotentCommitResult<R>, TCtx>(
-		{ ...deps, scope: steps.scope },
+		{ ...copyCommitDeps(deps), scope: steps.scope },
 		async (ctx, registration) => {
 			const claim = await steps.claim(ctx);
 			if (claim.status === "completed") {

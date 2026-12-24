@@ -14,6 +14,7 @@ import {
 	type DeliveryFailureAssessment,
 	type DeliveryFailureClassifier,
 } from "../../internal/delivery-failure";
+import { boundMember } from "../../internal/member-function";
 import {
 	captureObserverFunctions,
 	reportToObserver,
@@ -243,9 +244,9 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		);
 		assertPollSurface(options.store);
 		this.store = options.store;
-		this.handler = options.handler;
-		this.classifyFailure = options.classifyFailure;
-		this.clock = options.clock ?? (() => new Date());
+		this.handler = boundMember(options, "handler");
+		this.classifyFailure = boundMember(options, "classifyFailure");
+		this.clock = boundMember(options, "clock") ?? (() => new Date());
 		this.deliveryTimeoutMs =
 			options.deliveryTimeoutMs ?? DEFAULT_EXECUTION_TIMEOUT_MS;
 		this.storageTimeoutMs =
