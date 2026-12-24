@@ -197,11 +197,12 @@ already uses lowers that number. A fixed limit therefore fails the same way on
 every runtime. The copy and the JSON rule name the path in the error. The log
 of `@shirudo/base-error` keeps the same depth.
 
-The limit counts from the root of the data. An event payload and its metadata
-can each have 100 levels, as the props of a value object can. The event around
-them does not count. A `Date` is a leaf and adds no level. An integration
-message counts from its envelope, because the complete message is the JSON
-value. Its payload can therefore have 99 levels.
+The limit counts from the root of the data. An event payload, its metadata, and
+a snapshot state can each have 100 levels, as the props of a value object can.
+The event or the snapshot around them does not count. A `Date` is a leaf and
+adds no level. For a message, the root is the JSON value that the kit checks:
+the envelope of an integration message, and the command in a command message.
+The payload of each can therefore have 99 levels.
 
 ## Identity ids are branded strings, generated app-side
 

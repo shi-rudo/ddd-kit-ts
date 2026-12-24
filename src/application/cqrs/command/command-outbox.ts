@@ -220,7 +220,9 @@ function toDurableCommand<C extends PublishedCommand>(
 	assertOptionalNonBlank("correlationId", correlationId);
 	assertOptionalNonBlank("conversationId", conversationId);
 
-	const command = JSON.parse(JSON.stringify(sourceCommand)) as C;
+	// Frozen from its own root, as assertPublishedCommand counts the levels, so
+	// a command that passes the check cannot exceed the limit of the freeze.
+	const command = deepFreeze(JSON.parse(JSON.stringify(sourceCommand)) as C);
 	return deepFreeze({
 		messageId: `${event.eventId}:command:${index}`,
 		recordedAt: event.occurredAt.toISOString(),

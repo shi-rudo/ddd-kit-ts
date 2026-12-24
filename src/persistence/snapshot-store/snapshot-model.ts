@@ -108,9 +108,12 @@ export function captureAggregateSnapshot<
 ): AggregateSnapshot<TSnapshotState> {
 	assertSnapshotModel(model);
 	const recordedAt = copySnapshotAt(snapshotAt);
-	const state = copyPlainData(model.capture(aggregate), {
-		subject: "captureAggregateSnapshot: state",
-	});
+	// Frozen from its own root, so the nesting limit does not count the envelope.
+	const state = deepFreeze(
+		copyPlainData(model.capture(aggregate), {
+			subject: "captureAggregateSnapshot: state",
+		}),
+	);
 	return deepFreeze({
 		state,
 		version: aggregate.version,

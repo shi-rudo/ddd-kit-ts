@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
 	type AnyDomainEvent,
+	captureAggregateSnapshot,
 	createDomainEvent,
 	createDomainEventFactory,
 	createIntegrationMessage,
@@ -10,6 +11,8 @@ import {
 	type EventMetadata,
 	type Id,
 	type JsonObject,
+	type PublishedCommand,
+	routeEventsToCommandOutbox,
 	StateStoredAggregate,
 	type UnstampedDomainEvent,
 	valueObject,
@@ -19,7 +22,9 @@ import { stampDomainEvent } from "../../src/domain/event/domain-event";
 import {
 	createReplayableStreamPages,
 	InMemoryEventStore,
+	InMemorySnapshotStore,
 } from "../../src/testing";
+import { recordingCommandOutbox } from "../../src/testing/recording-command-outbox";
 
 type Nested = { readonly [key: string]: unknown };
 type NoteWritten = DomainEvent<"NoteWritten", Nested>;
@@ -64,6 +69,18 @@ const NoteDefined = defineDomainEvent("NoteDefined", { payload: anySchema });
 const stream = { aggregateType: "Note", aggregateId: "note-1" };
 const stampFacts = { eventId: "e-1", occurredAt: new Date(0) };
 
+const snapshotOf = (state: Nested) =>
+	captureAggregateSnapshot(
+		{
+			aggregateType: "Note",
+			schemaVersion: 1,
+			capture: () => state,
+			reconstitute: () => new Note(),
+		},
+		new Note(),
+		new Date(0),
+	);
+
 const owners: ReadonlyArray<
 	[name: string, own: (value: Nested) => unknown, subject: string]
 > = [
@@ -105,6 +122,11 @@ const owners: ReadonlyArray<
 			stampDomainEvent(new Note().decide({}), { ...stampFacts, metadata })
 				.metadata,
 		"stampDomainEvent: metadata",
+	],
+	[
+		"the state of captureAggregateSnapshot",
+		(state) => snapshotOf(state).state,
+		"captureAggregateSnapshot: state",
 	],
 ];
 
@@ -202,5 +224,69 @@ describe("the nesting limit of an integration message", () => {
 				message: expect.stringContaining(`$.payload${".c".repeat(99)}`),
 			}),
 		);
+	});
+});
+
+describe("a snapshot whose state has 100 levels", () => {
+	it("passes through the in-memory snapshot store", async () => {
+		const store = new InMemorySnapshotStore<Nested>();
+		const snapshot = snapshotOf(nestedRecords(100, new Date(0)));
+
+		await store.save(stream, snapshot);
+
+		expect(await store.load(stream)).toEqual(snapshot);
+	});
+
+	it("is frozen with its envelope and its time", () => {
+		const snapshot = snapshotOf(nestedRecords(100));
+
+		expect(containersOf(snapshot).every(Object.isFrozen)).toBe(true);
+		expect(() => snapshot.snapshotAt.setTime(1)).toThrow(TypeError);
+	});
+});
+
+describe("the nesting limit of a command message", () => {
+	const routeCommandWith = async (payloadLevels: number) => {
+		const outbox = recordingCommandOutbox<PublishedCommand>();
+		const writer = routeEventsToCommandOutbox(outbox, () => [
+			{
+				destination: "notes.commands",
+				command: {
+					type: "ArchiveNote",
+					version: 1,
+					payload: nestedRecords(payloadLevels) as JsonObject,
+				},
+			},
+		]);
+		await writer.add(
+			[
+				{
+					event: createDomainEvent("NoteWritten", {}, stream),
+					source: stream,
+					position: { aggregateVersion: 1, commitSequence: 0, commitSize: 1 },
+				},
+			],
+			undefined,
+		);
+		return outbox.added.flat();
+	};
+
+	it.each([98, 99])(
+		"accepts and freezes a payload of %i levels",
+		async (levels) => {
+			const commits = await routeCommandWith(levels);
+
+			expect(commits[0]?.messages[0]?.command.payload).toEqual(
+				nestedRecords(levels),
+			);
+			expect(containersOf(commits[0]).every(Object.isFrozen)).toBe(true);
+		},
+	);
+
+	it("counts the command as the first level", async () => {
+		await expect(routeCommandWith(100)).rejects.toMatchObject({
+			code: "INVALID_COMMAND_MESSAGE",
+			message: expect.stringContaining(`$.command.payload${".c".repeat(99)}`),
+		});
 	});
 });

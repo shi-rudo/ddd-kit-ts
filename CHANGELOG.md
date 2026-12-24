@@ -1230,9 +1230,10 @@ immutable. Run one kit version per process during a cutover.
   transaction. The repository contract suites reject that adapter. The two
   texts now state one rule: the version read must read the current row, for
   example with a locking read.
-- An event payload and its metadata can have 100 levels of nesting, as the
-  props of a value object can. Before, the freeze counted the event as one
-  more level, so exactly 100 levels failed with an error that named no path.
+- An event payload, its metadata, a snapshot state, and a published command
+  can have 100 levels of nesting, as the props of a value object can. Before,
+  the freeze counted the envelope around the data as one more level, so
+  exactly 100 levels failed with an error that named no path.
   `InMemoryEventStore` and `createReplayableStreamPages` accept each such
   event. A `Date` is a leaf and adds no level in `deepFreeze` and `deepEqual`.
 
