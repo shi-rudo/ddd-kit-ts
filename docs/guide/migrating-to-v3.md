@@ -2288,3 +2288,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   is a visible skip until the harness provides
   `createAggregateWithBusinessKeyOf`. A test that expects no skips must
   change.
+- A pass of `OutboxDispatcher` remembers at most 128 times `batchSize`
+  acknowledged records. Before, it remembered all of them. If your adapter
+  returns a single record more than 64 batches after its acknowledgement, the
+  pass can deliver the record again without an
+  `AcknowledgedRecordPendingError`. Check that no poll of your adapter returns
+  a record after `markDispatched` resolved.

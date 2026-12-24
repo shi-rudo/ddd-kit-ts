@@ -665,6 +665,8 @@ export class InvalidIntegrationMessageError extends InfrastructureError<"INVALID
  * same dispatch pass already acknowledged with `markDispatched`. The
  * acknowledgement did not take effect, or the read lags behind it. The pass
  * ends and backs off instead of delivering the record again in a hot loop.
+ * The pass remembers a bounded number of acknowledged records, so a record
+ * that comes back much later can be delivered again without this error.
  */
 export class AcknowledgedRecordPendingError extends InfrastructureError<"ACKNOWLEDGED_RECORD_PENDING"> {
 	constructor(public readonly dispatchId: string) {

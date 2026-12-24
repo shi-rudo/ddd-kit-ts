@@ -1242,6 +1242,15 @@ immutable. Run one kit version per process during a cutover.
   become `DuplicateAggregateError`. The harness provides
   `createAggregateWithBusinessKeyOf` for it. Without it, the test is a visible
   skip.
+- A pass of `OutboxDispatcher` remembers a limited number of acknowledged
+  dispatch ids: at most 128 times `batchSize`. Before, it kept the id of each
+  record that it delivered, so the memory grew until the first empty poll. A
+  record that comes back in one of the next 64 batches still ends the pass
+  with `AcknowledgedRecordPendingError`, and so does an outbox that returns
+  the same records in a longer loop. A single record that comes back later
+  can be delivered again without the error. The JSDoc of
+  `Outbox.markDispatched` states the rule for the adapter: no poll returns a
+  record after its acknowledgement.
 
 ## [2.2.0] - 2026-07-04
 

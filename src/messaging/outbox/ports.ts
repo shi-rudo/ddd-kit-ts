@@ -207,7 +207,13 @@ export interface Outbox<Evt extends AnyDomainEvent, TCtx = unknown>
 
 	/**
 	 * Marks the given dispatch records as delivered so subsequent
-	 * `getPending` calls don't return them. Must be idempotent on
+	 * `getPending` calls don't return them. After this call resolves, no
+	 * poll returns one of the records again, at any later time: not after the
+	 * end of a claim or of a redelivery delay, and not from a replica that
+	 * lags behind. The bundled dispatcher ends its pass with an
+	 * `AcknowledgedRecordPendingError` when it sees such a record. It
+	 * remembers a bounded number of acknowledged records, so it does not see
+	 * each one. Must be idempotent on
 	 * already-marked ids, including a late completion after the caller's
 	 * storage deadline. The bundled dispatcher always supplies `context`.
 	 */

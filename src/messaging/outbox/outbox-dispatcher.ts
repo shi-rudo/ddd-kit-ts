@@ -29,6 +29,10 @@ import {
 import { assertTimerDelay } from "../../internal/validate";
 import type { EventBus } from "../event-bus/ports";
 import {
+	type AcknowledgedIds,
+	createAcknowledgedIds,
+} from "./acknowledged-ids";
+import {
 	type DeadLetterRecord,
 	type DispatchTrackingOutbox,
 	isDispatchTrackingOutbox,
@@ -466,7 +470,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 */
 	protected async pass(signal?: AbortSignal): Promise<"drained" | "stopped"> {
 		const pass: DispatchPass = {
-			acknowledged: new Set(),
+			acknowledged: createAcknowledgedIds(this.batchSize),
 			deliveryFailed: false,
 			failuresInARow: 0,
 		};
@@ -777,8 +781,7 @@ function trackingViewOf<Evt extends AnyDomainEvent>(
 
 /** The state of one pass of the dispatcher. */
 interface DispatchPass {
-	/** The ids of the records that the pass acked. */
-	readonly acknowledged: Set<string>;
+	readonly acknowledged: AcknowledgedIds;
 	/** Whether a delivery failed in the pass. */
 	deliveryFailed: boolean;
 	/** The failed deliveries after the last delivery of the pass. */

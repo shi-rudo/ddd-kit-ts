@@ -646,6 +646,99 @@ describe("OutboxDispatcher", () => {
 		expect(String(pollErrors[0])).toContain("evt-1");
 	});
 
+	it("remembers at most 64 batches of acknowledged records after a long pass", async () => {
+		const batchSize = 4;
+		const total = 64 * 64 * batchSize;
+		let returned = 0;
+		const recordOf = (n: number): OutboxRecord<TestEvent> => ({
+			...makeCommitted(n),
+			dispatchId: `rec-${n}`,
+		});
+		const range = (first: number, count: number) =>
+			Array.from({ length: count }, (_, index) => recordOf(first + index));
+		const outbox: Outbox<TestEvent> = {
+			add: async () => {},
+			endEventSources: async () => {},
+			getPending: async (limit = 0) => {
+				// After the last fresh record, every acknowledged record comes back.
+				// The dispatcher reports the first one that it remembers.
+				if (returned === total) return range(1, total);
+				const page = range(returned + 1, limit);
+				returned += limit;
+				return page;
+			},
+			markDispatched: async () => {},
+		};
+		const pollErrors: unknown[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			batchSize,
+			sink: { publish: async () => {} },
+			observers: { onPollError: (error) => pollErrors.push(error) },
+		});
+
+		const outcome = await dispatcher.drainOnce();
+
+		expect(outcome).toBe("stopped");
+		expect(pollErrors).toMatchObject([
+			{
+				code: "ACKNOWLEDGED_RECORD_PENDING",
+				dispatchId: `rec-${total - 64 * batchSize + 1}`,
+			},
+		]);
+	});
+
+	it.each([
+		{ loopStartsAt: 0, loopLength: 1 },
+		{ loopStartsAt: 0, loopLength: 1000 },
+		{ loopStartsAt: 700, loopLength: 1000 },
+	])(
+		"ends the pass when acknowledged records come back in a loop of $loopLength records after $loopStartsAt records",
+		async ({ loopStartsAt, loopLength }) => {
+			const batchSize = 2;
+			const publishLimit = 10_000;
+			let returned = 0;
+			const outbox: Outbox<TestEvent> = {
+				add: async () => {},
+				endEventSources: async () => {},
+				// A lease hides each record until the loop comes back to it, and the
+				// acknowledgement has no effect.
+				getPending: async (limit = 0) => {
+					if (returned >= publishLimit) return [];
+					return Array.from({ length: Math.min(limit, loopLength) }, () => {
+						const n =
+							returned < loopStartsAt
+								? returned
+								: loopStartsAt + ((returned - loopStartsAt) % loopLength);
+						returned += 1;
+						return { ...makeCommitted(n), dispatchId: `rec-${n}` };
+					});
+				},
+				markDispatched: async () => {},
+			};
+			let publishes = 0;
+			const pollErrors: unknown[] = [];
+			const dispatcher = fastDispatcher({
+				outbox,
+				batchSize,
+				sink: {
+					publish: async () => {
+						publishes += 1;
+					},
+				},
+				observers: { onPollError: (error) => pollErrors.push(error) },
+			});
+
+			const outcome = await dispatcher.drainOnce();
+
+			expect(outcome).toBe("stopped");
+			expect(pollErrors).toMatchObject([
+				{ code: "ACKNOWLEDGED_RECORD_PENDING" },
+			]);
+			expect(publishes).toBeLessThanOrEqual(3 * (loopStartsAt + loopLength));
+		},
+	);
+
 	it("counts an attempt when the timer of the sink ends at the delivery deadline before the timer of the dispatcher", async () => {
 		vi.useFakeTimers();
 		const outbox = new InMemoryOutbox<TestEvent>({ maxDeliveryAttempts: 1 });

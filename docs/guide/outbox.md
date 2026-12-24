@@ -564,6 +564,12 @@ The dispatcher has a narrow contract:
   already acknowledged. `onPollError` then receives
   `AcknowledgedRecordPendingError`, and the loop backs off. The cause is an
   acknowledgement that did not take effect, or a read that lags behind it.
+  After `markDispatched` resolves, a correct adapter never returns the record
+  again. The memory of a pass has a limit: it keeps the ids of the last 64
+  batches, and of 64 batches from an earlier part of the pass. So a pass
+  ends when the outbox returns all its records again and again, also if the
+  loop is long. A single record that comes back after more than 64 batches
+  can be delivered again without this error.
 - It ends a pass when `getPending` returns a record without a valid source.
   It delivers no record of that batch. `onPollError` then receives a
   `TypeError`, and the loop backs off.
