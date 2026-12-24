@@ -188,6 +188,34 @@ describe("PgTransactionScope when the socket fails", () => {
 				await expectNextBorrowerToCommit(durable);
 			},
 		);
+
+		it("gives a waiting borrower a new connection when PostgreSQL answers with the end of the session", async () => {
+			const commitSent = proxy.discardNextRequest("COMMIT");
+			let backendPid: unknown;
+			const failure = rejectionOf(
+				scope.transactional(async (executor) => {
+					await increment(executor);
+					const { rows } = await executor.query(
+						"SELECT pg_backend_pid() AS pid",
+					);
+					backendPid = rows[0]?.pid;
+				}),
+			);
+			await commitSent;
+			const waitingBorrower = scope.transactional(increment);
+
+			await database.pool.query("SELECT pg_terminate_backend($1)", [
+				backendPid,
+			]);
+
+			expect(await failure).toMatchObject({
+				code: "57P01",
+				severity: "FATAL",
+			});
+			await waitingBorrower;
+			expect(await durableValue()).toBe(1);
+			expect(unhandledErrors).toEqual([]);
+		});
 	});
 
 	describe("at the ROLLBACK", () => {
