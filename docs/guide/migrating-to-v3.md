@@ -2271,3 +2271,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `createIntegrationMessage` that can give a blank relationship id, and omit
   the id there. A consumer rejects such a message that is already in the
   broker, so drain the queue first if a producer sent blank ids.
+- A pass of `OutboxDispatcher` remembers at most 128 times `batchSize`
+  acknowledged records. Before, it remembered all of them. If your adapter
+  returns a single record more than 64 batches after its acknowledgement, the
+  pass can deliver the record again without an
+  `AcknowledgedRecordPendingError`. Check that no poll of your adapter returns
+  a record after `markDispatched` resolved.
