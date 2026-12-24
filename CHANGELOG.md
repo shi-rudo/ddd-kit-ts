@@ -1273,6 +1273,10 @@ immutable. Run one kit version per process during a cutover.
   id. Before, the collection could end with two entities that share one id.
   Both throw `DUPLICATE_ENTITY_ID` when more than one entity has the id.
   Before, they changed each of these entities.
+- The command outbox rejects a command `version` that is no safe integer, and
+  `Projector` rejects a position or a stored checkpoint with such a number.
+  Before, both accepted a value such as `2 ** 53`, although a comparison with
+  the next integer is not exact there.
 
 ## [2.2.0] - 2026-07-04
 
