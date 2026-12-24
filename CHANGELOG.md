@@ -1262,6 +1262,12 @@ immutable. Run one kit version per process during a cutover.
   recipe now reconstitutes the snapshot first and reads the events after
   `restored.version`. The guide shows the tested code of
   `examples/snapshot-loading`.
+- An event payload, its metadata, a snapshot state, and a published command
+  can have 100 levels of nesting, as the props of a value object can. Before,
+  the freeze counted the envelope around the data as one more level, so
+  exactly 100 levels failed with an error that named no path.
+  `InMemoryEventStore` and `createReplayableStreamPages` accept each such
+  event. A `Date` is a leaf and adds no level in `deepFreeze` and `deepEqual`.
 
 ## [2.2.0] - 2026-07-04
 

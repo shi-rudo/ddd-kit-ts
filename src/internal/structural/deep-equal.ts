@@ -1,5 +1,6 @@
 import { isBuiltInObject, isOpaqueExoticTag } from "./is-built-in";
 import { MAX_NESTING_DEPTH } from "./nesting-depth";
+import { isDate } from "./plain-data";
 
 const objProto = Object.prototype;
 const objToString = objProto.toString;
@@ -88,7 +89,7 @@ function deepEqualInner(
 
 	const objA = a as object;
 	const objB = b as object;
-	if (depth >= MAX_NESTING_DEPTH) {
+	if (depth >= MAX_NESTING_DEPTH && !(isDate(objA) && isDate(objB))) {
 		throw new TypeError(
 			`deepEqual: the values are nested deeper than ${MAX_NESTING_DEPTH} levels`,
 		);
