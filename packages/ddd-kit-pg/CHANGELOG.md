@@ -123,7 +123,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   statement takes the checkpoint locks of a batch, in an order that cannot
   deadlock. `PgDeadlineStore` rejects a `dueAt` or an `until`, and
   `PgSnapshotStore` a `snapshotAt`, that is not a valid `Date` with a `TypeError`
-  that names the field. A deadline failure whose message holds a NUL byte still counts as
+  that names the field. A deadline failure whose message holds a NUL byte still
+  counts as
   an attempt. A postponed deadline rejoins the poll order at the end of its
   postponement. One partial index serves the poll, also when many deadlines are
   postponed. The column `postponements` counts the postponements of a

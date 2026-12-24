@@ -465,9 +465,9 @@ branches:
 - An existing stream whose window lies outside it returns
   `reachable: false` with the actual head as `lastVersion`. The window lies
   outside when the cursor lies beyond the target version, or when
-  `toVersion` lies beyond the head. The `reason` is then `outside_stream`. `pinTargetVersion` makes this decision;
-  the [point-in-time read](#point-in-time-reconstruction) shows why it never
-  clamps.
+  `toVersion` lies beyond the head. The `reason` is then `outside_stream`.
+  `pinTargetVersion` makes this decision; the
+  [point-in-time read](#point-in-time-reconstruction) shows why it never clamps.
   A read that continues a snapshot also passes `fromEventId`. If another
   event stands at the cursor, the `reason` is `diverged`: see
   [A snapshot of a diverged history](#a-snapshot-of-a-diverged-history).
@@ -709,8 +709,7 @@ stream was removed and created again (see
 [Domain deletion versus physical removal](./repository.md#domain-deletion-versus-physical-removal)),
 or a backup restored one store and not the other. `readStreamPages` reports
 that window as `reachable: false`, so the check runs before the replay. It
-reports a diverged snapshot in the same way. A
-`ReplayRejectedError` (`Err`) means that the stream after the snapshot holds
+reports a diverged snapshot in the same way. A `ReplayRejectedError` (`Err`) means that the stream after the snapshot holds
 a row the aggregate cannot replay. Two coded errors mean the same:
 `SnapshotSchemaMismatchError` and `SnapshotCorruptedError`, both from the
 reconstitution. None of these paths can return the partially reconstituted
