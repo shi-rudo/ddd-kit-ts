@@ -871,3 +871,73 @@ describe("collection helpers preserve reference identity when nothing changed", 
 		expect(removeEntityById(source, "i-1" as ItemId)).toHaveLength(1);
 	});
 });
+
+describe("collection helpers keep one entity per id", () => {
+	type Item = Identifiable<ItemId> & { qty: number };
+	const a = "a" as ItemId;
+	const b = "b" as ItemId;
+	const items = (): Item[] => [
+		{ id: a, qty: 1 },
+		{ id: b, qty: 2 },
+	];
+	const withDuplicate = (): Item[] => [...items(), { id: a, qty: 3 }];
+
+	const idMismatch = (operation: string) =>
+		expect.objectContaining({
+			name: "ENTITY_ID_MISMATCH",
+			code: "ENTITY_ID_MISMATCH",
+			category: "WIRING",
+			message: expect.stringMatching(new RegExp(`^${operation}: .*"a".*"b"`)),
+			details: { operation, expectedId: a, actualId: b },
+		});
+	const duplicateId = (operation: string) =>
+		expect.objectContaining({
+			name: "DUPLICATE_ENTITY_ID",
+			code: "DUPLICATE_ENTITY_ID",
+			category: "WIRING",
+			message: expect.stringContaining(`${operation}: `),
+			details: { operation, entityId: a },
+		});
+
+	it("replaceEntityById rejects a replacement with another id", () => {
+		expect(() => replaceEntityById(items(), a, { id: b, qty: 9 })).toThrow(
+			idMismatch("replaceEntityById"),
+		);
+	});
+
+	it("replaceEntityById rejects a replacement with another id when no entity has the id", () => {
+		expect(() => replaceEntityById([], a, { id: b, qty: 9 })).toThrow(
+			idMismatch("replaceEntityById"),
+		);
+	});
+
+	it("updateEntityById rejects an updater result with another id", () => {
+		expect(() =>
+			updateEntityById(items(), a, (item) => ({ ...item, id: b })),
+		).toThrow(idMismatch("updateEntityById"));
+	});
+
+	it("updateEntityById rejects an updater that changes the id in place", () => {
+		expect(() =>
+			updateEntityById(items(), a, (item) => Object.assign(item, { id: b })),
+		).toThrow(idMismatch("updateEntityById"));
+	});
+
+	it("replaceEntityById rejects a collection that holds the id twice", () => {
+		expect(() =>
+			replaceEntityById(withDuplicate(), a, { id: a, qty: 9 }),
+		).toThrow(duplicateId("replaceEntityById"));
+	});
+
+	it("updateEntityById rejects a collection that holds the id twice, before it calls the updater", () => {
+		let calls = 0;
+
+		expect(() =>
+			updateEntityById(withDuplicate(), a, (item) => {
+				calls += 1;
+				return item;
+			}),
+		).toThrow(duplicateId("updateEntityById"));
+		expect(calls).toBe(0);
+	});
+});

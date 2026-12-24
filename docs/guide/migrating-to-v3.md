@@ -2271,3 +2271,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `createIntegrationMessage` that can give a blank relationship id, and omit
   the id there. A consumer rejects such a message that is already in the
   broker, so drain the queue first if a producer sent blank ids.
+- `updateEntityById` and `replaceEntityById` throw `ENTITY_ID_MISMATCH` when
+  the new entity has another id, and `DUPLICATE_ENTITY_ID` when more than one
+  entity has the id. Before, they returned the changed collection. Search for
+  an updater that spreads input data over the entity, and leave out the `id`
+  of that data.

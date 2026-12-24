@@ -27,9 +27,11 @@ import {
 	type DuplicateEventIdErrorOptions,
 	directEventRecordingError,
 	directStateMutationError,
+	duplicateEntityIdError,
 	duplicateKitCopyError,
 	ExpectedVersionMismatchError,
 	type ExpectedVersionMismatchErrorOptions,
+	entityIdMismatchError,
 	errorMapperFailedError,
 	eventCollectionError,
 	ForeignEventError,
@@ -217,6 +219,27 @@ const concreteCases: ReadonlyArray<{
 				identity: { aggregateType: "Order", aggregateId: "order-1" },
 			}),
 		code: "DIRECT_STATE_MUTATION",
+		category: "WIRING",
+		retryable: false,
+	},
+	{
+		error: () =>
+			entityIdMismatchError({
+				operation: "replaceEntityById",
+				expectedId: "item-1",
+				actualId: "item-2",
+			}),
+		code: "ENTITY_ID_MISMATCH",
+		category: "WIRING",
+		retryable: false,
+	},
+	{
+		error: () =>
+			duplicateEntityIdError({
+				operation: "replaceEntityById",
+				entityId: "item-1",
+			}),
+		code: "DUPLICATE_ENTITY_ID",
 		category: "WIRING",
 		retryable: false,
 	},
@@ -740,6 +763,8 @@ describe("KitErrorCode stays in sync with the classes", () => {
 			AssertKitCode<KitWiringError<"DUPLICATE_KIT_COPY">["code"]>,
 			AssertKitCode<KitWiringError<"CHILD_ROW_COUNT_MISMATCH">["code"]>,
 			AssertKitCode<KitWiringError<"DUPLICATE_CHILD_ROW_KEY">["code"]>,
+			AssertKitCode<KitWiringError<"DUPLICATE_ENTITY_ID">["code"]>,
+			AssertKitCode<KitWiringError<"ENTITY_ID_MISMATCH">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_CHILD_ROW_KEY">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_RELATIONAL_CHANGE_SET">["code"]>,
 			AssertKitCode<KitWiringError<"INVALID_RELATIONAL_ROWS">["code"]>,

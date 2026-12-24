@@ -155,9 +155,11 @@ export type KitWiringErrorCode =
 	| "DIRECT_EVENT_RECORDING"
 	| "DIRECT_STATE_MUTATION"
 	| "DUPLICATE_CHILD_ROW_KEY"
+	| "DUPLICATE_ENTITY_ID"
 	| "DUPLICATE_EVENT_ID"
 	| "DUPLICATE_HANDLER_REGISTRATION"
 	| "DUPLICATE_KIT_COPY"
+	| "ENTITY_ID_MISMATCH"
 	| "ERROR_MAPPER_FAILED"
 	| "EVENT_BUS_CLOSED"
 	| "EVENT_COLLECTION_FAILED"
@@ -743,6 +745,45 @@ export function missingEntityIdError(
 	return new KitWiringError({
 		code: "MISSING_ENTITY_ID",
 		message: `Entity ID must be a non-blank string; received ${describeRejectedId(received)}.`,
+	});
+}
+
+/**
+ * Thrown by `replaceEntityById` and `updateEntityById` when the new entity
+ * has another id than the entity that it replaces. The collection would lose
+ * one entity and could hold another id twice.
+ */
+export function entityIdMismatchError(options: {
+	readonly operation: string;
+	readonly expectedId: unknown;
+	readonly actualId: unknown;
+}): KitWiringError<"ENTITY_ID_MISMATCH"> {
+	return new KitWiringError({
+		code: "ENTITY_ID_MISMATCH",
+		message:
+			`${options.operation}: the new entity for the id ` +
+			`${describeRejectedId(options.expectedId)} has the id ` +
+			`${describeRejectedId(options.actualId)}. Keep the id of the entity. ` +
+			"To exchange one entity for another, remove the old one and add the new one.",
+		details: { ...options },
+	});
+}
+
+/**
+ * Thrown by `replaceEntityById` and `updateEntityById` when more than one
+ * entity of the collection has the id, so the id names no single entity.
+ */
+export function duplicateEntityIdError(options: {
+	readonly operation: string;
+	readonly entityId: unknown;
+}): KitWiringError<"DUPLICATE_ENTITY_ID"> {
+	return new KitWiringError({
+		code: "DUPLICATE_ENTITY_ID",
+		message:
+			`${options.operation}: more than one entity of the collection has the id ` +
+			`${describeRejectedId(options.entityId)}. The ids of a collection are ` +
+			"unique, so reject the second entity where the aggregate adds it.",
+		details: { ...options },
 	});
 }
 
@@ -2309,9 +2350,11 @@ export type KitErrorCode =
 	| "DOMAIN_TRANSITION_GUARD_REJECTED"
 	| "DUPLICATE_AGGREGATE"
 	| "DUPLICATE_CHILD_ROW_KEY"
+	| "DUPLICATE_ENTITY_ID"
 	| "DUPLICATE_EVENT_ID"
 	| "DUPLICATE_KIT_COPY"
 	| "DUPLICATE_HANDLER_REGISTRATION"
+	| "ENTITY_ID_MISMATCH"
 	| "ERROR_MAPPER_FAILED"
 	| "EVENT_AGGREGATE_IDENTITY_INVALID"
 	| "EVENT_BUS_CLOSED"

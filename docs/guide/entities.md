@@ -217,6 +217,21 @@ The collection helpers are deliberately small:
 | `updateEntityById(items, id, fn)` | replaces one entity with `fn(entity)`, or returns the original array when nothing changed |
 | `replaceEntityById(items, id, replacement)` | replaces one entity, or returns the original array when nothing changed |
 
+The id of an entity never changes, and the ids of a collection are unique.
+`updateEntityById` and `replaceEntityById` protect both rules with a wiring
+error:
+
+- `ENTITY_ID_MISMATCH`: the replacement or the updater result has another id.
+  A typical cause is an updater that spreads a DTO with its own `id` over the
+  entity. To exchange one entity for another, remove the old one and add the
+  new one.
+- `DUPLICATE_ENTITY_ID`: more than one entity of the collection has the id.
+  The aggregate method that adds a child must reject an id that is already
+  there. `hasEntityId` answers that question.
+
+The other helpers do not check for a duplicate. `findEntityById` returns the
+first match, and `removeEntityById` removes each match.
+
 The "original array when nothing changed" behavior is important. The aggregate
 dirty tracker uses shallow reference comparison for top-level state keys. A
 helper that allocates a new array for a no-op would make repositories write a
