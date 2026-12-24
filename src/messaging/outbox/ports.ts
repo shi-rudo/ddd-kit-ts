@@ -114,8 +114,9 @@ export interface OutboxWriter<Evt extends AnyDomainEvent, TCtx = unknown> {
 	 * should reject it rather than replace or silently reinterpret it as a retry.
 	 *
 	 * **Fidelity:** a read returns each payload and metadata value exactly as
-	 * added, or `add` rejects. Never change a value without an error. See "One
-	 * rule for plain data" in the design decisions.
+	 * added, or `add` rejects. Never change a value without an error. The key
+	 * order of a record can change. See "One rule for plain data" in the design
+	 * decisions.
 	 */
 	add: (
 		events: ReadonlyArray<EventCommitCandidate<Evt>>,

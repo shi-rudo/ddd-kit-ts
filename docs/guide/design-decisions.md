@@ -184,6 +184,13 @@ such a value maps it at the adapter boundary, per event type: to JSON on the
 write, and back on the read. Upcasting runs at the same place. The contract
 suites check this rule.
 
+"Exactly" means equal by the structural equality of the kit, which ignores the
+order of the keys of a record. A store can return the keys in another order:
+`jsonb` of PostgreSQL sorts them. The in-memory adapters keep the order, so a
+test against them does not show the difference. If the order has a meaning,
+store an array. If you hash or sign a payload, use a canonical form with sorted
+keys, not the plain `JSON.stringify(payload)`.
+
 The kit does not put type tags into the stored JSON. A stored event is a
 long-lived contract. A reader in SQL or in another language would have to know
 the tag format, and that format could never change. The in-memory adapters keep
@@ -272,7 +279,7 @@ await uow.run(
 );
 ```
 
-Inside the aggregate, `createEvent(type, payload, { version })` adds the
+Inside the aggregate, `createEvent(type, payload, { schemaVersion })` adds the
 aggregate identity and payload schema version but does not read the factory,
 clock, or Web Crypto. Equal aggregate state and command data therefore produce
 equal decisions. Without `eventStampFactory`, the commit uses
@@ -466,7 +473,7 @@ cost to every internal read and write. Many models do not need that guarantee.
 
 The contract is:
 
-- Replace state through `setState`, `setState`, or event-sourced `apply`.
+- Replace state through `setState`, `setStateWithoutVersionBump`, or event-sourced `apply`.
 - Do not widen the protected `state` accessor in a concrete entity.
 - Expose domain queries or an immutable plain state to consumers.
 - Model deeply immutable data with `valueObject()` or `ValueObject`.

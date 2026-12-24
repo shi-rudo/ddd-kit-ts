@@ -462,9 +462,17 @@ Do not catch a concurrency conflict and continue inside the same `run()`. The
 identity map still holds the stale instance. Retry the whole application
 operation with a new `UnitOfWork`, reload, and apply the command again.
 
-Also discard aggregate instances after rollback. Recreate even a new instance.
-A failed adapter can leave resources in an uncertain state. A background task
-can also keep a reference.
+### After a failed run
+
+Discard each loaded aggregate instance and load it again. Its state holds
+decisions that the store does not have.
+
+A new instance that no commit stored has nothing to load. Create it inside the
+callback of `run()`, so that each attempt builds its own. If the
+[commit outcome](#the-commit-outcome) is `"not-committed"`, you can also `add`
+the same instance again: it keeps its pending events and their ids. If the
+outcome is `"unknown"`, read the store first, because it can already hold the
+aggregate.
 
 ### The commit outcome
 

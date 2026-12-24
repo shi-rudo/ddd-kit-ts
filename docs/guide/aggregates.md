@@ -555,9 +555,9 @@ class Order extends StateStoredAggregate<OrderState, OrderId, OrderEvent> {
 Put guards before any mutation. If the method throws, the aggregate should be exactly as it was before the call.
 
 ::: tip Method guard or `validateEvent`?
-For event-sourced aggregates, use `validateEvent` when the rule should also protect replay from a corrupt event stream.
+Use a method guard for a rule of one public operation. Use `validateEvent` for a rule that each new event must pass, whichever method records it.
 
-Use a method guard when the rule is only about the public operation being called right now.
+Neither of them runs on replay, because history is an accepted fact. To reject a corrupt or old stored event, decode and upcast it at the read boundary. See [Event Upcasting](./event-upcasting.md).
 :::
 
 ### Cross-Aggregate Rules

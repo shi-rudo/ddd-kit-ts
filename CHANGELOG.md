@@ -1334,6 +1334,20 @@ immutable. Run one kit version per process during a cutover.
   reused for another source, sequence, or commit size. The last test applies
   with `dedupesOnEventId`. Before, an adapter that broke a rule passed the suite,
   and a projection could then miss a commit without an error.
+- The guides and the JSDoc no longer contradict the code in these places:
+  - The saga guide checked `deadline.scope`, a field that does not exist. In
+    JavaScript, the handler returned, and the processor acknowledged each
+    timeout of the saga without an effect. The snippet is now a tested example.
+  - The CQRS guide sends the next command of a workflow through the command
+    outbox, not directly through `CommandBus`.
+  - A new aggregate instance can be added again after a rollback with a known
+    outcome. A loaded instance must be loaded again.
+  - `OutboxDispatcher.run(signal)` does not wait for the delivery in flight.
+  - A durable store can change the key order of a payload. Do not hash or sign
+    the plain `JSON.stringify` of a payload.
+  - `validateEvent` does not run on replay, aggregates do not track changes, the
+    schema version of a snapshot belongs to its `SnapshotModel`, and the event
+    option is `schemaVersion`.
 
 ## [2.2.0] - 2026-07-04
 

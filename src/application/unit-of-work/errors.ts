@@ -643,7 +643,9 @@ function trackingReasonMessage(options: AggregateTrackingErrorOptions): string {
  *   the commit. Run the command again only if it is idempotent, or read
  *   the state first.
  *
- * Discard the aggregate instances in both cases.
+ * Discard the loaded aggregate instances in both cases. An instance that no
+ * commit stored has nothing to load: after `"not-committed"`, the caller can add
+ * the same instance again.
  *
  * `retryable` is `true` only when the commit outcome is `"not-committed"`
  * and the nearest `retryable` marker in the cause chain is `true`. An

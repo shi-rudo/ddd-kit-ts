@@ -72,7 +72,8 @@ its events.
    in-process subscribers.
 
 If the transaction rolls back, step 5 never happens. The aggregate still has
-its pending events, so the caller can retry or discard the instance.
+its pending events. Discard a loaded instance and load it again. For a new
+instance, see [After a failed run](./unit-of-work.md#after-a-failed-run).
 
 A direct `withCommit` callback writes before it registers. If that write
 stores the events themselves, for example an event store append, stamp them

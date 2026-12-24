@@ -233,9 +233,12 @@ The other helpers do not check for a duplicate. `findEntityById` returns the
 first match, and `removeEntityById` removes each match.
 
 The "original array when nothing changed" behavior is important. The aggregate
-dirty tracker uses shallow reference comparison for top-level state keys. A
-helper that allocates a new array for a no-op would make repositories write a
-child table that did not actually change.
+does not track its changes. The `PersistenceModel` of the repository adapter
+compares a capture of the loaded aggregate with the current one. An adapter can
+compare a collection by its reference, and then skip a child table that did not
+change. A helper that allocates a new array for a no-op would make such an
+adapter write the table. See
+[Adapter-owned persistence models](./repository.md#adapter-owned-persistence-models).
 
 Use the helpers inside aggregate methods, where the domain can decide what a
 miss means:
@@ -280,17 +283,15 @@ the same reference. The aggregate method owns that distinction.
 Class-based child entities can be useful, but they need extra care inside an
 aggregate.
 
-If a child entity mutates itself and the aggregate state reference does not
-change, the root's shallow dirty tracking cannot see the mutation. The helper
-contract is reference-based too: an updater that mutates a class instance and
-returns that same instance causes `updateEntityById` to return the original
+If a child entity mutates itself, the aggregate state does not go through
+`setState`. So the version does not change, `validateState` does not run, and
+no event records the change. A persistence model whose `capture` does not copy
+the child, or that compares by reference, does not see the mutation either. The
+helper contract is reference-based too: an updater that mutates a class instance
+and returns that same instance causes `updateEntityById` to return the original
 array.
 
-This is not a bug in the helper. It is the price of a cheap, predictable
-reference-diff model.
-
-When persistence depends on aggregate dirty tracking, prefer plain
-`Identifiable` child records for collections. If you use class-based children,
+Prefer plain `Identifiable` child records for collections. If you use class-based children,
 prefer replacing the child instance by id instead of mutating it in place:
 
 ```ts

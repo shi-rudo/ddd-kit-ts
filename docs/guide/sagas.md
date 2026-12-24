@@ -594,22 +594,12 @@ that starts the wait. Cancel it in the reaction that ends the wait. A
 `DeadlineProcessor` returns each due deadline as an input. The
 [deadlines page](./deadlines.md) explains this process.
 
-```ts
-const processor = new DeadlineProcessor({
-  store: deadlineStore,
-  handler: async (deadline) => {
-    if (deadline.scope !== "checkout-saga") return;
-    await reactToPaymentTimeout(deadline); // same inbox pattern, key: deliveryId
-  },
-  observers: {
-    onDeliveryError: (error, deadline) =>
-      log.error({ error, deadline }, "deadline delivery failed"),
-    onPollError: (error) => log.error({ error }, "deadline poll failed"),
-    onDeadLetter: (deadline) =>
-      alerts.page({ deadline }, "saga deadline dead letter"),
-  },
-});
-```
+<<< ../../examples/saga/payment-timeout.ts#payment-timeout{ts}
+
+`reactToPaymentTimeout` uses the inbox pattern of the other reactions, with the
+`deliveryId` as its key. If other processes schedule deadlines in the same
+store, give each one a branch here. A handler that returns acknowledges the
+deadline, so an unknown process must throw. Send `onDeadLetter` to your alerts.
 
 One discipline carries over from the deadlines page and is worth repeating
 because sagas are where it bites: a delivered deadline is a proposal, not a

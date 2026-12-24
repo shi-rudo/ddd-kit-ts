@@ -81,9 +81,9 @@ export interface RepositoryTracking<
 
 	/**
 	 * Read-only view of the per-operation Identity Map (Fowler): one aggregate type+id,
-	 * one in-memory instance. Created fresh per `run()`, cleared on
-	 * close; accessing it after close throws
-	 * `TRANSACTION_CLOSED`.
+	 * one in-memory instance. Each attempt of a `run()` gets a new map.
+	 * Accessing it after the attempt throws `TRANSACTION_CLOSED`, and a view
+	 * that an adapter kept answers empty.
 	 */
 	readonly identityMap: UnitOfWorkIdentityMap;
 }

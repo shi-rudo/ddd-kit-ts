@@ -753,7 +753,10 @@ The kit does not ship a saga framework. The building blocks are already here:
 - `EventBus` or an outbox dispatcher receives domain events.
 - A process-manager handler loads or creates workflow state.
 - That state can be an `StateStoredAggregate` when it needs identity, versioning, and persistence.
-- The handler dispatches the next command through `CommandBus`.
+- The handler records the next command in the command outbox, in the
+  transaction of the workflow state. A direct dispatch through `CommandBus`
+  loses the command if the process stops between the commit and the dispatch.
+  See [Sagas -> Commands out](./sagas.md#commands-out-through-the-same-door).
 - Idempotency and outbox dispatch protect retries and delivery.
 
 That shape keeps the workflow in application code instead of hiding it in bus middleware. See [examples/saga](https://github.com/shi-rudo/ddd-kit-ts/tree/main/examples/saga) for a worked example with a happy path and compensation flows.

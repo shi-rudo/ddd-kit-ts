@@ -362,8 +362,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   `getPending` claims records (see the port contract). The dispatcher
  *   itself adds no cross-instance coordination.
  * - **Graceful stop.** `run(signal)` resolves (never rejects) when the
- *   signal fires: mid-sleep immediately, mid-batch after the in-flight
- *   record settles.
+ *   signal fires, also mid-sleep and mid-batch. It does not wait for the
+ *   delivery in flight. The sink gets the abort through its
+ *   {@link ExecutionContext} and can still run after `run` resolved. The
+ *   record stays pending, so a later poll delivers it again.
  *
  * For cron triggers and serverless runtimes, use {@link drainOnce} per
  * tick instead of the long-running `run`.
