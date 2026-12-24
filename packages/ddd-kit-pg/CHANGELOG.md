@@ -42,11 +42,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The stores do not depend on the type parsers of the pool. `occurredAt`,
   `snapshotAt`, and `dueAt` are `Date` objects with exact milliseconds, also if
   the pool overrides the parsers of `timestamptz`, `bigint`, or `jsonb`. A stored
-  time that a `Date` cannot hold, for example `infinity`, blocks no other
-  aggregate and no other deadline. An event with such a time gives a
-  `PgEventDecodeError`, a deadline gets the nearest valid `Date`, and a snapshot
-  gets an invalid `Date`. `PgOutbox` accepts `onUndecodableEvent` without a
-  `codec`.
+  time that a `Date` cannot hold, for example `infinity`, gives a deadline the
+  nearest valid `Date` and a snapshot an invalid `Date`. An event with such a time
+  gives a `PgEventDecodeError`. `PgOutbox` accepts `onUndecodableEvent` without a
+  `codec`: a poll then holds back only the source of the event. Without the
+  option, the poll rejects.
 - `PgIdempotencyStore`, the transactional `IdempotencyStore`, with its table in
   `sql/idempotency.sql`. A claim of a key that another open transaction holds
   throws `IdempotencyInFlightError` at once and blocks no connection, also for

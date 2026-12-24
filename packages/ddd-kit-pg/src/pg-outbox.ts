@@ -72,7 +72,8 @@ export type PgOutboxCodecOptions<Evt extends AnyDomainEvent> =
 			/**
 			 * Gets each event whose stored time a `Date` cannot hold, for example
 			 * `infinity`. A poll holds back this event and the later events of its
-			 * source. Without this option, no signal shows such an event.
+			 * source. Without this option, the poll rejects with the
+			 * `PgEventDecodeError`, so that the hold is never silent.
 			 */
 			readonly onUndecodableEvent?:
 				| ((error: PgEventDecodeError) => void)
@@ -178,7 +179,8 @@ function withoutHeld(held: HeldRows, firstParameter: number) {
  *
  * A poll also holds back an event that the codec cannot decode, and the later
  * events of its source. It reports the event to `onUndecodableEvent`, claims
- * nothing of that source from there on, and counts no attempt.
+ * nothing of that source from there on, and counts no attempt. Without that
+ * option, the poll rejects.
  *
  * The table keeps a delivered record, so that a retry of its commit stays a
  * retry. Delete old records with your own job. A removed aggregate is the
@@ -442,6 +444,8 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 					records.push(this.toRecord(row));
 				} catch (error) {
 					if (!(error instanceof PgEventDecodeError)) throw error;
+					// Without a report, the hold of this source would be silent.
+					if (this.onUndecodableEvent === undefined) throw error;
 					held.push(row);
 					heldInThisRead.add(sourceKeyOf(row));
 					this.report(error);

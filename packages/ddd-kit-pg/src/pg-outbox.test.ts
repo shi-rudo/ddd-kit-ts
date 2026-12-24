@@ -411,6 +411,26 @@ describe("PgOutbox", () => {
 			});
 			await teardown();
 		});
+
+		it("rejects the poll and claims nothing when no option receives the report", async () => {
+			const { add, database, outbox, teardown } = await openOutbox({ claim });
+			await add([candidate(eventNamed("b-1"), 1, "b")]);
+			await add([candidate(eventNamed("a-1"), 1, "a")]);
+			await database.pool.query(
+				"UPDATE ddd_kit_outbox SET occurred_at = 'infinity' WHERE event_id = 'a-1'",
+			);
+
+			await expect(outbox.getPending(10)).rejects.toMatchObject({
+				code: "PG_EVENT_DECODE_FAILED",
+				eventId: "a-1",
+			});
+
+			const { rows } = await database.pool.query(
+				"SELECT event_id FROM ddd_kit_outbox WHERE claimed_until IS NOT NULL",
+			);
+			expect(rows).toEqual([]);
+			await teardown();
+		});
 	});
 
 	it("rejects deadLetters with PgEventDecodeError for an occurred_at that no Date can hold", async () => {

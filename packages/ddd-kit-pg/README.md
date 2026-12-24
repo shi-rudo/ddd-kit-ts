@@ -244,15 +244,16 @@ microseconds that another writer stored. The stores write the years 1 to 9999,
 and PostgreSQL rejects another year.
 
 Another writer can store a time that a `Date` cannot hold, for example
-`infinity`. Such a row blocks no other aggregate and no other deadline:
+`infinity`. The stores treat such a row as follows:
 
 - **An event** gives a `PgEventDecodeError` with a `RangeError` as its `cause`. A
-  read of its stream rejects with it. A poll of the outbox holds back only its
-  aggregate and calls `onUndecodableEvent`, also without a `codec`. Without a
-  `codec` the option is not required, so set it to see such an event.
+  read of its stream rejects with it. If `PgOutbox` has the option
+  `onUndecodableEvent`, a poll reports the event to it and holds back only its
+  aggregate. Without the option, which only a `codec` requires, the poll rejects,
+  and the dispatcher reports the error to `onPollError`.
 - **A deadline** is delivered with the earliest or the latest valid `Date` as its
   `dueAt`. So `-infinity` in `due_at` and `deliverable_at` makes a deadline due at
-  once.
+  once, and such a row does not block the others.
 - **A snapshot** loads with an invalid `Date` as its `snapshotAt`. A restore does
   not read that time.
 
