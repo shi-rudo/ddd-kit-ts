@@ -1,6 +1,6 @@
 import {
 	assertJsonSafe,
-	assertValidDueAt,
+	assertValidDate,
 	type DeadLetterDeadline,
 	type DeadlineStore,
 	type DueDeadline,
@@ -79,7 +79,7 @@ export class PgDeadlineStore<TPayload = unknown>
 		payload: TPayload;
 	}): Promise<void> {
 		const subject = `PgDeadlineStore.schedule (${deadline.processName}/${deadline.key})`;
-		assertValidDueAt(deadline.dueAt, subject);
+		assertValidDate(deadline.dueAt, `${subject}: dueAt`);
 		if (deadline.payload !== undefined) {
 			assertJsonSafe(deadline.payload, `${subject}: payload`);
 		}
@@ -199,6 +199,7 @@ export class PgDeadlineStore<TPayload = unknown>
 		until: Date,
 		context?: ExecutionContext,
 	): Promise<void> {
+		assertValidDate(until, `PgDeadlineStore.postpone (${deliveryId}): until`);
 		context?.signal.throwIfAborted();
 		// The count stops at the largest integer. A statement that fails there
 		// would keep the deadline at the head of each poll.

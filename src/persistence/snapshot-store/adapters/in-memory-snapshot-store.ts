@@ -4,6 +4,7 @@ import {
 	encodeAggregateIdentity,
 } from "../../../domain/aggregate/aggregate-identity";
 import { describeAggregateIdentity } from "../../../errors/kit-errors";
+import { assertValidDate } from "../../../internal/assert-valid-date";
 import { boundMember } from "../../../internal/member-function";
 import { copyPlainData } from "../../../internal/structural/plain-data";
 import { assertPositiveSafeInteger } from "../../../internal/validate";
@@ -140,12 +141,11 @@ export class InMemorySnapshotStore<TState = unknown>
 		identity: AggregateIdentity,
 		snapshot: AggregateSnapshot<TState>,
 	): Promise<void> {
-		// Copy before changing retention state: an unsupported snapshot value
-		// must not evict a valid entry.
-		const ownedSnapshot = copySnapshot(
-			snapshot,
-			`InMemorySnapshotStore.save (${describeAggregateIdentity(identity)}): state`,
-		);
+		// Check and copy before changing retention state: an unsupported snapshot
+		// value must not evict a valid entry.
+		const subject = `InMemorySnapshotStore.save (${describeAggregateIdentity(identity)})`;
+		assertValidDate(snapshot.snapshotAt, `${subject}: snapshotAt`);
+		const ownedSnapshot = copySnapshot(snapshot, `${subject}: state`);
 		const key = encodeAggregateIdentity(identity);
 		if (this.endedKeys.has(key)) return;
 		let expiresAtMs: number | undefined;

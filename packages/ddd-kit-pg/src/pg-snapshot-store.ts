@@ -2,6 +2,7 @@ import {
 	type AggregateIdentity,
 	type AggregateSnapshot,
 	assertJsonSafe,
+	assertValidDate,
 	type SnapshotStore,
 	type Version,
 } from "@shirudo/ddd-kit";
@@ -67,10 +68,9 @@ export class PgSnapshotStore<TState = unknown>
 		identity: AggregateIdentity,
 		snapshot: AggregateSnapshot<TState>,
 	): Promise<void> {
-		assertJsonSafe(
-			snapshot.state,
-			`PgSnapshotStore.save ${identity.aggregateType}/${identity.aggregateId} state`,
-		);
+		const subject = `PgSnapshotStore.save (${identity.aggregateType}/${identity.aggregateId})`;
+		assertValidDate(snapshot.snapshotAt, `${subject}: snapshotAt`);
+		assertJsonSafe(snapshot.state, `${subject}: state`);
 		await this.executor.query(
 			`INSERT INTO ddd_kit_snapshot
 				(aggregate_type, aggregate_id, state, version, snapshot_at, schema_version)
