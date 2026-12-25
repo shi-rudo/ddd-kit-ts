@@ -34,7 +34,7 @@
 	"license": "MIT",
 	"peerDependencies": {
 		"@shirudo/base-error": "^10.0.0",
-		"@shirudo/ddd-kit": "^3.0.0-rc.17",
+		"@shirudo/ddd-kit": "^3.0.0-rc.18",
 		"pg": "^8.23.1"
 	},
 	"devDependencies": {
