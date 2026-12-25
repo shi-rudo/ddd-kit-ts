@@ -25,16 +25,22 @@ export interface TransactionalOptions {
 	/**
 	 * Tells the caller that a transaction surely did not commit, although its
 	 * callback resolved. The scope that owns the transaction calls it before it
-	 * rejects, with the value that the callback resolved with. That value names
-	 * the transaction. The rejection cannot do that, because it can come from a
-	 * later attempt or from another transaction.
+	 * rejects. It passes the callback that it received, which names the
+	 * transaction, and the value that the callback resolved with, which names the
+	 * attempt. The rejection cannot do that, because it can come from a later
+	 * attempt or from another transaction.
 	 *
 	 * Do not call it when the commit is durable or its outcome is unknown: the
 	 * caller can then run a command a second time. A leased idempotency key
 	 * stays locked until its lease expires if the scope does not call it. A
-	 * scope that wraps another scope passes the options on unchanged.
+	 * scope that wraps another scope passes the hook on unchanged. If it gives
+	 * the inner scope its own callback in place of the received one, it passes a
+	 * hook that reports the received callback.
 	 */
-	readonly onNotCommitted?: (callbackResult: unknown) => void;
+	readonly onNotCommitted?: (transaction: {
+		readonly callback: unknown;
+		readonly result: unknown;
+	}) => void;
 }
 
 /**

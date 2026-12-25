@@ -49,31 +49,40 @@ export class DrizzleOnPgTransactionScope<
 				return client;
 			},
 		});
-		return scope.transactional(async (executor) => {
-			// The scope sends the BEGIN with the first statement of its executor,
-			// and the statements of Drizzle do not go through the executor.
-			await executor.query("SELECT 1");
-			const statements = new TransactionStatements();
-			// Drizzle uses only `query` of a client.
-			const drizzleClient = {
-				query: (...statement: Parameters<PoolClient["query"]>) =>
-					statements.run(async () => client.query(...statement)),
-			} as unknown as PoolClient;
-			let result: T;
-			try {
-				result = await fn({
-					db: drizzle({ ...this.config, client: drizzleClient }),
-					executor: {
-						query: (...statement) =>
-							statements.run(() => executor.query(...statement)),
-					},
-				});
-			} finally {
-				await statements.end();
-			}
-			statements.assertSessionIntact();
-			return result;
-		}, options);
+		return scope.transactional(
+			async (executor) => {
+				// The scope sends the BEGIN with the first statement of its executor,
+				// and the statements of Drizzle do not go through the executor.
+				await executor.query("SELECT 1");
+				const statements = new TransactionStatements();
+				// Drizzle uses only `query` of a client.
+				const drizzleClient = {
+					query: (...statement: Parameters<PoolClient["query"]>) =>
+						statements.run(async () => client.query(...statement)),
+				} as unknown as PoolClient;
+				let result: T;
+				try {
+					result = await fn({
+						db: drizzle({ ...this.config, client: drizzleClient }),
+						executor: {
+							query: (...statement) =>
+								statements.run(() => executor.query(...statement)),
+						},
+					});
+				} finally {
+					await statements.end();
+				}
+				statements.assertSessionIntact();
+				return result;
+			},
+			{
+				signal: options?.signal,
+				onAttemptStart: options?.onAttemptStart,
+				// PgTransactionScope got another callback, so name the received one.
+				onNotCommitted: ({ result }) =>
+					options?.onNotCommitted?.({ callback: fn, result }),
+			},
+		);
 	}
 }
 

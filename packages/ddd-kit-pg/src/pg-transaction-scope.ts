@@ -77,10 +77,10 @@ export interface PgTransactionScopeOptions {
  * `PgCommitOutcomeUnknownError`: the transaction can be durable. `UnitOfWork`
  * reports its `commitOutcome` on the `CommitError`.
  *
- * If the callback resolved and nothing committed, the scope calls
- * `onNotCommitted` of the transactional options before it rejects. It does not
- * call it after a `COMMIT` that fails for another reason, for example a deferred
- * constraint. The scope ignores the `signal` of the options.
+ * If the callback resolved and the rejection states `commitOutcome:
+ * "not-committed"`, the scope first calls `onNotCommitted` of the transactional
+ * options. It does not call it after another failure, for example a deferred
+ * constraint at the `COMMIT`. The scope ignores the `signal` of the options.
  *
  * The scope sends the `BEGIN` when the callback runs its first statement. If
  * that statement has values and the client is the JavaScript client of pg, the
@@ -133,6 +133,8 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 		fn: (ctx: PgQueryExecutor) => Promise<T>,
 		options?: TransactionalOptions,
 	): Promise<T> {
+		const reportNotCommitted = (result: T) =>
+			options?.onNotCommitted?.({ callback: fn, result });
 		const client = await this.connect();
 		// A checked-out client has no pool listener, and an unhandled "error"
 		// event of a lost connection ends the process.
@@ -177,17 +179,20 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 			}
 			session.close();
 			const begin = await session.settledBegin();
-			// The callback caught the failure of the BEGIN, and nothing can commit.
+			// The callback caught the failure of the BEGIN.
 			if (begin.status === "not confirmed") {
-				options?.onNotCommitted?.(result);
-				throw isCausedByLostConnection(begin.failure, session, connectionLoss)
-					? new PgConnectionLostError({ cause: begin.failure })
-					: begin.failure;
+				if (isCausedByLostConnection(begin.failure, session, connectionLoss)) {
+					reportNotCommitted(result);
+					throw new PgConnectionLostError({ cause: begin.failure });
+				}
+				// The first statement possibly ran outside of a transaction, so its
+				// write can be durable.
+				throw begin.failure;
 			}
 			if (begin.status === "confirmed") {
 				const workIsSuspect = canWorkCauseLoss(session, connectionLoss);
 				if (connectionLoss !== undefined && !workIsSuspect) {
-					options?.onNotCommitted?.(result);
+					reportNotCommitted(result);
 					throw new PgConnectionLostError({ cause: connectionLoss.failure });
 				}
 				try {
@@ -205,14 +210,14 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 						isServerShutdown(lastStatementFailure) &&
 						!workIsSuspect
 					) {
-						options?.onNotCommitted?.(result);
+						reportNotCommitted(result);
 						throw new PgConnectionLostError({ cause: lastStatementFailure });
 					}
 					if (
 						commitFailure instanceof PgCommitRolledBackError ||
 						commitFailure instanceof PgRetryableTransactionFailureError
 					) {
-						options?.onNotCommitted?.(result);
+						reportNotCommitted(result);
 					}
 					throw commitFailure;
 				}

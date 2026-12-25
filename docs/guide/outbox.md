@@ -108,7 +108,10 @@ logs or metrics, and let the outbox deliver the durable copy.
 interface TransactionalOptions {
   readonly signal?: AbortSignal;
   readonly onAttemptStart?: () => void;
-  readonly onNotCommitted?: (callbackResult: unknown) => void;
+  readonly onNotCommitted?: (transaction: {
+    readonly callback: unknown;
+    readonly result: unknown;
+  }) => void;
 }
 
 interface TransactionScope<TCtx> {
@@ -148,25 +151,42 @@ So a scope that knows of a rollback, for example after a serialization failure,
 states `commitOutcome: "not-committed"` and `retryable: true`.
 
 The scope that owns the transaction also calls `onNotCommitted` before it
-rejects, if `fn` resolved and nothing committed. It passes the value that `fn`
-resolved with:
+rejects, if `fn` resolved and nothing committed. It passes `fn` and the
+value that `fn` resolved with:
 
 ```ts
 const result = await fn(tx);
 try {
   await commit(tx);
 } catch (failure) {
-  if (isSerializationFailure(failure)) options?.onNotCommitted?.(result);
+  if (isSerializationFailure(failure)) {
+    options?.onNotCommitted?.({ callback: fn, result });
+  }
   throw failure;
 }
 ```
 
-The value names the transaction. An error cannot do that: it can come from a
-later attempt, or from a second transaction of a wrapping scope. So only this
-call releases a [leased idempotency key](/guide/idempotency#the-staged-crash-window).
+`fn` names the transaction, and the value names the attempt. An error cannot do
+that: it can come from a later attempt, or from a second transaction of a
+wrapping scope. So only this call releases a [leased idempotency key](/guide/idempotency#the-staged-crash-window).
 Without the call, the key stays locked until its lease expires. Do not make the
 call when the commit is durable or its outcome is unknown: a command, such as a
 payment, can then run two times.
+
+If your scope gives the scope that it wraps its own callback, for example to map
+the transaction handle, it must report the callback that it received:
+
+```ts
+transactional: (fn, options) =>
+  inner.transactional((tx) => fn(mapTransaction(tx)), {
+    signal: options?.signal,
+    onAttemptStart: options?.onAttemptStart,
+    onNotCommitted: ({ result }) =>
+      options?.onNotCommitted?.({ callback: fn, result }),
+  }),
+```
+
+If it passes the hook on unchanged instead, the key stays locked after a rollback.
 
 ::: warning
 Do not mark a connection that failed during the commit as retryable.

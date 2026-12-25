@@ -536,15 +536,6 @@ function leasedCommitSteps<TCtx>(
 		}
 	};
 
-	// The work resolves with a new object for each attempt, so its identity
-	// tells the attempt apart from each other transaction of the scope.
-	const onNotCommitted = (callbackResult: unknown) => {
-		const { atCommit } = attempt;
-		if (atCommit === undefined || atCommit.result !== callbackResult) return;
-		attempt.claimToRelease = atCommit.claim;
-		attempt.atCommit = undefined;
-	};
-
 	const releaseUncommittedClaim = async () => {
 		const claim = attempt.claimToRelease;
 		attempt.claimToRelease = undefined;
@@ -616,6 +607,19 @@ function leasedCommitSteps<TCtx>(
 					}
 					throw error;
 				}
+			};
+			// The callback tells the transaction of the work apart from another one
+			// around it or after it. The work resolves with a new object for each
+			// attempt, so the result tells the attempts apart.
+			const onNotCommitted: TransactionalOptions["onNotCommitted"] = ({
+				callback,
+				result,
+			}) => {
+				const { atCommit } = attempt;
+				if (atCommit === undefined) return;
+				if (callback !== runAttempt || atCommit.result !== result) return;
+				attempt.claimToRelease = atCommit.claim;
+				attempt.atCommit = undefined;
 			};
 			try {
 				return await deps.scope.transactional(runAttempt, {

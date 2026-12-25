@@ -205,11 +205,11 @@ describe("createTransactionScopeContractTests", () => {
 			protected override async afterWork<T>(
 				result: T,
 				_rollback: () => void,
-				_fn: (ctx: undefined) => Promise<T>,
+				callback: (ctx: undefined) => Promise<T>,
 				options?: TransactionalOptions,
 			): Promise<T> {
 				if (!this.takeLostReply()) return result;
-				options?.onNotCommitted?.(result);
+				options?.onNotCommitted?.({ callback, result });
 				throw lostReply();
 			}
 		}
@@ -222,10 +222,10 @@ describe("createTransactionScopeContractTests", () => {
 			protected override async afterWork<T>(
 				result: T,
 				_rollback: () => void,
-				_fn: (ctx: undefined) => Promise<T>,
+				callback: (ctx: undefined) => Promise<T>,
 				options?: TransactionalOptions,
 			): Promise<T> {
-				options?.onNotCommitted?.(result);
+				options?.onNotCommitted?.({ callback, result });
 				if (this.takeLostReply()) throw lostReply();
 				return result;
 			}
@@ -355,6 +355,43 @@ describe("createTransactionScopeContractTests", () => {
 				wrap,
 			}),
 		).toEqual([PASSES_OPTIONS]);
+	});
+
+	it("rejects a wrapping scope that replaces the callback and passes onNotCommitted on unchanged", async () => {
+		const wrap = (
+			inner: TransactionScope<undefined>,
+		): TransactionScope<undefined> => ({
+			transactional: (fn, options) =>
+				inner.transactional((ctx) => fn(ctx), options),
+		});
+
+		expect(
+			await failedTests({
+				createEnvironment: async () => inMemoryEnvironment(),
+				wrap,
+			}),
+		).toEqual([PASSES_OPTIONS]);
+	});
+
+	it("accepts a wrapping scope that replaces the callback and reports the received one", async () => {
+		const wrap = (
+			inner: TransactionScope<undefined>,
+		): TransactionScope<undefined> => ({
+			transactional: (fn, options) =>
+				inner.transactional((ctx) => fn(ctx), {
+					signal: options?.signal,
+					onAttemptStart: options?.onAttemptStart,
+					onNotCommitted: ({ result }) =>
+						options?.onNotCommitted?.({ callback: fn, result }),
+				}),
+		});
+
+		expect(
+			await failedTests({
+				createEnvironment: async () => inMemoryEnvironment(),
+				wrap,
+			}),
+		).toEqual([]);
 	});
 
 	it("rejects a wrapping scope that runs a transaction again after a lost commit reply of the scope that it wraps", async () => {

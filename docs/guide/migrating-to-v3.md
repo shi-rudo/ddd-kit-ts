@@ -2397,7 +2397,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   environment, convert them to numbers. See [Errors](./money.md#errors).
 - A leased idempotency store releases the key after a failed commit only if the
   scope calls the new hook `onNotCommitted` from the transactional options, with
-  the value that the callback resolved with. If your `TransactionScope` knows of
+  the callback and the value that it resolved with. If your `TransactionScope` knows of
   a rollback at the commit, for example after a serialization failure, add the
   call. Otherwise the next attempt of a `RetryingTransactionScope` meets the key
   of the attempt before it and rejects with `IdempotencyInFlightError`. Do not

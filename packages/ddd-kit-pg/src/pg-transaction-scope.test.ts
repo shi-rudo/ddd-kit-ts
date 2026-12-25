@@ -676,7 +676,8 @@ describe("PgTransactionScope", () => {
 			const reports: unknown[] = [];
 			await reportingScope
 				.transactional(work, {
-					onNotCommitted: (result) => {
+					onNotCommitted: ({ callback, result }) => {
+						expect(callback).toBe(work);
 						reports.push(result);
 					},
 				})
@@ -711,7 +712,19 @@ describe("PgTransactionScope", () => {
 			);
 		});
 
-		it("names the result of the callback when it caught the failure of the BEGIN", async () => {
+		it("names the result of the callback when the connection failed after its last statement", async () => {
+			const reports = await reportsOf(scope, async (executor) => {
+				const { rows } = await executor.query("SELECT pg_backend_pid() AS pid");
+				await database.pool.query("SELECT pg_terminate_backend($1)", [
+					(rows[0] as { pid: number }).pid,
+				]);
+				return "result";
+			});
+
+			expect(reports).toEqual(["result"]);
+		});
+
+		it("does not come when the callback caught a BEGIN that failed without a lost connection", async () => {
 			const { pool } = poolRejecting("BEGIN", new Error("no BEGIN"));
 
 			const reports = await reportsOf(
@@ -722,7 +735,26 @@ describe("PgTransactionScope", () => {
 				},
 			);
 
-			expect(reports).toEqual(["result"]);
+			expect(reports).toEqual([]);
+		});
+
+		it("does not come when the callback caught a statement that possibly ran outside of a transaction", async () => {
+			const client = await database.pool.connect();
+			// A version of pg whose client reports no open transaction.
+			Object.assign(client, { getTransactionStatus: () => "I" });
+
+			const reports = await reportsOf(
+				new PgTransactionScope({ connect: async () => client }),
+				async (executor) => {
+					const failure = await executor
+						.query("UPDATE counter SET value = $1 WHERE id = 1", [7])
+						.catch((error: unknown) => error);
+					expect(failure).toMatchObject({ code: "PG_TRANSACTION_NOT_OPEN" });
+					return "result";
+				},
+			);
+
+			expect(reports).toEqual([]);
 		});
 
 		it("does not come after a COMMIT without an answer", async () => {

@@ -543,7 +543,7 @@ describe("a leased claim after a failed commit", () => {
 				}
 				const result = await work(undefined);
 				if (transaction && "rolledBack" in transaction) {
-					options?.onNotCommitted?.(result);
+					options?.onNotCommitted?.({ callback: work, result });
 					throw transaction.rolledBack;
 				}
 				if (transaction) throw transaction.commitFailure;
@@ -699,6 +699,23 @@ describe("a leased claim after a failed commit", () => {
 				await readModel.transactional(async () => "refreshed", options);
 				return result;
 			},
+		});
+
+		await expect(command.run()).rejects.toThrow("serialization failure");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
+	});
+
+	it("stays after a durable commit inside a second transaction that rolls back", async () => {
+		const primary = scopeWith();
+		const outer = scopeWith({ rolledBack: notCommitted() });
+		const command = commandOver({
+			transactional: (work, options) =>
+				outer.transactional(
+					() => primary.transactional(work, options),
+					options,
+				),
 		});
 
 		await expect(command.run()).rejects.toThrow("serialization failure");

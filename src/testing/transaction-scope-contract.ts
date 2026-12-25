@@ -216,35 +216,39 @@ export function createTransactionScopeContractTests<TCtx>(
 			name: "a wrapping scope passes the transactional options on unchanged",
 			run: inUnwrappedEnv(async (env) => {
 				const received: (TransactionalOptions | undefined)[] = [];
+				const reportedCallbacks: unknown[] = [];
 				const wrapped = scopeUnderTest({
-					transactional: (fn, options) => {
+					transactional: async (fn, options) => {
 						received.push(options);
-						return env.scope.transactional(fn, options);
+						const result = await env.scope.transactional(fn);
+						options?.onNotCommitted?.({ callback: fn, result });
+						return result;
 					},
 				});
 				const options: Required<TransactionalOptions> = {
 					signal: new AbortController().signal,
 					onAttemptStart: () => {},
-					onNotCommitted: () => {},
+					onNotCommitted: ({ callback }) => {
+						reportedCallbacks.push(callback);
+					},
 				};
-				await wrapped.transactional(
-					(ctx) => env.write(ctx, "probe-1"),
-					options,
-				);
+				const work = (ctx: TCtx) => env.write(ctx, "probe-1");
+				await wrapped.transactional(work, options);
 				assert(
 					received.length > 0,
 					"a wrapping scope must open the transaction with the scope that it wraps",
 				);
-				for (const name of [
-					"signal",
-					"onAttemptStart",
-					"onNotCommitted",
-				] as const) {
+				for (const name of ["signal", "onAttemptStart"] as const) {
 					assert(
 						received.every((passed) => passed?.[name] === options[name]),
 						`a wrapping scope must pass ${name} on unchanged`,
 					);
 				}
+				assert(
+					reportedCallbacks.includes(work),
+					"a wrapping scope must pass onNotCommitted on. If it gives the wrapped scope its own callback, " +
+						"it must report the callback that it received",
+				);
 			}),
 		}),
 	];

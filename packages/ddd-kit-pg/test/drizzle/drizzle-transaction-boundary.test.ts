@@ -514,14 +514,20 @@ describe("DrizzleOnPgTransactionScope", () => {
 
 	it("rejects when the callback catches a failed statement", async () => {
 		const env = await openEnvironment();
-		const run = new DrizzleOnPgTransactionScope(env.pool).transactional(
-			async ({ db }) => {
-				await db.execute(insertProbe("probe-1"));
-				await db.execute(insertProbe("probe-1")).catch(() => {});
+		const reports: unknown[] = [];
+		const work = async ({ db }: DrizzlePgTransaction) => {
+			await db.execute(insertProbe("probe-1"));
+			await db.execute(insertProbe("probe-1")).catch(() => {});
+			return "result";
+		};
+		const run = new DrizzleOnPgTransactionScope(env.pool).transactional(work, {
+			onNotCommitted: (transaction) => {
+				reports.push(transaction);
 			},
-		);
+		});
 
 		await expect(run).rejects.toMatchObject({ code: "PG_COMMIT_ROLLED_BACK" });
+		expect(reports).toEqual([{ callback: work, result: "result" }]);
 		await env.teardown();
 	});
 });

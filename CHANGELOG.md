@@ -638,8 +638,8 @@ immutable. Run one kit version per process during a cutover.
   `RollbackError` keeps its error when the rollback fails too. A custom
   retrying scope passes the options on unchanged, or `run()` cannot see its
   attempts.
-- `TransactionalOptions.onNotCommitted`. A scope calls it with the result of the
-  callback when the callback resolved and its transaction surely did not commit.
+- `TransactionalOptions.onNotCommitted`. A scope calls it with the callback and its
+  result when the callback resolved and its transaction surely did not commit.
   Only this call releases a leased idempotency key after a failed commit. An
   error cannot do it, because it does not tell which transaction it is about.
 - `nearestRetryableMarker(error)` returns the `retryable` marker of the
