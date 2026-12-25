@@ -798,7 +798,8 @@ export class UnitOfWorkRunner<
 	 *
 	 * A scope can raise a failure of its own inside the transaction, after the
 	 * work of the attempt. `failureBeforeCommit` returns that failure of the
-	 * last attempt, so that the run reports it as not committed.
+	 * last attempt. The run reports it as a failure of `attemptWork`, so the
+	 * caller gets it unchanged.
 	 */
 	public async run<TOut>(
 		scope: TransactionScope<TCtx>,
@@ -921,8 +922,8 @@ export class UnitOfWorkRunner<
 				attempt.workCompleted &&
 				!attempt.failedBeforeCommit
 			) {
-				attempt.failedBeforeCommit = true;
-				attempt.failureBeforeCommit = raisedByScope;
+				attempt.workThrew = true;
+				attempt.workError = raisedByScope;
 			}
 			throw classifyRunError(error, attempt, options?.signal);
 		} finally {
@@ -1030,7 +1031,8 @@ function startAttempt(): RunAttempt {
  * as orchestration and this decision is unit-testable in isolation.
  *
  * - `workThrew`: the attempt threw before it completed: the repository
- *   factories, the work callback, or `assertReadyToCommit`.
+ *   factories, the work callback, or `assertReadyToCommit`. A failure that
+ *   the scope of the caller raised itself before the commit counts here too.
  *   The scope normally rethrows that error unchanged (rolled back, pass
  *   through so a `ConcurrencyConflictError` & co. stay catchable as-is); a
  *   scope that WRAPS the original is detected via the cause chain and also

@@ -955,8 +955,9 @@ immutable. Run one kit version per process during a cutover.
   run of a completed key returns the stored outcome and calls neither the
   work nor a repository factory. The deps type is `IdempotentUnitOfWorkDeps`
   for a transactional store and `LeasedIdempotentUnitOfWorkDeps` for a leased
-  store. If a leased store loses its lease before the commit, the run rejects
-  with a `CommitError` whose `commitOutcome` is `"not-committed"`. See
+  store. A failure of the store before the commit reaches the caller unchanged.
+  So a lost lease is an `IdempotencyClaimLostError`, and the client can send
+  the request again with the same key. See
   [With a unit of work](docs/guide/idempotency.md#with-a-unit-of-work).
 - Projections: the `ProjectionCheckpointStore` port, the `Projector` runner,
   `InMemoryProjectionCheckpointStore`, `projectionFromHandlers`, and

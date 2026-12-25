@@ -118,12 +118,14 @@ const outcome = await uow.run(
 - **A leased store needs its deps.** The deps then also take
   `reconcileIdempotency` and `onIdempotencyError`, with the meaning that they
   have for `withIdempotentCommit`.
-- **A failure of the store reaches the caller unchanged.** This applies to a
-  failure of `claim` and of `complete`, for example
-  `IdempotencyKeyReuseError`. The transaction rolls back.
-- **A lost lease is a failed commit.** If a leased store loses its lease
-  before the commit, `run()` rejects with a `CommitError` whose
-  `commitOutcome` is `"not-committed"`.
+- **A failure of the store before the commit reaches the caller unchanged.**
+  This applies to a failure of `claim`, of `complete`, and of the renewal of a
+  lease. An example is `IdempotencyKeyReuseError`. The transaction rolls back,
+  so no write is durable. If the rollback fails too, `run()` rejects with a
+  `RollbackError`.
+- **A lost lease is an `IdempotencyClaimLostError`.** The public catalog gives
+  it the status 503 and `retryable: true`, so the client can send the request
+  again with the same key.
 
 Each other failure has the label that `UnitOfWork.run()` gives it; see
 [Errors and retries](./unit-of-work.md#errors-and-retries). Construct one

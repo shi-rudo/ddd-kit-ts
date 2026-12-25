@@ -471,8 +471,7 @@ the command a second time.
 
 Each other kit code gives `INTERNAL_ERROR` with status 500: a wiring error,
 damaged data, or a failed commit. The client cannot act on it. This includes a
-`CommitError`, also if its cause has a public code. An `IdempotentUnitOfWork`
-that loses its lease before the commit rejects with such an error.
+`CommitError`, also if its cause has a public code.
 
 For validation errors specifically, use the HTTP shortcut:
 
