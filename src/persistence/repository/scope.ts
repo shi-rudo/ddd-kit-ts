@@ -20,12 +20,21 @@ export interface TransactionalOptions {
 	 * to open the next attempt apart from a failure of the previous one. A
 	 * scope that opens one transaction per call can ignore it. A scope that
 	 * wraps another scope passes the options on unchanged.
-	 *
-	 * `previousFailure` is the rejection of the attempt before this one. The
-	 * first attempt has none. It lets a leased idempotency claim of a commit
-	 * that surely failed go, so pass it on. Without it, the claim stays.
 	 */
-	readonly onAttemptStart?: (previousFailure?: unknown) => void;
+	readonly onAttemptStart?: () => void;
+	/**
+	 * Tells the caller that a transaction surely did not commit, although its
+	 * callback resolved. The scope that owns the transaction calls it before it
+	 * rejects, with the value that the callback resolved with. That value names
+	 * the transaction. The rejection cannot do that, because it can come from a
+	 * later attempt or from another transaction.
+	 *
+	 * Do not call it when the commit is durable or its outcome is unknown: the
+	 * caller can then run a command a second time. A leased idempotency key
+	 * stays locked until its lease expires if the scope does not call it. A
+	 * scope that wraps another scope passes the options on unchanged.
+	 */
+	readonly onNotCommitted?: (callbackResult: unknown) => void;
 }
 
 /**
@@ -92,6 +101,8 @@ export interface TransactionalOptions {
  * is unknown, also when the rejection is retryable: `retryable` recommends a
  * new attempt and states nothing about the commit. But a retrying scope acts
  * on it, so do not mark a rejection with an unknown outcome as retryable.
+ * A scope that states `"not-committed"` for its own transaction also calls
+ * {@link TransactionalOptions.onNotCommitted}.
  * `createTransactionScopeContractTests` from `@shirudo/ddd-kit/testing`
  * proves these rules for an adapter.
  */

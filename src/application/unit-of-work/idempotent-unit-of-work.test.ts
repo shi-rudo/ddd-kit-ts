@@ -167,6 +167,7 @@ function failsBeforeCommit(
 				const result = await fn(context);
 				if (failed < failures) {
 					failed += 1;
+					options?.onNotCommitted?.(result);
 					throw Object.assign(new Error("serialization failure"), {
 						retryable: true,
 						commitOutcome: "not-committed",

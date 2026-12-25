@@ -174,16 +174,13 @@ was sent, the effect can exist. The wrapper does not release the staged
 result, so a retry cannot run the command a second time.
 
 **A commit that surely failed releases the key.** An example is a serialization
-failure. The scope must state it with `commitOutcome: "not-committed"` on its
-rejection; see [TransactionScope](/guide/outbox#transactionscope). The next
-attempt of a `RetryingTransactionScope`, or the next request of the client, then
-runs the command. `retryable: true` alone does not release the key, because it
-does not prove a rollback. A key that stays locked too long delays a command. A
+failure. The scope must call `onNotCommitted` from the transactional options for
+that transaction; see [TransactionScope](/guide/outbox#transactionscope). The
+next attempt of a `RetryingTransactionScope`, or the next request of the client,
+then runs the command. No property of an error releases the key, also not
+`commitOutcome` or `retryable`: an error does not tell which transaction it is
+about. A key that stays locked too long delays a command. A
 key that is released too early can run a payment two times.
-
-If the caller aborts while a retrying scope waits for its next attempt, the
-rejection is the abort reason. It states no commit outcome, so the staged result
-stays.
 
 **A leased store needs `reconcileIdempotency`.** The dependency type
 `WithLeasedIdempotentCommitDeps` requires the callback, so a missing callback

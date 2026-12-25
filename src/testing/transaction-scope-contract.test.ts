@@ -69,7 +69,10 @@ class ScopeLosingCommitReplies implements TransactionScope<undefined> {
 		this.losesNextReply = true;
 	}
 
-	async transactional<T>(fn: (ctx: undefined) => Promise<T>): Promise<T> {
+	async transactional<T>(
+		fn: (ctx: undefined) => Promise<T>,
+		options?: TransactionalOptions,
+	): Promise<T> {
 		const transaction = this.store.beginTransaction();
 		let result: T;
 		try {
@@ -77,7 +80,7 @@ class ScopeLosingCommitReplies implements TransactionScope<undefined> {
 		} catch (failure) {
 			return this.afterFailure(failure, transaction.rollback);
 		}
-		return this.afterWork(result, transaction.rollback, fn);
+		return this.afterWork(result, transaction.rollback, fn, options);
 	}
 
 	protected afterFailure(failure: unknown, rollback: () => void): never {
@@ -89,6 +92,7 @@ class ScopeLosingCommitReplies implements TransactionScope<undefined> {
 		result: T,
 		_rollback: () => void,
 		_fn: (ctx: undefined) => Promise<T>,
+		_options?: TransactionalOptions,
 	): Promise<T> {
 		if (this.takeLostReply()) throw lostReply();
 		return result;
@@ -196,6 +200,43 @@ describe("createTransactionScopeContractTests", () => {
 		},
 	);
 
+	it("rejects a scope that reports a lost commit reply as not committed", async () => {
+		class Defective extends ScopeLosingCommitReplies {
+			protected override async afterWork<T>(
+				result: T,
+				_rollback: () => void,
+				_fn: (ctx: undefined) => Promise<T>,
+				options?: TransactionalOptions,
+			): Promise<T> {
+				if (!this.takeLostReply()) return result;
+				options?.onNotCommitted?.(result);
+				throw lostReply();
+			}
+		}
+
+		expect(await failedTests(harnessOf(Defective))).toEqual([LOST_REPLY]);
+	});
+
+	it("rejects a scope that reports a commit as not committed", async () => {
+		class Defective extends ScopeLosingCommitReplies {
+			protected override async afterWork<T>(
+				result: T,
+				_rollback: () => void,
+				_fn: (ctx: undefined) => Promise<T>,
+				options?: TransactionalOptions,
+			): Promise<T> {
+				options?.onNotCommitted?.(result);
+				if (this.takeLostReply()) throw lostReply();
+				return result;
+			}
+		}
+
+		expect(await failedTests(harnessOf(Defective))).toEqual([
+			COMMITS,
+			LOST_REPLY,
+		]);
+	});
+
 	it("rejects a scope that runs the callback again after a lost commit reply", async () => {
 		class Defective extends ScopeLosingCommitReplies {
 			protected override async afterWork<T>(
@@ -292,8 +333,15 @@ describe("createTransactionScopeContractTests", () => {
 	});
 
 	it.each<[string, (options?: TransactionalOptions) => TransactionalOptions]>([
-		["signal", (options) => ({ onAttemptStart: options?.onAttemptStart })],
-		["onAttemptStart", (options) => ({ signal: options?.signal })],
+		["signal", (options) => ({ ...options, signal: undefined })],
+		[
+			"onAttemptStart",
+			(options) => ({ ...options, onAttemptStart: undefined }),
+		],
+		[
+			"onNotCommitted",
+			(options) => ({ ...options, onNotCommitted: undefined }),
+		],
 	])("rejects a wrapping scope that drops %s", async (_option, forward) => {
 		const wrap = (
 			inner: TransactionScope<undefined>,

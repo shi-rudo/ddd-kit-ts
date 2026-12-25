@@ -5,10 +5,9 @@ import {
 } from "../../errors/kit-errors";
 import { reportToObserver } from "../../internal/observer";
 import { MAX_TIMER_DELAY_MS } from "../../internal/validate";
-import {
-	commitOutcomeOf,
-	type TransactionalOptions,
-	type TransactionScope,
+import type {
+	TransactionalOptions,
+	TransactionScope,
 } from "../../persistence/repository/scope";
 import {
 	type CommitRegistration,
@@ -503,15 +502,20 @@ function leasedCommitSteps<TCtx>(
 		claim: LeasedIdempotencyClaimHandle | undefined;
 		heartbeat: LeaseHeartbeat | undefined;
 		failureBeforeCommit: unknown;
-		/** The claim of an attempt whose commit has not yet succeeded. */
-		claimAtCommit: LeasedIdempotencyClaimHandle | undefined;
+		/** The last attempt whose callback resolved, so its commit can follow. */
+		atCommit:
+			| {
+					readonly result: unknown;
+					readonly claim: LeasedIdempotencyClaimHandle | undefined;
+			  }
+			| undefined;
 		/** The claim of an earlier attempt that surely did not commit. */
 		claimToRelease: LeasedIdempotencyClaimHandle | undefined;
 	} = {
 		claim: undefined,
 		heartbeat: undefined,
 		failureBeforeCommit: undefined,
-		claimAtCommit: undefined,
+		atCommit: undefined,
 		claimToRelease: undefined,
 	};
 
@@ -532,13 +536,13 @@ function leasedCommitSteps<TCtx>(
 		}
 	};
 
-	// Only the failure of the attempt that owns the claim can tell how its
-	// commit ended. A later attempt can fail for a different reason.
-	const settleClaimAtCommit = (failure: unknown) => {
-		if (commitOutcomeOf(failure) === "not-committed") {
-			attempt.claimToRelease ??= attempt.claimAtCommit;
-		}
-		attempt.claimAtCommit = undefined;
+	// The work resolves with a new object for each attempt, so its identity
+	// tells the attempt apart from each other transaction of the scope.
+	const onNotCommitted = (callbackResult: unknown) => {
+		const { atCommit } = attempt;
+		if (atCommit === undefined || atCommit.result !== callbackResult) return;
+		attempt.claimToRelease = atCommit.claim;
+		attempt.atCommit = undefined;
 	};
 
 	const releaseUncommittedClaim = async () => {
@@ -555,7 +559,7 @@ function leasedCommitSteps<TCtx>(
 	// INSIDE a retrying scope's loop, so the next attempt starts clean.
 	//
 	// A failure after the callback resolved is a failure at commit time. The
-	// claim is released only if the scope states that nothing committed.
+	// claim is released only if the scope calls `onNotCommitted` for it.
 	// Otherwise the effect can exist, and the staged outcome stays, so a retry
 	// cannot run the command a second time. The heartbeat stopped when the
 	// callback resolved, so the lease expires and the claim returns
@@ -566,7 +570,7 @@ function leasedCommitSteps<TCtx>(
 			options?: TransactionalOptions,
 		): Promise<T> => {
 			const runAttempt = async (ctx: TCtx): Promise<T> => {
-				attempt.claimAtCommit = undefined;
+				attempt.atCommit = undefined;
 				await releaseUncommittedClaim();
 				attempt.claim = undefined;
 				attempt.heartbeat = undefined;
@@ -582,7 +586,7 @@ function leasedCommitSteps<TCtx>(
 						attempt.failureBeforeCommit = heartbeatFailure;
 						throw heartbeatFailure;
 					}
-					attempt.claimAtCommit = attempt.claim;
+					attempt.atCommit = { result, claim: attempt.claim };
 					return result;
 				} catch (error) {
 					const currentHeartbeat = attempt.heartbeat as
@@ -616,13 +620,10 @@ function leasedCommitSteps<TCtx>(
 			try {
 				return await deps.scope.transactional(runAttempt, {
 					signal: options?.signal,
-					onAttemptStart: (previousFailure) => {
-						settleClaimAtCommit(previousFailure);
-						options?.onAttemptStart?.(previousFailure);
-					},
+					onAttemptStart: options?.onAttemptStart,
+					onNotCommitted,
 				});
 			} catch (error) {
-				settleClaimAtCommit(error);
 				await releaseUncommittedClaim();
 				throw error;
 			}
@@ -725,8 +726,8 @@ function leasedCommitSteps<TCtx>(
  *     abandon cannot release a successor. Secondary abandon/renew failures
  *     are observable but never mask the primary error.
  *  5. A failure at commit time releases the staged outcome only if the scope
- *     states `commitOutcome: "not-committed"` (see {@link TransactionScope}).
- *     Without that statement the effect can exist, so the staged outcome
+ *     calls {@link TransactionalOptions.onNotCommitted} for its transaction.
+ *     Without that call the effect can exist, so the staged outcome
  *     stays, and a retry cannot run the command a second time. The key answers
  *     `IdempotencyInFlightError` until the lease expires, and then
  *     `reconciliation-required`.

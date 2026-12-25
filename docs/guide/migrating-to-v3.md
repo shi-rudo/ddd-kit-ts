@@ -1520,8 +1520,7 @@ Behavior that a use case or an adapter can notice:
 - A time option above 2147483647 ms throws a `RangeError`, and an invalid
   time option throws a `RangeError` in place of an `Error`.
 - A custom scope that retries calls `onAttemptStart` from the transactional
-  options before each attempt, so `run()` labels a failure by its attempt. It
-  passes the failure of the previous attempt as the argument.
+  options before each attempt, so `run()` labels a failure by its attempt.
 - `InMemoryEventStore.append` rejects an event that is not plain data with a
   `TypeError`. Examples are a function, a class instance, an accessor, an
   `Error`, and a hidden or symbol-keyed property anywhere in the event.
@@ -1724,7 +1723,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `deepEqual` and `valueObjectEquals` compare the prototype of a class
   instance: a class instance no longer equals a record with the same fields.
 - On a leased idempotency store, a failure at commit time keeps the staged
-  outcome, unless the scope states `commitOutcome: "not-committed"`. A retry of
+  outcome, unless the scope calls `onNotCommitted` for it. A retry of
   the same key rejects with `IdempotencyInFlightError`
   until the lease expires. After that, `reconcileIdempotency` decides. In
   rc.15 the retry ran the command again.
@@ -2397,10 +2396,10 @@ The root entry no longer exports `capturePersistenceBaseline`,
   entry has an invalid scale. If your scales come from a file or from the
   environment, convert them to numbers. See [Errors](./money.md#errors).
 - A leased idempotency store releases the key after a failed commit only if the
-  scope states `commitOutcome: "not-committed"` on its rejection. If your
-  `TransactionScope` marks a serialization failure as `retryable: true`, add the
-  property. Otherwise the next attempt of a `RetryingTransactionScope` meets the
-  key of the attempt before it and rejects with `IdempotencyInFlightError`. A
-  custom retrying scope also passes the failure of the previous attempt to
-  `onAttemptStart`. See
+  scope calls the new hook `onNotCommitted` from the transactional options, with
+  the value that the callback resolved with. If your `TransactionScope` knows of
+  a rollback at the commit, for example after a serialization failure, add the
+  call. Otherwise the next attempt of a `RetryingTransactionScope` meets the key
+  of the attempt before it and rejects with `IdempotencyInFlightError`. Do not
+  add the call for a commit with an unknown outcome. See
   [The staged crash window](./idempotency.md#the-staged-crash-window).

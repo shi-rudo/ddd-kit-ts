@@ -107,7 +107,8 @@ logs or metrics, and let the outbox deliver the durable copy.
 ```ts
 interface TransactionalOptions {
   readonly signal?: AbortSignal;
-  readonly onAttemptStart?: (previousFailure?: unknown) => void;
+  readonly onAttemptStart?: () => void;
+  readonly onNotCommitted?: (callbackResult: unknown) => void;
 }
 
 interface TransactionScope<TCtx> {
@@ -122,10 +123,9 @@ A scope that can open more than one transaction for one call, for example a
 retrying scope, calls `onAttemptStart` before each attempt opens its
 transaction. `UnitOfWork.run` uses it to label a failure by the attempt that
 raised it. `RetryingTransactionScope` calls it. A scope that opens one
-transaction per call ignores it. Pass the failure of the previous attempt as
-`previousFailure`. With a leased idempotency store, the kit needs it to release
-the key of an attempt that surely did not commit. A scope that wraps another scope passes the
-options object on unchanged: a copy such as `{ signal }` drops the hook.
+transaction per call ignores it. A scope that
+wraps another scope passes the options object on unchanged: a copy such as
+`{ signal }` drops the hooks.
 
 A scope can reject after `fn` resolved although the commit is durable, for
 example when the connection fails after the scope sent the commit. A scope
@@ -146,6 +146,27 @@ Without that property, the outcome is unknown. `retryable: true` does not
 change this: it recommends a new attempt and states nothing about the commit.
 So a scope that knows of a rollback, for example after a serialization failure,
 states `commitOutcome: "not-committed"` and `retryable: true`.
+
+The scope that owns the transaction also calls `onNotCommitted` before it
+rejects, if `fn` resolved and nothing committed. It passes the value that `fn`
+resolved with:
+
+```ts
+const result = await fn(tx);
+try {
+  await commit(tx);
+} catch (failure) {
+  if (isSerializationFailure(failure)) options?.onNotCommitted?.(result);
+  throw failure;
+}
+```
+
+The value names the transaction. An error cannot do that: it can come from a
+later attempt, or from a second transaction of a wrapping scope. So only this
+call releases a [leased idempotency key](/guide/idempotency#the-staged-crash-window).
+Without the call, the key stays locked until its lease expires. Do not make the
+call when the commit is durable or its outcome is unknown: a command, such as a
+payment, can then run two times.
 
 ::: warning
 Do not mark a connection that failed during the commit as retryable.
@@ -183,7 +204,7 @@ with `drizzle-orm` 0.45.4 over `pg`:
   PostgreSQL answers the commit with a rollback. Drizzle does not read that
   answer, so its `transaction` resolves although nothing committed.
 
-This scope states no `commitOutcome`. After a commit without a reply, Drizzle
+This scope states no `commitOutcome` and does not call `onNotCommitted`. After a commit without a reply, Drizzle
 sends a rollback, and the failure of that rollback hides the failure of the
 commit. `UnitOfWork.run` and `IdempotentUnitOfWork.run` report the outcome
 `"unknown"`. `withCommit` and `withIdempotentCommit` reject with the error of

@@ -524,20 +524,28 @@ describe("a leased claim after a failed commit", () => {
 		});
 
 	type Transaction =
+		| { readonly rolledBack: Error }
 		| { readonly commitFailure: Error }
 		| { readonly openFailure: Error };
 
-	/** Transactions that fail as listed. Each later transaction commits. */
+	/**
+	 * Transactions that fail as listed. Each later transaction commits. Only
+	 * `rolledBack` is reported through `onNotCommitted`.
+	 */
 	function scopeWith(
 		...transactions: Transaction[]
 	): TransactionScope<undefined> {
 		return {
-			transactional: async (work) => {
+			transactional: async (work, options) => {
 				const transaction = transactions.shift();
 				if (transaction && "openFailure" in transaction) {
 					throw transaction.openFailure;
 				}
 				const result = await work(undefined);
+				if (transaction && "rolledBack" in transaction) {
+					options?.onNotCommitted?.(result);
+					throw transaction.rolledBack;
+				}
 				if (transaction) throw transaction.commitFailure;
 				return result;
 			},
@@ -574,9 +582,9 @@ describe("a leased claim after a failed commit", () => {
 		return command;
 	}
 
-	it("is released when the scope states that nothing committed", async () => {
+	it("is released when the scope reports that nothing committed", async () => {
 		const failure = notCommitted();
-		const command = commandOver(scopeWith({ commitFailure: failure }));
+		const command = commandOver(scopeWith({ rolledBack: failure }));
 
 		await expect(command.run()).rejects.toBe(failure);
 
@@ -584,6 +592,15 @@ describe("a leased claim after a failed commit", () => {
 			replayed: false,
 			result: 2,
 		});
+	});
+
+	it("stays when only the rejection states that nothing committed", async () => {
+		const command = commandOver(scopeWith({ commitFailure: notCommitted() }));
+
+		await expect(command.run()).rejects.toThrow("serialization failure");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
 	});
 
 	it("stays when the scope only calls the failure retryable", async () => {
@@ -599,7 +616,7 @@ describe("a leased claim after a failed commit", () => {
 
 	it("does not block the next attempt of a retrying scope when nothing committed", async () => {
 		const command = commandOver(
-			retrying(scopeWith({ commitFailure: notCommitted() })),
+			retrying(scopeWith({ rolledBack: notCommitted() })),
 		);
 
 		await expect(command.run()).resolves.toEqual({
@@ -643,7 +660,7 @@ describe("a leased claim after a failed commit", () => {
 		const command = commandOver(
 			retrying(
 				scopeWith(
-					{ commitFailure: notCommitted() },
+					{ rolledBack: notCommitted() },
 					{ openFailure: connectionRefused() },
 					{ openFailure: connectionRefused() },
 				),
@@ -651,6 +668,55 @@ describe("a leased claim after a failed commit", () => {
 		);
 
 		await expect(command.run()).rejects.toThrow("no connection");
+
+		await expect(command.run()).resolves.toMatchObject({ replayed: false });
+	});
+
+	it("stays after an unknown commit when a custom retrying scope does not tell its attempts", async () => {
+		const inner = scopeWith(
+			{ commitFailure: connectionReset() },
+			{ openFailure: connectionRefused() },
+		);
+		const command = commandOver({
+			transactional: (work, options) =>
+				inner
+					.transactional(work, options)
+					.catch(() => inner.transactional(work, options)),
+		});
+
+		await expect(command.run()).rejects.toThrow("no connection");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
+	});
+
+	it("stays after a durable commit when a second transaction of the scope rolls back", async () => {
+		const primary = scopeWith();
+		const readModel = scopeWith({ rolledBack: notCommitted() });
+		const command = commandOver({
+			transactional: async (work, options) => {
+				const result = await primary.transactional(work, options);
+				await readModel.transactional(async () => "refreshed", options);
+				return result;
+			},
+		});
+
+		await expect(command.run()).rejects.toThrow("serialization failure");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
+	});
+
+	it("is released when nothing committed and the wait for the next attempt is aborted", async () => {
+		const command = commandOver(
+			new RetryingTransactionScope(scopeWith({ rolledBack: notCommitted() }), {
+				sleep: async () => {
+					throw new Error("aborted in the wait");
+				},
+			}),
+		);
+
+		await expect(command.run()).rejects.toThrow("aborted in the wait");
 
 		await expect(command.run()).resolves.toMatchObject({ replayed: false });
 	});
@@ -663,7 +729,7 @@ describe("a leased claim after a failed commit", () => {
 			throw abandonFailure;
 		};
 		const command = commandOver(
-			scopeWith({ commitFailure: failure }),
+			scopeWith({ rolledBack: failure }),
 			idempotency,
 		);
 

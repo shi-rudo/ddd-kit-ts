@@ -1,4 +1,8 @@
-import { KitWiringError, type TransactionScope } from "@shirudo/ddd-kit";
+import {
+	KitWiringError,
+	type TransactionalOptions,
+	type TransactionScope,
+} from "@shirudo/ddd-kit";
 import type { DrizzleConfig } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
@@ -36,6 +40,7 @@ export class DrizzleOnPgTransactionScope<
 
 	transactional<T>(
 		fn: (tx: DrizzlePgTransaction<TSchema>) => Promise<T>,
+		options?: TransactionalOptions,
 	): Promise<T> {
 		let client: PoolClient;
 		const scope = new PgTransactionScope({
@@ -68,7 +73,7 @@ export class DrizzleOnPgTransactionScope<
 			}
 			statements.assertSessionIntact();
 			return result;
-		});
+		}, options);
 	}
 }
 

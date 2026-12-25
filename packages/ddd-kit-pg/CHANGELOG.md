@@ -29,7 +29,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `commitOutcome` that `UnitOfWork` reports on its `CommitError`: `"unknown"` for
   a `COMMIT` without an answer, and `"not-committed"` for a `COMMIT` that rolled
   back, a serialization failure, a deadlock, and a connection that failed before
-  the `COMMIT`. It survives a lost connection, and it closes its
+  the `COMMIT`. In these `"not-committed"` cases it also calls `onNotCommitted`,
+  which releases a leased idempotency key. It survives a lost connection, and it closes its
   executor when the transaction ends. Its executor runs statements that start
   together, for example from `Promise.all`, one after another, and `COMMIT` and
   `ROLLBACK` wait for them. The option `isolationLevel` begins each

@@ -9,7 +9,9 @@ import {
 	RetryingTransactionScope,
 	type TransactionScope,
 	UnitOfWork,
+	withIdempotentCommit,
 } from "@shirudo/ddd-kit";
+import { InMemoryLeasedIdempotencyStore } from "@shirudo/ddd-kit/testing";
 import { Pool, type PoolClient } from "pg";
 import {
 	afterEach,
@@ -662,6 +664,144 @@ describe("PgTransactionScope", () => {
 					commitOutcome: "not-committed",
 				},
 			});
+		});
+	});
+
+	describe("the call of onNotCommitted", () => {
+		/** The values that the scope reports for one transaction. */
+		const reportsOf = async (
+			reportingScope: PgTransactionScope,
+			work: (executor: PgQueryExecutor) => Promise<unknown>,
+		) => {
+			const reports: unknown[] = [];
+			await reportingScope
+				.transactional(work, {
+					onNotCommitted: (result) => {
+						reports.push(result);
+					},
+				})
+				.catch(() => {});
+			return reports;
+		};
+		const selectsOne = async (executor: PgQueryExecutor) => {
+			await executor.query("SELECT 1");
+			return "result";
+		};
+
+		it("names the result of the callback after a COMMIT that rolled back", async () => {
+			const reports = await reportsOf(scope, async (executor) => {
+				await executor.query("SELECT 1 / 0").catch(() => {});
+				return "result";
+			});
+
+			expect(reports).toEqual(["result"]);
+		});
+
+		it("names the result of the callback after a serialization failure at the COMMIT", async () => {
+			const { pool } = poolRejecting(
+				"COMMIT",
+				Object.assign(new Error("could not serialize"), {
+					code: "40001",
+					severity: "ERROR",
+				}),
+			);
+
+			expect(await reportsOf(new PgTransactionScope(pool), selectsOne)).toEqual(
+				["result"],
+			);
+		});
+
+		it("names the result of the callback when it caught the failure of the BEGIN", async () => {
+			const { pool } = poolRejecting("BEGIN", new Error("no BEGIN"));
+
+			const reports = await reportsOf(
+				new PgTransactionScope(pool),
+				async (executor) => {
+					await executor.query("SELECT 1").catch(() => {});
+					return "result";
+				},
+			);
+
+			expect(reports).toEqual(["result"]);
+		});
+
+		it("does not come after a COMMIT without an answer", async () => {
+			const { pool } = poolRejecting(
+				"COMMIT",
+				new Error("Connection terminated unexpectedly"),
+			);
+
+			expect(await reportsOf(new PgTransactionScope(pool), selectsOne)).toEqual(
+				[],
+			);
+		});
+
+		it("does not come after a commit, after a rejected callback, or without a connection", async () => {
+			const refusing = new PgTransactionScope({
+				connect: async () => {
+					throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+				},
+			});
+
+			expect(await reportsOf(scope, selectsOne)).toEqual([]);
+			expect(
+				await reportsOf(scope, async () => {
+					throw new Error("the work failed");
+				}),
+			).toEqual([]);
+			expect(await reportsOf(refusing, selectsOne)).toEqual([]);
+		});
+
+		it("lets RetryingTransactionScope run a command with a leased key again", async () => {
+			let commits = 0;
+			const failsFirstCommit: PgClientPool = {
+				connect: async () => {
+					const client = await database.pool.connect();
+					const query = client.query.bind(client) as (
+						...statement: unknown[]
+					) => Promise<unknown>;
+					return new Proxy(client, {
+						get(target, name) {
+							if (name !== "query") {
+								const member = Reflect.get(target, name);
+								return typeof member === "function"
+									? member.bind(target)
+									: member;
+							}
+							return async (...statement: unknown[]) => {
+								if (statement[0] !== "COMMIT" || ++commits > 1) {
+									return query(...statement);
+								}
+								await query("ROLLBACK");
+								throw Object.assign(new Error("could not serialize"), {
+									code: "40001",
+									severity: "ERROR",
+								});
+							};
+						},
+					});
+				},
+			};
+
+			const outcome = await withIdempotentCommit(
+				{
+					scope: new RetryingTransactionScope(
+						new PgTransactionScope(failsFirstCommit),
+						{ sleep: async () => {} },
+					),
+					outbox: outboxWriterAcceptingEventLoss(),
+					idempotency: new InMemoryLeasedIdempotencyStore<PgQueryExecutor>(),
+					reconcileIdempotency: async () => "unknown" as const,
+				},
+				{ key: "increment", fingerprint: "1" },
+				async (executor) => {
+					await increment(executor, 1);
+					return "incremented";
+				},
+			);
+
+			expect(outcome).toEqual({ replayed: false, result: "incremented" });
+			expect(await counterValue(1)).toBe(1);
 		});
 	});
 
