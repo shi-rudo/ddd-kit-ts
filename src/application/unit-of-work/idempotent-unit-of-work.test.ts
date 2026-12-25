@@ -16,6 +16,7 @@ import {
 } from "../../persistence/repository/repository";
 import { RetryingTransactionScope } from "../../persistence/repository/retrying-scope";
 import type { TransactionScope } from "../../persistence/repository/scope";
+import { toPublicErrorView } from "../../presentation/errors";
 import { InMemoryIdempotencyStore } from "../idempotency/adapters/in-memory-idempotency-store";
 import { InMemoryLeasedIdempotencyStore } from "../idempotency/adapters/in-memory-leased-idempotency-store";
 import type {
@@ -561,7 +562,7 @@ describe("IdempotentUnitOfWork with a leased store", () => {
 		expect(executions).toBe(1);
 	});
 
-	it("reports a lost lease as a commit error that did not commit, and releases the claim", async () => {
+	it("gives the caller the failure of the lease renewal unchanged, and releases the claim", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-07-14T10:00:00.000Z"));
 		const idempotency = new InMemoryLeasedIdempotencyStore<undefined>({
@@ -592,16 +593,67 @@ describe("IdempotentUnitOfWork with a leased store", () => {
 		await vi.advanceTimersByTimeAsync(40);
 		release();
 
-		await expect(execution).rejects.toMatchObject({
-			code: "COMMIT_FAILED",
-			commitOutcome: "not-committed",
-			cause: renewalFailure,
-		});
+		await expect(execution).rejects.toBe(renewalFailure);
 		expect(table.rows.size).toBe(0);
 		expect(await outbox.getPending()).toHaveLength(0);
 		await expect(
 			idempotency.claim(undefined, request.key, request.fingerprint),
 		).resolves.toMatchObject({ status: "claimed" });
+	});
+
+	/** A run whose lease expires after `complete`, while the transaction is open. */
+	function runThatLosesItsLeaseAfterComplete(
+		decorate?: (
+			scope: TransactionScope<undefined>,
+		) => TransactionScope<undefined>,
+	) {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date("2026-07-14T10:00:00.000Z"));
+		const idempotency = new InMemoryLeasedIdempotencyStore<undefined>({
+			leaseDurationMs: 100,
+			renewAfterMs: 40,
+		});
+		const complete = idempotency.complete.bind(idempotency);
+		idempotency.complete = async (...args) => {
+			await complete(...args);
+			vi.setSystemTime(Date.now() + 1_000);
+			await vi.advanceTimersByTimeAsync(40);
+		};
+		const fixture = createFixture({ idempotency, decorate });
+		const execution = fixture.uow.run(request, async ({ repositories }) => {
+			repositories.orders.add(Order.place(orderId));
+			return "must roll back";
+		});
+		return { ...fixture, execution };
+	}
+
+	it("tells the client to retry with the same key when the lease expired before the commit", async () => {
+		const { table, outbox, execution } = runThatLosesItsLeaseAfterComplete();
+
+		const error = await execution.catch((rejection: unknown) => rejection);
+
+		expect(error).toMatchObject({ code: "IDEMPOTENCY_CLAIM_LOST" });
+		expect(toPublicErrorView(error)).toMatchObject({
+			code: "IDEMPOTENCY_CLAIM_LOST",
+			retryable: true,
+		});
+		expect(table.rows.size).toBe(0);
+		expect(await outbox.getPending()).toHaveLength(0);
+	});
+
+	it("reports a rollback that failed after a lost lease", async () => {
+		const rollbackFailure = new Error("connection lost during rollback");
+		const { execution } = runThatLosesItsLeaseAfterComplete((scope) => ({
+			transactional: (work, options) =>
+				scope.transactional(work, options).catch(() => {
+					throw rollbackFailure;
+				}),
+		}));
+
+		await expect(execution).rejects.toMatchObject({
+			code: "ROLLBACK_FAILED",
+			cause: { code: "IDEMPOTENCY_CLAIM_LOST" },
+		});
 	});
 
 	it("reports a failed confirmation to the observer and resolves the committed run", async () => {

@@ -48,10 +48,10 @@ export interface LeasedIdempotentUnitOfWorkDeps<
  *
  * - The store writes the outcome after the flush of the repositories and
  *   before the outbox write.
- * - A failure of `claim` or of `complete` reaches the caller unchanged, and
- *   the transaction rolls back.
- * - If a leased store loses its lease before the commit, `run()` rejects with
- *   a `CommitError` whose `commitOutcome` is `"not-committed"`.
+ * - A failure of the store before the commit reaches the caller unchanged,
+ *   and the transaction rolls back. This applies to `claim`, to `complete`,
+ *   and to the renewal of a lease. So a lost lease is an
+ *   `IdempotencyClaimLostError`, and no write is durable.
  *
  * Construct one instance per operation, as for `UnitOfWork`.
  */
