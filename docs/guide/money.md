@@ -711,7 +711,7 @@ The errors have two owners. A value from outside gives a `DomainError`.
 | `MONEY_CURRENCY_MISMATCH` | adding or subtracting different currencies |
 | `MONEY_SCALE_MISMATCH` | adding or subtracting different scales |
 | `MONEY_PRECISION_LOSS` | exact parse or exact rescale would lose non-zero digits |
-| `UNKNOWN_CURRENCY` | a `MoneyFactory` resolver has no scale for the currency |
+| `UNKNOWN_CURRENCY` | the resolver, or your lookup for `parseMoneyInput`, has no scale for the currency |
 
 Treat these as validation and domain errors. Do not retry them.
 
@@ -729,6 +729,13 @@ your alerts for server errors see the defect.
 broken table fails at the start of the application. For example, a scale that
 comes from an environment variable is a string, and the resolver rejects it.
 The factory checks the answer of a custom resolver at each call.
+
+Use `moneyFromDto` for a scale that a store or a message holds. It reports a
+corrupt scale as `INVALID_MONEY`. `parseMoneyInput` and `rescaleMoney` read the
+scale as a choice of the application. In a `SnapshotModel`, a corrupt stored
+scale must give a `DomainError`. Only then does the load report
+`SNAPSHOT_CORRUPTED`, so that your recipe can discard the snapshot. With a
+wiring error, each load of the aggregate fails.
 
 ## FX
 

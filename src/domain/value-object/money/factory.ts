@@ -1,7 +1,7 @@
 import { boundMember } from "../../../internal/member-function";
-import { UnknownCurrencyError } from "./errors";
 import {
 	assertConfiguredScale,
+	assertResolvedScale,
 	type CurrencyCode,
 	type Money,
 	moneyOfMinor,
@@ -62,8 +62,7 @@ export function createMoneyFactory(
 	const scaleFor = boundMember(options, "scaleFor");
 	const scaleOf = (currency: CurrencyCode): number => {
 		const scale = scaleFor(currency);
-		if (scale === undefined) throw new UnknownCurrencyError(currency);
-		assertConfiguredScale(scale, currency);
+		assertResolvedScale(scale, currency);
 		return scale;
 	};
 	return Object.freeze({

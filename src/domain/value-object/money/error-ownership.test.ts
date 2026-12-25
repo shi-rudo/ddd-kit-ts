@@ -39,12 +39,12 @@ describe("a defect of the application", () => {
 			expect(error).toMatchObject({
 				code: "INVALID_MONEY_SCALE",
 				category: "WIRING",
-				details: { currency: "EUR" },
+				details: { currency: '"EUR"' },
 			});
 		},
 	);
 
-	it.each(invalidScales)(
+	it.each(invalidScales.filter((scale) => scale !== null))(
 		"reports the scale %s of a custom resolver as a wiring error",
 		(scale) => {
 			const money = createMoneyFactory({ scaleFor: () => scale as number });
@@ -52,7 +52,7 @@ describe("a defect of the application", () => {
 			expect(thrownBy(() => money.parse("10.99", "EUR"))).toMatchObject({
 				code: "INVALID_MONEY_SCALE",
 				category: "WIRING",
-				details: { currency: "EUR" },
+				details: { currency: '"EUR"' },
 			});
 		},
 	);
@@ -125,4 +125,41 @@ describe("a value from outside", () => {
 			category: "DOMAIN",
 		});
 	});
+
+	it.each([undefined, null])(
+		"gives UNKNOWN_CURRENCY when the lookup of the scale found %s",
+		(missing) => {
+			const scale = missing as unknown as number;
+			const money = createMoneyFactory({ scaleFor: () => scale });
+
+			for (const run of [
+				() => money.parse("1", "XXX"),
+				() => parseMoneyInput("1", { currency: "XXX", scale }),
+				() => tryParseMoneyInput("1", { currency: "XXX", scale }),
+			]) {
+				expect(thrownBy(run)).toMatchObject({
+					code: "UNKNOWN_CURRENCY",
+					category: "DOMAIN",
+				});
+			}
+		},
+	);
+
+	it("gives INVALID_MONEY for an invalid currency code, also when its lookup gave no valid scale", () => {
+		for (const parse of [parseMoneyInput, tryParseMoneyInput]) {
+			const run = () => parse("1", { currency: "", scale: Number.NaN });
+
+			expect(thrownBy(run)).toMatchObject({ code: "INVALID_MONEY" });
+		}
+	});
+});
+
+it("limits the length of a currency code in the details of a wiring error", () => {
+	const money = createMoneyFactory({ scaleFor: () => Number.NaN });
+
+	const error = thrownBy(() => money.parse("1", "X".repeat(1_000_000)));
+
+	expect(
+		JSON.stringify((error as { details: unknown }).details).length,
+	).toBeLessThan(200);
 });

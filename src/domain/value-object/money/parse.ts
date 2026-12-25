@@ -4,7 +4,8 @@ import {
 	MoneyPrecisionLossError,
 } from "./errors";
 import {
-	assertConfiguredScale,
+	assertResolvedScale,
+	assertValidCurrency,
 	type CurrencyCode,
 	type Money,
 	moneyOfMinor,
@@ -13,7 +14,13 @@ import {
 /** Options for {@link parseMoneyInput}. */
 export interface ParseMoneyInputOptions {
 	readonly currency: CurrencyCode;
-	/** Target scale; the kit ships no currency table, so it is explicit. */
+	/**
+	 * Target scale; the kit ships no currency table, so it is explicit. The
+	 * application chooses it, so an invalid value is the wiring error
+	 * `INVALID_MONEY_SCALE`. Without a value, the parser throws
+	 * `UNKNOWN_CURRENCY`. Read a scale that a store or a message holds with
+	 * `moneyFromDto`, which reports a corrupt value as `INVALID_MONEY`.
+	 */
 	readonly scale: number;
 }
 
@@ -53,10 +60,11 @@ export function parseMoneyInput(
 	options: ParseMoneyInputOptions,
 ): Money {
 	const { currency, scale } = options;
+	assertValidCurrency(currency);
 	// Validated BEFORE padEnd/BigInt: an out-of-range scale (e.g. from
 	// a buggy resolver) must fail fast as INVALID_MONEY_SCALE, not buy
 	// superlinear conversion work or a raw RangeError first.
-	assertConfiguredScale(scale, currency);
+	assertResolvedScale(scale, currency);
 	if (typeof input !== "string" || input.length > MAX_INPUT_LENGTH) {
 		throw new InvalidMoneyError(
 			`money input must be a decimal string of at most ${MAX_INPUT_LENGTH} characters; got ${describeValue(input)}`,

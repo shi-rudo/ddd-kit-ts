@@ -2384,6 +2384,13 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - An amount above `Number.MAX_SAFE_INTEGER` throws
     `MONEY_SNAPSHOT_LIMIT_EXCEEDED` in `moneyToSnapshot`.
 
+  `parseMoneyInput` throws `UNKNOWN_CURRENCY` when the scale is `undefined` or
+  `null`, for example after a lookup of an unknown currency.
+
+  Search for a `SnapshotModel`, a fold, or a decoder that passes a stored scale
+  to `parseMoneyInput` or `rescaleMoney`. Use `moneyFromDto` for the stored
+  value. Otherwise a corrupt scale no longer gives `SNAPSHOT_CORRUPTED`.
+
   Search for code that catches `InvalidMoneyError` or `DomainError` around
   these functions. `currencyScaleFromRecord` now throws at its call when an
   entry has an invalid scale. If your scales come from a file or from the

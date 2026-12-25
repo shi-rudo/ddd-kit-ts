@@ -1,5 +1,9 @@
 import { KitWiringError } from "../../../errors/kit-errors";
-import { describeValue, InvalidMoneyError } from "./errors";
+import {
+	describeValue,
+	InvalidMoneyError,
+	UnknownCurrencyError,
+} from "./errors";
 
 /**
  * Currency identifier for {@link Money}. The kit deliberately ships no
@@ -131,8 +135,28 @@ export function assertConfiguredScale(
 			currency === undefined
 				? describeInvalidScale(scale)
 				: `${describeInvalidScale(scale)} for ${describeValue(currency)}`,
-		details: { scale: describeValue(scale), currency },
+		details: {
+			scale: describeValue(scale),
+			...(currency !== undefined && { currency: describeValue(currency) }),
+		},
 	});
+}
+
+/**
+ * Guard for a scale that the application looked up for a currency. The
+ * currency can come from the request, so a lookup without a result is
+ * `UNKNOWN_CURRENCY`. Only a scale that the lookup found and that is not
+ * valid is a defect of the application. Module-internal export, not part
+ * of the package entry.
+ */
+export function assertResolvedScale(
+	scale: unknown,
+	currency: CurrencyCode,
+): asserts scale is number {
+	if (scale === undefined || scale === null) {
+		throw new UnknownCurrencyError(currency);
+	}
+	assertConfiguredScale(scale, currency);
 }
 
 /**

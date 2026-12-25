@@ -77,7 +77,7 @@ export class UnknownCurrencyError extends DomainError<"UNKNOWN_CURRENCY"> {
 	constructor(currency: string) {
 		super({
 			code: "UNKNOWN_CURRENCY",
-			message: `The currency scale resolver has no entry for ${describeValue(currency)}`,
+			message: `No scale is known for the currency ${describeValue(currency)}`,
 		});
 	}
 }
