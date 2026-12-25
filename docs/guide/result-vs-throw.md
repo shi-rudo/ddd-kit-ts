@@ -460,7 +460,7 @@ the client can act on:
 | `DOMAIN_TRANSITION_GUARD_REJECTED` | 409 | | A guard rejected the action in this state |
 | `IDEMPOTENCY_IN_FLIGHT` | 409 | `true` | The first request with this key still runs |
 | `IDEMPOTENCY_KEY_REUSE` | 422 | | The key belongs to a different request |
-| `INVALID_MONEY`, `MONEY_*`, `UNKNOWN_CURRENCY` | 422 | | The amount is not valid |
+| `INVALID_MONEY`, `MONEY_CURRENCY_MISMATCH`, `MONEY_SCALE_MISMATCH`, `MONEY_PRECISION_LOSS`, `UNKNOWN_CURRENCY` | 422 | | The amount is not valid |
 | `VALIDATION_FAILED` | 422 | | The submitted data is not valid |
 | `IDEMPOTENCY_CLAIM_LOST` | 503 | `true` | A second worker took the key over |
 | `IDEMPOTENCY_RECONCILIATION_REQUIRED` | 503 | | Nobody knows if the earlier request took effect |

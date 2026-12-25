@@ -1,9 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-	InvalidMoneyError,
-	MoneyPrecisionLossError,
-	UnknownCurrencyError,
-} from "./errors";
+import { MoneyPrecisionLossError, UnknownCurrencyError } from "./errors";
 import {
 	createMoneyFactory,
 	currencyScaleFromIntl,
@@ -77,8 +73,12 @@ describe("createMoneyFactory", () => {
 	it("rejects an invalid scale from the resolver", () => {
 		const broken = createMoneyFactory({ scaleFor: () => 2.5 });
 
-		expect(() => broken.scaleOf("EUR")).toThrow(InvalidMoneyError);
-		expect(() => broken.zero("EUR")).toThrow(InvalidMoneyError);
+		expect(() => broken.scaleOf("EUR")).toThrow(
+			expect.objectContaining({ code: "INVALID_MONEY_SCALE" }),
+		);
+		expect(() => broken.zero("EUR")).toThrow(
+			expect.objectContaining({ code: "INVALID_MONEY_SCALE" }),
+		);
 	});
 
 	it("parse is exact-only: over-precise input is rejected, never rounded", () => {
@@ -227,14 +227,14 @@ describe("formatting (presentation only)", () => {
 				{ amountMinor: 10.99, currency: "EUR", scale: 2 } as unknown as Money,
 				"en-US",
 			),
-		).toThrow(InvalidMoneyError);
+		).toThrow(expect.objectContaining({ code: "INVALID_MONEY_ARGUMENT" }));
 		expect(() =>
 			createMoneyFormatter("en-US")({
 				amountMinor: 10.99,
 				currency: "EUR",
 				scale: 2,
 			} as unknown as Money),
-		).toThrow(InvalidMoneyError);
+		).toThrow(expect.objectContaining({ code: "INVALID_MONEY_ARGUMENT" }));
 	});
 
 	it("propagates Intl's RangeError for valid Money with a non-Intl currency", () => {
@@ -256,16 +256,18 @@ describe("formatting (presentation only)", () => {
 
 	it("rejects non-Money before it constructs an Intl formatter", () => {
 		// "EU" is ill-formed for Intl. A RangeError instead of
-		// InvalidMoneyError would prove the guard ran after Intl.
+		// the wiring error would prove the guard ran after Intl.
 		const notMoney = {
 			amountMinor: 10.99,
 			currency: "EU",
 			scale: 2,
 		} as unknown as Money;
 
-		expect(() => formatMoney(notMoney, "en-US")).toThrow(InvalidMoneyError);
+		expect(() => formatMoney(notMoney, "en-US")).toThrow(
+			expect.objectContaining({ code: "INVALID_MONEY_ARGUMENT" }),
+		);
 		expect(() => createMoneyFormatter("en-US")(notMoney)).toThrow(
-			InvalidMoneyError,
+			expect.objectContaining({ code: "INVALID_MONEY_ARGUMENT" }),
 		);
 	});
 

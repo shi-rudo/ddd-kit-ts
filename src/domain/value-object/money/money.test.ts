@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { DomainError } from "../../../errors/kit-errors";
+import { DomainError, KitWiringError } from "../../../errors/kit-errors";
 import { InvalidMoneyError, MoneyPrecisionLossError } from "./errors";
 import {
 	isMoney,
@@ -154,8 +154,8 @@ describe("Money DTO boundary", () => {
 					// @ts-expect-error boundary guard against untyped callers
 					{ amountMinor: 1099, currency: "EUR", scale: 2 },
 				),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_ARGUMENT",
 		);
 	});
 });
@@ -325,8 +325,8 @@ describe("hard bounds (hostile input cannot buy unbounded CPU or memory)", () =>
 	it("rejects an out-of-bounds scale before any conversion work", () => {
 		expectKitError(
 			() => parseMoneyInput("10.99", { currency: "EUR", scale: 10_000_000 }),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_SCALE",
 		);
 	});
 
@@ -339,8 +339,8 @@ describe("hard bounds (hostile input cannot buy unbounded CPU or memory)", () =>
 					currency: "EUR",
 					scale: Number.MAX_SAFE_INTEGER,
 				}),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_SCALE",
 		);
 	});
 
@@ -453,8 +453,8 @@ describe("moneyToDecimalString", () => {
 					currency: "EUR",
 					scale: 2,
 				} as unknown as Money),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_ARGUMENT",
 		);
 	});
 });

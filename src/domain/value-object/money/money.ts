@@ -1,4 +1,9 @@
-import { describeValue, InvalidMoneyError } from "./errors";
+import { KitWiringError } from "../../../errors/kit-errors";
+import {
+	describeValue,
+	InvalidMoneyError,
+	UnknownCurrencyError,
+} from "./errors";
 
 /**
  * Currency identifier for {@link Money}. The kit deliberately ships no
@@ -70,6 +75,9 @@ export type MoneyDto = {
 	readonly scale: number;
 };
 
+const NOT_MONEY =
+	"expected a Money value ({ amountMinor: bigint, currency: string, scale: number })";
+
 const INTEGER_STRING = /^-?\d+$/;
 
 /**
@@ -81,7 +89,7 @@ const INTEGER_STRING = /^-?\d+$/;
  * - scale: at most 64 (ETH wei is 18)
  * - currency: at most 32 characters (ISO 4217 needs 3)
  *
- * Everything past a bound is `INVALID_MONEY` by construction, and the
+ * A value from outside past a bound is `INVALID_MONEY`, and the
  * DTO/parse boundaries reject oversized strings before converting them.
  */
 const MONEY_AMOUNT_LIMIT = 10n ** 96n;
@@ -106,22 +114,55 @@ function isValidCurrency(currency: unknown): currency is string {
 	);
 }
 
-/**
- * Scale guard for operations that must validate a TARGET scale before
- * computing with it (10^scale on an unchecked value is an attack
- * surface). Module-internal export, not part of the package entry.
- */
-export function assertValidScale(scale: number): void {
-	if (!isValidScale(scale)) {
-		throw new InvalidMoneyError(
-			`scale must be an integer between 0 and ${MAX_MONEY_SCALE}; got ${describeValue(scale)}`,
-		);
-	}
+function describeInvalidScale(scale: unknown): string {
+	return `scale must be an integer between 0 and ${MAX_MONEY_SCALE}; got ${describeValue(scale)}`;
 }
 
 /**
- * Currency counterpart to {@link assertValidScale}, for call sites
- * that must reject a wiring-provided currency before any input work.
+ * Guard for a scale that the application chooses: an entry of its currency
+ * table, or a target scale. Runs before any computation, because 10^scale
+ * of an unchecked value has no bound on its cost. Module-internal export,
+ * not part of the package entry.
+ */
+export function assertConfiguredScale(
+	scale: unknown,
+	currency?: CurrencyCode,
+): asserts scale is number {
+	if (isValidScale(scale)) return;
+	throw new KitWiringError({
+		code: "INVALID_MONEY_SCALE",
+		message:
+			currency === undefined
+				? describeInvalidScale(scale)
+				: `${describeInvalidScale(scale)} for ${describeValue(currency)}`,
+		details: {
+			scale: describeValue(scale),
+			...(currency !== undefined && { currency: describeValue(currency) }),
+		},
+	});
+}
+
+/**
+ * Guard for a scale that the application looked up for a currency. The
+ * currency can come from the request, so a lookup without a result is
+ * `UNKNOWN_CURRENCY`. Only a scale that the lookup found and that is not
+ * valid is a defect of the application. Module-internal export, not part
+ * of the package entry.
+ */
+export function assertResolvedScale(
+	scale: unknown,
+	currency: CurrencyCode,
+): asserts scale is number {
+	if (scale === undefined || scale === null) {
+		throw new UnknownCurrencyError(currency);
+	}
+	assertConfiguredScale(scale, currency);
+}
+
+/**
+ * Currency guard for call sites that must reject an invalid code before
+ * any input work. A code can come from the request, so the failure is
+ * `INVALID_MONEY`.
  * Module-internal export, not part of the package entry.
  */
 export function assertValidCurrency(currency: unknown): void {
@@ -141,7 +182,7 @@ export function assertValidCurrency(currency: unknown): void {
  * through `moneyFromDto` instead.
  */
 export function moneyFromUnknown(value: unknown): Money {
-	assertMoney(value);
+	if (!isMoney(value)) throw new InvalidMoneyError(NOT_MONEY);
 	return moneyOfMinor(value.amountMinor, value.currency, value.scale);
 }
 
@@ -176,7 +217,9 @@ export function moneyOfMinor(
 		);
 	}
 	assertValidCurrency(currency);
-	assertValidScale(scale);
+	if (!isValidScale(scale)) {
+		throw new InvalidMoneyError(describeInvalidScale(scale));
+	}
 	return Object.freeze({ amountMinor, currency, scale }) as Money;
 }
 
@@ -247,14 +290,16 @@ export function isMoney(value: unknown): value is Money {
 }
 
 /**
- * Loud form of {@link isMoney} for boundary functions. Module-internal
- * export, not part of the package entry.
+ * Guard for the functions that emit Money. The application holds their
+ * argument, so a value that is not Money is a defect of the application.
+ * Module-internal export, not part of the package entry.
  */
 export function assertMoney(value: unknown): asserts value is Money {
 	if (!isMoney(value)) {
-		throw new InvalidMoneyError(
-			"expected a Money value ({ amountMinor: bigint, currency: string, scale: number })",
-		);
+		throw new KitWiringError({
+			code: "INVALID_MONEY_ARGUMENT",
+			message: NOT_MONEY,
+		});
 	}
 }
 

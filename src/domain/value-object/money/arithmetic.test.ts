@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { DomainError } from "../../../errors/kit-errors";
+import { DomainError, KitWiringError } from "../../../errors/kit-errors";
 import {
 	addMoney,
 	negateMoney,
@@ -143,13 +143,13 @@ describe("rescaleMoney (lossless only: the kit never rounds outside parsing)", (
 	it("rejects an out-of-bounds target scale before computing", () => {
 		expectKitError(
 			() => rescaleMoney(moneyOfMinor(1099n, "EUR", 2), 65),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_SCALE",
 		);
 		expectKitError(
 			() => rescaleMoney(moneyOfMinor(1099n, "EUR", 2), -1),
-			InvalidMoneyError,
-			"INVALID_MONEY",
+			KitWiringError,
+			"INVALID_MONEY_SCALE",
 		);
 	});
 

@@ -3,7 +3,7 @@ import {
 	MoneyPrecisionLossError,
 	MoneyScaleMismatchError,
 } from "./errors";
-import { assertValidScale, type Money, moneyOfMinor } from "./money";
+import { assertConfiguredScale, type Money, moneyOfMinor } from "./money";
 
 /**
  * Exact operations only. Everything here is closed (Money in, Money
@@ -57,11 +57,14 @@ export function negateMoney(money: Money): Money {
  * belong to your calculation library. The intended use is aligning
  * mixed-scale amounts for `addMoney`/`subtractMoney` by upscaling the
  * coarser one.
+ *
+ * The application chooses the target scale, so an invalid value is the
+ * wiring error `INVALID_MONEY_SCALE`.
  */
 export function rescaleMoney(money: Money, scale: number): Money {
 	// Validated BEFORE 10^(scale diff): an unchecked target scale is
 	// an amplification vector.
-	assertValidScale(scale);
+	assertConfiguredScale(scale);
 	if (scale === money.scale) return money;
 	if (scale > money.scale) {
 		return moneyOfMinor(

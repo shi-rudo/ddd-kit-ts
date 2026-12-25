@@ -46,7 +46,7 @@ describe("tryParseMoneyInput", () => {
 				// biome-ignore lint/suspicious/noExplicitAny: deliberate misuse
 				scale: "2" as any,
 			}),
-		).toThrow(InvalidMoneyError);
+		).toThrow(expect.objectContaining({ code: "INVALID_MONEY_SCALE" }));
 		expect(() =>
 			tryParseMoneyInput("10.99", { currency: "", scale: 2 }),
 		).toThrow(InvalidMoneyError);
