@@ -506,3 +506,169 @@ describe("withIdempotentCommit with a leased store", () => {
 		});
 	});
 });
+
+describe("a leased claim after a failed commit", () => {
+	const notCommitted = () =>
+		Object.assign(new Error("serialization failure at the COMMIT"), {
+			retryable: true,
+			commitOutcome: "not-committed",
+		});
+	const connectionReset = () =>
+		Object.assign(new Error("connection reset at the COMMIT"), {
+			retryable: true,
+		});
+	const connectionRefused = () =>
+		Object.assign(new Error("no connection for a new transaction"), {
+			retryable: true,
+			commitOutcome: "not-committed",
+		});
+
+	type Transaction =
+		| { readonly commitFailure: Error }
+		| { readonly openFailure: Error };
+
+	/** Transactions that fail as listed. Each later transaction commits. */
+	function scopeWith(
+		...transactions: Transaction[]
+	): TransactionScope<undefined> {
+		return {
+			transactional: async (work) => {
+				const transaction = transactions.shift();
+				if (transaction && "openFailure" in transaction) {
+					throw transaction.openFailure;
+				}
+				const result = await work(undefined);
+				if (transaction) throw transaction.commitFailure;
+				return result;
+			},
+		};
+	}
+
+	const retrying = (inner: TransactionScope<undefined>) =>
+		new RetryingTransactionScope(inner, { sleep: async () => {} });
+
+	function commandOver(
+		commandScope: TransactionScope<undefined>,
+		idempotency = new InMemoryLeasedIdempotencyStore<undefined>(),
+	) {
+		const reported: unknown[] = [];
+		const command = {
+			executions: 0,
+			reported,
+			run: () =>
+				withIdempotentCommit(
+					{
+						...createDeps(idempotency),
+						scope: commandScope,
+						onIdempotencyError: (error: unknown) => {
+							reported.push(error);
+						},
+					},
+					request,
+					async () => {
+						command.executions += 1;
+						return command.executions;
+					},
+				),
+		};
+		return command;
+	}
+
+	it("is released when the scope states that nothing committed", async () => {
+		const failure = notCommitted();
+		const command = commandOver(scopeWith({ commitFailure: failure }));
+
+		await expect(command.run()).rejects.toBe(failure);
+
+		await expect(command.run()).resolves.toEqual({
+			replayed: false,
+			result: 2,
+		});
+	});
+
+	it("stays when the scope only calls the failure retryable", async () => {
+		const command = commandOver(
+			scopeWith({ commitFailure: connectionReset() }),
+		);
+
+		await expect(command.run()).rejects.toThrow("connection reset");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
+	});
+
+	it("does not block the next attempt of a retrying scope when nothing committed", async () => {
+		const command = commandOver(
+			retrying(scopeWith({ commitFailure: notCommitted() })),
+		);
+
+		await expect(command.run()).resolves.toEqual({
+			replayed: false,
+			result: 2,
+		});
+		await expect(command.run()).resolves.toEqual({
+			replayed: true,
+			result: 2,
+		});
+	});
+
+	it("stops a retrying scope from a second execution after an unknown commit", async () => {
+		const command = commandOver(
+			retrying(scopeWith({ commitFailure: connectionReset() })),
+		);
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+
+		expect(command.executions).toBe(1);
+	});
+
+	it("stays after an unknown commit when the next attempt cannot open its transaction", async () => {
+		const command = commandOver(
+			retrying(
+				scopeWith(
+					{ commitFailure: connectionReset() },
+					{ openFailure: connectionRefused() },
+					{ openFailure: connectionRefused() },
+				),
+			),
+		);
+
+		await expect(command.run()).rejects.toThrow("no connection");
+
+		await expect(command.run()).rejects.toThrow(IdempotencyInFlightError);
+		expect(command.executions).toBe(1);
+	});
+
+	it("is released when nothing committed and the next attempt cannot open its transaction", async () => {
+		const command = commandOver(
+			retrying(
+				scopeWith(
+					{ commitFailure: notCommitted() },
+					{ openFailure: connectionRefused() },
+					{ openFailure: connectionRefused() },
+				),
+			),
+		);
+
+		await expect(command.run()).rejects.toThrow("no connection");
+
+		await expect(command.run()).resolves.toMatchObject({ replayed: false });
+	});
+
+	it("keeps the commit failure and reports a release that fails", async () => {
+		const failure = notCommitted();
+		const abandonFailure = new Error("abandon failed");
+		const idempotency = new InMemoryLeasedIdempotencyStore<undefined>();
+		idempotency.abandon = async () => {
+			throw abandonFailure;
+		};
+		const command = commandOver(
+			scopeWith({ commitFailure: failure }),
+			idempotency,
+		);
+
+		await expect(command.run()).rejects.toBe(failure);
+
+		expect(command.reported).toEqual([abandonFailure]);
+	});
+});

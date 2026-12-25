@@ -95,7 +95,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
  *
  * **Attempts.** Before each attempt, the scope calls `onAttemptStart` from
  * the `transactional` options, so the caller can attribute a failure to the
- * attempt that raised it.
+ * attempt that raised it. The call carries the failure of the attempt before.
  *
  * **Cancellation.** The `AbortSignal` from `transactional` options is
  * checked before each attempt and aborts the backoff wait, so an
@@ -153,11 +153,12 @@ export class RetryingTransactionScope<TCtx> implements TransactionScope<TCtx> {
 			}
 		};
 
+		let previousFailure: unknown;
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 			if (signal?.aborted) {
 				throw abortReason(signal, ABORT_MESSAGE);
 			}
-			options?.onAttemptStart?.();
+			options?.onAttemptStart?.(previousFailure);
 			try {
 				return await this.inner.transactional(fn, options);
 			} catch (error) {
@@ -181,6 +182,7 @@ export class RetryingTransactionScope<TCtx> implements TransactionScope<TCtx> {
 				// An abort during the wait rejects out of the loop with the
 				// signal reason: cancellation wins over another attempt.
 				await sleep(delayMs, signal);
+				previousFailure = error;
 			}
 		}
 		// Unreachable: the loop either returns or throws on the last attempt.

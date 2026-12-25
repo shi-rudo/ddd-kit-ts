@@ -1,5 +1,4 @@
 import { findInCauseChain } from "@shirudo/base-error";
-import { nearestRetryableMarker } from "../../errors/retryable-marker";
 
 /** Options passed to {@link TransactionScope.transactional}. */
 export interface TransactionalOptions {
@@ -21,8 +20,12 @@ export interface TransactionalOptions {
 	 * to open the next attempt apart from a failure of the previous one. A
 	 * scope that opens one transaction per call can ignore it. A scope that
 	 * wraps another scope passes the options on unchanged.
+	 *
+	 * `previousFailure` is the rejection of the attempt before this one. The
+	 * first attempt has none. It lets a leased idempotency claim of a commit
+	 * that surely failed go, so pass it on. Without it, the claim stays.
 	 */
-	readonly onAttemptStart?: () => void;
+	readonly onAttemptStart?: (previousFailure?: unknown) => void;
 }
 
 /**
@@ -85,12 +88,12 @@ export interface TransactionalOptions {
  * the scope rejects, for example when the connection fails after the scope
  * sent the commit. A scope that knows how its commit ended states it: an
  * error in the cause chain of the rejection carries a `commitOutcome`
- * property with a {@link CommitOutcome}. Without that property, the nearest
- * `retryable` marker in the cause chain decides: `retryable: true` states
- * that nothing committed, and every other rejection leaves the outcome
- * unknown. So mark a rejection as retryable only when the transaction did
- * not commit. `createTransactionScopeContractTests` from
- * `@shirudo/ddd-kit/testing` proves these rules for an adapter.
+ * property with a {@link CommitOutcome}. Without that property, the outcome
+ * is unknown, also when the rejection is retryable: `retryable` recommends a
+ * new attempt and states nothing about the commit. But a retrying scope acts
+ * on it, so do not mark a rejection with an unknown outcome as retryable.
+ * `createTransactionScopeContractTests` from `@shirudo/ddd-kit/testing`
+ * proves these rules for an adapter.
  */
 export interface TransactionScope<TCtx> {
 	transactional<T>(
@@ -111,11 +114,9 @@ export type CommitOutcome = "not-committed" | "unknown";
  * Only a rejection after the callback resolved has a commit outcome.
  */
 export function commitOutcomeOf(rejection: unknown): CommitOutcome {
-	const report = findInCauseChain(rejection, statesCommitOutcome);
-	if (report !== undefined) return report.commitOutcome;
-	return nearestRetryableMarker(rejection) === true
-		? "not-committed"
-		: "unknown";
+	return (
+		findInCauseChain(rejection, statesCommitOutcome)?.commitOutcome ?? "unknown"
+	);
 }
 
 function statesCommitOutcome(

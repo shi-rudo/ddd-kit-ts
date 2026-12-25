@@ -168,12 +168,22 @@ transaction then commits, and `confirm` makes the result replayable. A process
 crash between those last two actions leaves a staged result whose effect may or
 may not exist.
 
-A failure at commit time leaves the same state. If the scope rejects after the
-callback resolved, for example because the connection dropped after `COMMIT`
+A failure at commit time can leave the same state. If the scope rejects after
+the callback resolved, for example because the connection dropped after `COMMIT`
 was sent, the effect can exist. The wrapper does not release the staged
-result, so a retry cannot run the command a second time. The wrapper does not
-tell this case from a commit that surely failed, such as a serialization
-failure. Both leave the staged result.
+result, so a retry cannot run the command a second time.
+
+**A commit that surely failed releases the key.** An example is a serialization
+failure. The scope must state it with `commitOutcome: "not-committed"` on its
+rejection; see [TransactionScope](/guide/outbox#transactionscope). The next
+attempt of a `RetryingTransactionScope`, or the next request of the client, then
+runs the command. `retryable: true` alone does not release the key, because it
+does not prove a rollback. A key that stays locked too long delays a command. A
+key that is released too early can run a payment two times.
+
+If the caller aborts while a retrying scope waits for its next attempt, the
+rejection is the abort reason. It states no commit outcome, so the staged result
+stays.
 
 **A leased store needs `reconcileIdempotency`.** The dependency type
 `WithLeasedIdempotentCommitDeps` requires the callback, so a missing callback

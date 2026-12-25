@@ -107,7 +107,7 @@ logs or metrics, and let the outbox deliver the durable copy.
 ```ts
 interface TransactionalOptions {
   readonly signal?: AbortSignal;
-  readonly onAttemptStart?: () => void;
+  readonly onAttemptStart?: (previousFailure?: unknown) => void;
 }
 
 interface TransactionScope<TCtx> {
@@ -122,7 +122,9 @@ A scope that can open more than one transaction for one call, for example a
 retrying scope, calls `onAttemptStart` before each attempt opens its
 transaction. `UnitOfWork.run` uses it to label a failure by the attempt that
 raised it. `RetryingTransactionScope` calls it. A scope that opens one
-transaction per call ignores it. A scope that wraps another scope passes the
+transaction per call ignores it. Pass the failure of the previous attempt as
+`previousFailure`. With a leased idempotency store, the kit needs it to release
+the key of an attempt that surely did not commit. A scope that wraps another scope passes the
 options object on unchanged: a copy such as `{ signal }` drops the hook.
 
 A scope can reject after `fn` resolved although the commit is durable, for
@@ -140,12 +142,20 @@ class CommitWithoutAnswerError extends Error {
 }
 ```
 
-Without that property, the nearest `retryable` marker in the cause chain of
-the rejection decides. `retryable: true` states that nothing committed, and
-each other rejection leaves the outcome unknown. So mark a rejection as
-retryable only when the transaction did not commit:
-`RetryingTransactionScope` runs the callback again after a retryable
-rejection. `UnitOfWork.run` reports the outcome as
+Without that property, the outcome is unknown. `retryable: true` does not
+change this: it recommends a new attempt and states nothing about the commit.
+So a scope that knows of a rollback, for example after a serialization failure,
+states `commitOutcome: "not-committed"` and `retryable: true`.
+
+::: warning
+Do not mark a connection that failed during the commit as retryable.
+`RetryingTransactionScope` runs the callback again after each retryable
+rejection, and the first commit can be durable. For a command that must not run
+two times, such as a payment, also use an idempotency key. See
+[Idempotency](/guide/idempotency).
+:::
+
+`UnitOfWork.run` reports the outcome as
 [`CommitError.commitOutcome`](/guide/unit-of-work#the-commit-outcome).
 Prove these rules for your scope with `createTransactionScopeContractTests`, see
 [Contract tests](/guide/unit-of-work#contract-tests).

@@ -1520,7 +1520,8 @@ Behavior that a use case or an adapter can notice:
 - A time option above 2147483647 ms throws a `RangeError`, and an invalid
   time option throws a `RangeError` in place of an `Error`.
 - A custom scope that retries calls `onAttemptStart` from the transactional
-  options before each attempt, so `run()` labels a failure by its attempt.
+  options before each attempt, so `run()` labels a failure by its attempt. It
+  passes the failure of the previous attempt as the argument.
 - `InMemoryEventStore.append` rejects an event that is not plain data with a
   `TypeError`. Examples are a function, a class instance, an accessor, an
   `Error`, and a hidden or symbol-keyed property anywhere in the event.
@@ -1723,7 +1724,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `deepEqual` and `valueObjectEquals` compare the prototype of a class
   instance: a class instance no longer equals a record with the same fields.
 - On a leased idempotency store, a failure at commit time keeps the staged
-  outcome. A retry of the same key rejects with `IdempotencyInFlightError`
+  outcome, unless the scope states `commitOutcome: "not-committed"`. A retry of
+  the same key rejects with `IdempotencyInFlightError`
   until the lease expires. After that, `reconcileIdempotency` decides. In
   rc.15 the retry ran the command again.
 - The idempotency port has two families, each with its own port. Every store
@@ -1934,10 +1936,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   message now says so. Do not match the message text: match the field.
   A custom `TransactionScope` that knows that its failed commit left nothing
   durable states it with a `commitOutcome: "not-committed"` property on its
-  rejection. Without the property, only a rejection whose nearest
-  `retryable` marker is `true` counts as `"not-committed"`. So check each
-  custom `isRetryable`: it must accept only a failure that proves that the
-  transaction did not commit. Code that constructs a `CommitError` passes
+  rejection. Without the property, the outcome is `"unknown"`, also for a
+  retryable rejection. Check each custom `isRetryable` too: it must accept
+  only a failure that proves that the transaction did not commit. Code that constructs a `CommitError` passes
   the outcome as the second argument. See
   [The commit outcome](./unit-of-work.md#the-commit-outcome).
 - The default classifier of `RetryingTransactionScope` lets the nearest
@@ -2395,3 +2396,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   these functions. `currencyScaleFromRecord` now throws at its call when an
   entry has an invalid scale. If your scales come from a file or from the
   environment, convert them to numbers. See [Errors](./money.md#errors).
+- A leased idempotency store releases the key after a failed commit only if the
+  scope states `commitOutcome: "not-committed"` on its rejection. If your
+  `TransactionScope` marks a serialization failure as `retryable: true`, add the
+  property. Otherwise the next attempt of a `RetryingTransactionScope` meets the
+  key of the attempt before it and rejects with `IdempotencyInFlightError`. A
+  custom retrying scope also passes the failure of the previous attempt to
+  `onAttemptStart`. See
+  [The staged crash window](./idempotency.md#the-staged-crash-window).

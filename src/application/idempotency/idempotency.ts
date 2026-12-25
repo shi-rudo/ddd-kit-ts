@@ -5,7 +5,11 @@ import {
 } from "../../errors/kit-errors";
 import { reportToObserver } from "../../internal/observer";
 import { MAX_TIMER_DELAY_MS } from "../../internal/validate";
-import type { TransactionScope } from "../../persistence/repository/scope";
+import {
+	commitOutcomeOf,
+	type TransactionalOptions,
+	type TransactionScope,
+} from "../../persistence/repository/scope";
 import {
 	type CommitRegistration,
 	copyCommitDeps,
@@ -214,9 +218,10 @@ export interface LeasedIdempotencyStore<TCtx = unknown> {
 	confirm(claim: LeasedIdempotencyClaimHandle): Promise<void>;
 
 	/**
-	 * Releases a claim whose attempt failed before its commit: a pending
-	 * claim or a staged, unconfirmed outcome. A failure at commit time has an
-	 * unknown outcome, so the wrapper does not call it then. It never
+	 * Releases a claim whose attempt did not commit: a pending claim or a
+	 * staged, unconfirmed outcome. If the outcome of the commit is unknown, the
+	 * wrapper does not call it. The call can come after the transaction of the
+	 * attempt ended, and inside the transaction of the next attempt. It never
 	 * releases a confirmed record. A stale receipt is a no-op and must never
 	 * release its successor.
 	 */
@@ -498,10 +503,48 @@ function leasedCommitSteps<TCtx>(
 		claim: LeasedIdempotencyClaimHandle | undefined;
 		heartbeat: LeaseHeartbeat | undefined;
 		failureBeforeCommit: unknown;
+		/** The claim of an attempt whose commit has not yet succeeded. */
+		claimAtCommit: LeasedIdempotencyClaimHandle | undefined;
+		/** The claim of an earlier attempt that surely did not commit. */
+		claimToRelease: LeasedIdempotencyClaimHandle | undefined;
 	} = {
 		claim: undefined,
 		heartbeat: undefined,
 		failureBeforeCommit: undefined,
+		claimAtCommit: undefined,
+		claimToRelease: undefined,
+	};
+
+	// Best-effort release: a failure of it must not mask the failure of the
+	// attempt. The lease lets the store recover after expiry, and the observer
+	// keeps the secondary operational failure visible.
+	const release = async (claim: LeasedIdempotencyClaimHandle) => {
+		try {
+			await store.abandon(claim);
+		} catch (abandonError) {
+			reportToObserver(() =>
+				deps.onIdempotencyError?.(abandonError, {
+					operation: "abandon",
+					key: claim.key,
+					token: claim.token,
+				}),
+			);
+		}
+	};
+
+	// Only the failure of the attempt that owns the claim can tell how its
+	// commit ended. A later attempt can fail for a different reason.
+	const settleClaimAtCommit = (failure: unknown) => {
+		if (commitOutcomeOf(failure) === "not-committed") {
+			attempt.claimToRelease ??= attempt.claimAtCommit;
+		}
+		attempt.claimAtCommit = undefined;
+	};
+
+	const releaseUncommittedClaim = async () => {
+		const claim = attempt.claimToRelease;
+		attempt.claimToRelease = undefined;
+		if (claim) await release(claim);
 	};
 
 	// Decorator around the caller's scope: releases the current
@@ -511,14 +554,20 @@ function leasedCommitSteps<TCtx>(
 	// including the ones outside the callback of the caller, and it runs
 	// INSIDE a retrying scope's loop, so the next attempt starts clean.
 	//
-	// A failure after the callback resolved is a failure at commit time,
-	// and its outcome is unknown: the effect can exist. Such a claim is not
-	// released. Its staged outcome stays, so a retry cannot run the command
-	// a second time. The heartbeat stopped when the callback resolved, so
-	// the lease expires and the claim returns reconciliation-required.
+	// A failure after the callback resolved is a failure at commit time. The
+	// claim is released only if the scope states that nothing committed.
+	// Otherwise the effect can exist, and the staged outcome stays, so a retry
+	// cannot run the command a second time. The heartbeat stopped when the
+	// callback resolved, so the lease expires and the claim returns
+	// reconciliation-required.
 	const scope: TransactionScope<TCtx> = {
-		transactional: (work, options) =>
-			deps.scope.transactional(async (ctx) => {
+		transactional: async <T>(
+			work: (ctx: TCtx) => Promise<T>,
+			options?: TransactionalOptions,
+		): Promise<T> => {
+			const runAttempt = async (ctx: TCtx): Promise<T> => {
+				attempt.claimAtCommit = undefined;
+				await releaseUncommittedClaim();
 				attempt.claim = undefined;
 				attempt.heartbeat = undefined;
 				attempt.failureBeforeCommit = undefined;
@@ -533,6 +582,7 @@ function leasedCommitSteps<TCtx>(
 						attempt.failureBeforeCommit = heartbeatFailure;
 						throw heartbeatFailure;
 					}
+					attempt.claimAtCommit = attempt.claim;
 					return result;
 				} catch (error) {
 					const currentHeartbeat = attempt.heartbeat as
@@ -558,25 +608,25 @@ function leasedCommitSteps<TCtx>(
 					}
 					if (currentClaim) {
 						attempt.claim = undefined;
-						try {
-							await store.abandon(currentClaim);
-						} catch (abandonError) {
-							// Best-effort release: the abandon failure must not
-							// mask the attempt's error. The lease lets the store
-							// recover after expiry, and the observer keeps the
-							// secondary operational failure visible.
-							reportToObserver(() =>
-								deps.onIdempotencyError?.(abandonError, {
-									operation: "abandon",
-									key: currentClaim.key,
-									token: currentClaim.token,
-								}),
-							);
-						}
+						await release(currentClaim);
 					}
 					throw error;
 				}
-			}, options),
+			};
+			try {
+				return await deps.scope.transactional(runAttempt, {
+					signal: options?.signal,
+					onAttemptStart: (previousFailure) => {
+						settleClaimAtCommit(previousFailure);
+						options?.onAttemptStart?.(previousFailure);
+					},
+				});
+			} catch (error) {
+				settleClaimAtCommit(error);
+				await releaseUncommittedClaim();
+				throw error;
+			}
+		},
 	};
 
 	return {
@@ -674,10 +724,12 @@ function leasedCommitSteps<TCtx>(
  *     `store.abandon(claim)` before leaving the transactional region. A stale
  *     abandon cannot release a successor. Secondary abandon/renew failures
  *     are observable but never mask the primary error.
- *  5. A failure at commit time has an unknown outcome. The wrapper does not
- *     release the staged outcome, so a retry cannot run the command a second
- *     time. The key answers `IdempotencyInFlightError` until the lease
- *     expires, and then `reconciliation-required`.
+ *  5. A failure at commit time releases the staged outcome only if the scope
+ *     states `commitOutcome: "not-committed"` (see {@link TransactionScope}).
+ *     Without that statement the effect can exist, so the staged outcome
+ *     stays, and a retry cannot run the command a second time. The key answers
+ *     `IdempotencyInFlightError` until the lease expires, and then
+ *     `reconciliation-required`.
  *
  * In both families the registration capability is sealed when `fn` settles,
  * so a late registration fails loudly. `fn` receives the claim token, so a

@@ -169,6 +169,7 @@ function failsBeforeCommit(
 					failed += 1;
 					throw Object.assign(new Error("serialization failure"), {
 						retryable: true,
+						commitOutcome: "not-committed",
 					});
 				}
 				return result;

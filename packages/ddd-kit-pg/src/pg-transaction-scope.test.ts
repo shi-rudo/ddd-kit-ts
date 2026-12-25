@@ -656,7 +656,11 @@ describe("PgTransactionScope", () => {
 			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
 				code: "COMMIT_FAILED",
 				commitOutcome: "not-committed",
-				cause: { code: "PG_RETRYABLE_TRANSACTION_FAILURE" },
+				retryable: true,
+				cause: {
+					code: "PG_RETRYABLE_TRANSACTION_FAILURE",
+					commitOutcome: "not-committed",
+				},
 			});
 		});
 	});

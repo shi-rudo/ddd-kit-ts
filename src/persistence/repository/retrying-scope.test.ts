@@ -409,6 +409,28 @@ describe("RetryingTransactionScope", () => {
 		]);
 	});
 
+	it("tells each new attempt the failure of the attempt before it", async () => {
+		const failures = [conflict(), conflict()];
+		const previousFailures: unknown[] = [];
+		let opened = 0;
+		const inner: TransactionScope<undefined> = {
+			transactional: async <T>(fn: (ctx: undefined) => Promise<T>) => {
+				const failure = failures[opened++];
+				if (failure !== undefined) throw failure;
+				return fn(undefined);
+			},
+		};
+		const scope = new RetryingTransactionScope(inner, { sleep: instantSleep });
+
+		await scope.transactional(async () => "ok", {
+			onAttemptStart: (previousFailure) =>
+				previousFailures.push(previousFailure),
+		});
+
+		expect(previousFailures).toEqual([undefined, ...failures]);
+		expect(previousFailures[1]).toBe(failures[0]);
+	});
+
 	it("forwards the transactional options (signal) to the inner scope", async () => {
 		let received: AbortSignal | undefined;
 		const inner: TransactionScope<undefined> = {

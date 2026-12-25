@@ -25,9 +25,11 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `RetryingTransactionScope` runs the work again, and the default rule of the
   dispatchers counts no attempt. A failure with a kit wiring
   error in its cause chain leaves the scope unchanged, also when a serialization
-  failure or a deadlock is its cause. The two `COMMIT` errors
-  state the `commitOutcome` that `UnitOfWork` reports on its `CommitError`:
-  `"not-committed"` and `"unknown"`. It survives a lost connection, and it closes its
+  failure or a deadlock is its cause. The errors state the
+  `commitOutcome` that `UnitOfWork` reports on its `CommitError`: `"unknown"` for
+  a `COMMIT` without an answer, and `"not-committed"` for a `COMMIT` that rolled
+  back, a serialization failure, a deadlock, and a connection that failed before
+  the `COMMIT`. It survives a lost connection, and it closes its
   executor when the transaction ends. Its executor runs statements that start
   together, for example from `Promise.all`, one after another, and `COMMIT` and
   `ROLLBACK` wait for them. The option `isolationLevel` begins each
