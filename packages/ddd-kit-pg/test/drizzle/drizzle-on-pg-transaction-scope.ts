@@ -55,18 +55,34 @@ export class DrizzleOnPgTransactionScope<
 				// and the statements of Drizzle do not go through the executor.
 				await executor.query("SELECT 1");
 				const statements = new TransactionStatements();
+				let executorFailed = false;
 				// Drizzle uses only `query` of a client.
 				const drizzleClient = {
 					query: (...statement: Parameters<PoolClient["query"]>) =>
-						statements.run(async () => client.query(...statement)),
+						statements.run(async () => {
+							const result = await client.query(...statement);
+							if (executorFailed) {
+								// The scope reads a COMMIT without an answer as a rollback if
+								// the last statement of its executor met a shutdown. It cannot
+								// see that Drizzle recovered, so a statement tells it.
+								await executor.query("SELECT 1");
+								executorFailed = false;
+							}
+							return result;
+						}),
 				} as unknown as PoolClient;
 				let result: T;
 				try {
 					result = await fn({
 						db: drizzle({ ...this.config, client: drizzleClient }),
 						executor: {
-							query: (...statement) =>
-								statements.run(() => executor.query(...statement)),
+							query: <Row>(text: string, values?: readonly unknown[]) =>
+								statements.run(async () => {
+									executorFailed = true;
+									const result = await executor.query<Row>(text, values);
+									executorFailed = false;
+									return result;
+								}),
 						},
 					});
 				} finally {
