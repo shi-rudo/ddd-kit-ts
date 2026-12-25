@@ -713,13 +713,20 @@ describe("PgTransactionScope", () => {
 		});
 
 		it("names the result of the callback when the connection failed after its last statement", async () => {
-			const reports = await reportsOf(scope, async (executor) => {
-				const { rows } = await executor.query("SELECT pg_backend_pid() AS pid");
-				await database.pool.query("SELECT pg_terminate_backend($1)", [
-					(rows[0] as { pid: number }).pid,
-				]);
-				return "result";
-			});
+			const client = await database.pool.connect();
+			const reports = await reportsOf(
+				new PgTransactionScope({ connect: async () => client }),
+				async (executor) => {
+					const pid = await backendPid(executor);
+					// The scope must know of the loss before it sends the COMMIT.
+					const lossReported = new Promise((resolve) => {
+						client.once("error", resolve);
+					});
+					await database.pool.query("SELECT pg_terminate_backend($1)", [pid]);
+					await lossReported;
+					return "result";
+				},
+			);
 
 			expect(reports).toEqual(["result"]);
 		});
