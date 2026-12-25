@@ -31,7 +31,7 @@ function formatDecimal(formatter: Intl.NumberFormat, money: Money): string {
  * fraction-digit count. Presentation only: the output is
  * locale-dependent text and must never flow back into parsing,
  * storage, or arithmetic. Non-Money input fails loudly with
- * `INVALID_MONEY` before Intl is touched.
+ * `INVALID_MONEY_ARGUMENT` before Intl is touched.
  *
  * The currency must be well-formed for `Intl` (ISO alpha-3); for
  * non-ISO codes, format `moneyToDecimalString(money)` yourself.

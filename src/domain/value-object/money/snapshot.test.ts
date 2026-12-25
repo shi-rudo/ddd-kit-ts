@@ -126,7 +126,7 @@ describe("calculation-library snapshot interop (structural, no dependency)", () 
 		} catch (error) {
 			thrown = error;
 		}
-		expect(thrown).toBeInstanceOf(InvalidMoneyError);
+		expect(thrown).toMatchObject({ code: "MONEY_SNAPSHOT_LIMIT_EXCEEDED" });
 		expect((thrown as Error).message).toContain("bigint calculator");
 	});
 
@@ -136,6 +136,6 @@ describe("calculation-library snapshot interop (structural, no dependency)", () 
 				// @ts-expect-error boundary guard against untyped callers
 				{ amountMinor: 1099, currency: "EUR", scale: 2 },
 			),
-		).toThrow(InvalidMoneyError);
+		).toThrow(expect.objectContaining({ code: "INVALID_MONEY_ARGUMENT" }));
 	});
 });

@@ -1,8 +1,8 @@
 import { err, ok, type Result } from "@shirudo/result";
 import { InvalidMoneyError, MoneyPrecisionLossError } from "./errors";
 import {
+	assertConfiguredScale,
 	assertValidCurrency,
-	assertValidScale,
 	type Money,
 	moneyFromDto,
 } from "./money";
@@ -59,7 +59,7 @@ export function tryParseMoneyInput(
 ): Result<Money, InvalidMoneyError | MoneyPrecisionLossError> {
 	// Options are wiring, not data: validated OUTSIDE the wrapper so a
 	// bad scale or currency throws instead of becoming a per-row Err.
-	assertValidScale(options.scale);
+	assertConfiguredScale(options.scale, options.currency);
 	assertValidCurrency(options.currency);
 	return tryCatching(
 		() => parseMoneyInput(input, options),

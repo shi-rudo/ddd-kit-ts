@@ -1,7 +1,7 @@
 import { boundMember } from "../../../internal/member-function";
 import { UnknownCurrencyError } from "./errors";
 import {
-	assertValidScale,
+	assertConfiguredScale,
 	type CurrencyCode,
 	type Money,
 	moneyOfMinor,
@@ -34,7 +34,7 @@ export interface MoneyFactory {
 	zero(currency: CurrencyCode): Money;
 	/**
 	 * The resolved scale; throws `UNKNOWN_CURRENCY` when unresolved and
-	 * `INVALID_MONEY` when the resolver returns an invalid scale.
+	 * the wiring error `INVALID_MONEY_SCALE` when the resolver returns an invalid scale.
 	 */
 	scaleOf(currency: CurrencyCode): number;
 }
@@ -63,7 +63,7 @@ export function createMoneyFactory(
 	const scaleOf = (currency: CurrencyCode): number => {
 		const scale = scaleFor(currency);
 		if (scale === undefined) throw new UnknownCurrencyError(currency);
-		assertValidScale(scale);
+		assertConfiguredScale(scale, currency);
 		return scale;
 	};
 	return Object.freeze({
@@ -81,12 +81,17 @@ export function createMoneyFactory(
  * Resolver over a plain currency-to-scale record
  * (`{ EUR: 2, JPY: 0 }`). The record is copied into a `Map` at
  * creation, so later mutation of the input and hostile own keys have
- * no effect.
+ * no effect. Throws the wiring error `INVALID_MONEY_SCALE` for an entry
+ * with an invalid scale, so a broken table fails at the start of the
+ * application.
  */
 export function currencyScaleFromRecord(
 	record: Readonly<Record<string, number>>,
 ): CurrencyScaleResolver {
 	const scales = new Map(Object.entries(record));
+	for (const [currency, scale] of scales) {
+		assertConfiguredScale(scale, currency);
+	}
 	return (currency) => scales.get(currency);
 }
 

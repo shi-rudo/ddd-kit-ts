@@ -1,3 +1,4 @@
+import { KitWiringError } from "../../../errors/kit-errors";
 import { describeValue, InvalidMoneyError } from "./errors";
 import {
 	assertMoney,
@@ -128,16 +129,20 @@ function toBigIntAmount(amount: unknown): bigint {
  * Converts {@link Money} into the snapshot shape the common
  * calculation-library constructors accept. Number-based by design (the
  * libraries' default calculators are), so amounts past
- * `Number.MAX_SAFE_INTEGER` are rejected loudly; wire such amounts
- * into a bigint calculator directly from `money.amountMinor` instead.
+ * `Number.MAX_SAFE_INTEGER` throw the wiring error
+ * `MONEY_SNAPSHOT_LIMIT_EXCEEDED`: the amount is valid, but this format
+ * cannot hold it. Wire such amounts into a bigint calculator directly
+ * from `money.amountMinor` instead.
  */
 export function moneyToSnapshot(money: Money): MoneySnapshot {
 	assertMoney(money);
 	const amount = Number(money.amountMinor);
 	if (!Number.isSafeInteger(amount)) {
-		throw new InvalidMoneyError(
-			`amountMinor ${money.amountMinor} exceeds Number.MAX_SAFE_INTEGER; use your library's bigint calculator and pass amountMinor directly`,
-		);
+		throw new KitWiringError({
+			code: "MONEY_SNAPSHOT_LIMIT_EXCEEDED",
+			message: `amountMinor ${money.amountMinor} exceeds Number.MAX_SAFE_INTEGER; use your library's bigint calculator and pass amountMinor directly`,
+			details: { currency: money.currency, scale: money.scale },
+		});
 	}
 	return {
 		amount,

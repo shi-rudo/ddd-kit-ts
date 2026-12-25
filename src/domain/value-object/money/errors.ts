@@ -37,6 +37,12 @@ export function describeValue(value: unknown): string {
 	return rendered;
 }
 
+/**
+ * A value from outside that is not valid money: an input, a DTO, a
+ * snapshot, or an argument of `moneyOfMinor`. A defect of the application,
+ * for example an invalid scale in its currency table, is a
+ * `KitWiringError`.
+ */
 export class InvalidMoneyError extends DomainError<"INVALID_MONEY"> {
 	constructor(message: string) {
 		super({ code: "INVALID_MONEY", message });

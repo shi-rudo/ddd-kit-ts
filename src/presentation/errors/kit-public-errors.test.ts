@@ -9,6 +9,7 @@ import {
 	DomainTransitionGuardRejectedError,
 	InvalidDomainTransitionError,
 } from "../../domain/state-machine/errors";
+import { createMoneyFactory } from "../../domain/value-object/money/factory";
 import { moneyFromDto } from "../../domain/value-object/money/money";
 import {
 	AggregateNotFoundError,
@@ -89,6 +90,8 @@ const STATUS_OF_KIT_CODE: Record<KitErrorCode, number | undefined> = {
 	INVALID_FLUSH_STATEMENT: undefined,
 	INVALID_INTEGRATION_MESSAGE: undefined,
 	INVALID_MONEY: 422,
+	INVALID_MONEY_ARGUMENT: undefined,
+	INVALID_MONEY_SCALE: undefined,
 	INVALID_RELATIONAL_CHANGE_SET: undefined,
 	INVALID_RELATIONAL_ROWS: undefined,
 	INVALID_REPOSITORY_ADAPTER: undefined,
@@ -103,6 +106,7 @@ const STATUS_OF_KIT_CODE: Record<KitErrorCode, number | undefined> = {
 	MONEY_CURRENCY_MISMATCH: 422,
 	MONEY_PRECISION_LOSS: 422,
 	MONEY_SCALE_MISMATCH: 422,
+	MONEY_SNAPSHOT_LIMIT_EXCEEDED: undefined,
 	NESTED_UNIT_OF_WORK: undefined,
 	PENDING_EVENT_BATCH_MISMATCH: undefined,
 	PENDING_EVENT_LIMIT_EXCEEDED: undefined,
@@ -245,6 +249,20 @@ describe("createKitPublicErrors catalog", () => {
 		expect(kitPublicErrors.transportFor("MONEY_SCALE_MISMATCH")?.status).toBe(
 			422,
 		);
+	});
+
+	it("projects an invalid scale of the currency table as an internal error, not as a rejection of the amount", () => {
+		const money = createMoneyFactory({
+			scaleFor: () => "2" as unknown as number,
+		});
+		let thrown: unknown;
+		try {
+			money.parse("10.99", "EUR");
+		} catch (error) {
+			thrown = error;
+		}
+
+		expect(toPublicErrorView(thrown).code).toBe("INTERNAL_ERROR");
 	});
 
 	it("projects money errors by their code with client-safe messages", () => {

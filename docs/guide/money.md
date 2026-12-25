@@ -691,7 +691,9 @@ Bridge them back to `Money` before storing state or recording events.
 `moneyToSnapshot` is number-based and rejects values past
 `Number.MAX_SAFE_INTEGER`. That is good. For huge values, use your
 calculation library's bigint calculator and pass `money.amountMinor`
-directly.
+directly. The rejection is a wiring error, so the client gets status 500. A
+client can send a large and valid amount. If your code uses `moneyToSnapshot`,
+check the largest amount that you accept before the call.
 
 **Letting display text flow back into the system**
 
@@ -700,18 +702,33 @@ Normalize UI text into a plain decimal string first.
 
 ## Errors
 
-Money errors are `DomainError`s and are registered by
-`createKitPublicErrors()` as client-safe 422 responses.
+The errors have two owners. A value from outside gives a `DomainError`.
+`createKitPublicErrors()` registers these errors as client-safe 422 responses.
 
 | Code | Raised when |
 | --- | --- |
-| `INVALID_MONEY` | malformed values, DTOs, inputs, snapshots, invalid bounds |
+| `INVALID_MONEY` | an input, a DTO, a snapshot, a currency code, or an argument of `moneyOfMinor` is not valid |
 | `MONEY_CURRENCY_MISMATCH` | adding or subtracting different currencies |
 | `MONEY_SCALE_MISMATCH` | adding or subtracting different scales |
 | `MONEY_PRECISION_LOSS` | exact parse or exact rescale would lose non-zero digits |
 | `UNKNOWN_CURRENCY` | a `MoneyFactory` resolver has no scale for the currency |
 
 Treat these as validation and domain errors. Do not retry them.
+
+A defect of the application gives a `KitWiringError`. The catalog does not
+register these codes, so the client gets `INTERNAL_ERROR` with status 500, and
+your alerts for server errors see the defect.
+
+| Code | Raised when |
+| --- | --- |
+| `INVALID_MONEY_SCALE` | the currency table, the resolver, the `scale` option of `parseMoneyInput`, or the target of `rescaleMoney` has an invalid scale |
+| `INVALID_MONEY_ARGUMENT` | `moneyToDto`, `moneyToSnapshot`, `moneyToDecimalString`, or a formatter gets a value that is not `Money` |
+| `MONEY_SNAPSHOT_LIMIT_EXCEEDED` | `moneyToSnapshot` gets an amount above `Number.MAX_SAFE_INTEGER` |
+
+`currencyScaleFromRecord` checks each scale when you create the resolver. So a
+broken table fails at the start of the application. For example, a scale that
+comes from an environment variable is a string, and the resolver rejects it.
+The factory checks the answer of a custom resolver at each call.
 
 ## FX
 

@@ -4,7 +4,7 @@ import {
 	MoneyPrecisionLossError,
 } from "./errors";
 import {
-	assertValidScale,
+	assertConfiguredScale,
 	type CurrencyCode,
 	type Money,
 	moneyOfMinor,
@@ -54,9 +54,9 @@ export function parseMoneyInput(
 ): Money {
 	const { currency, scale } = options;
 	// Validated BEFORE padEnd/BigInt: an out-of-range scale (e.g. from
-	// a buggy resolver) must fail fast as INVALID_MONEY, not buy
+	// a buggy resolver) must fail fast as INVALID_MONEY_SCALE, not buy
 	// superlinear conversion work or a raw RangeError first.
-	assertValidScale(scale);
+	assertConfiguredScale(scale, currency);
 	if (typeof input !== "string" || input.length > MAX_INPUT_LENGTH) {
 		throw new InvalidMoneyError(
 			`money input must be a decimal string of at most ${MAX_INPUT_LENGTH} characters; got ${describeValue(input)}`,

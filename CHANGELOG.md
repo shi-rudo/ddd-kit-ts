@@ -995,6 +995,14 @@ immutable. Run one kit version per process during a cutover.
   rejects it. `createMoneyFactory` binds a currency scale resolver that the
   consumer supplies. `MoneyDto` and the snapshot bridge cross JSON and
   calculation libraries. The `try*` parsers return a `Result`.
+- The money errors have two owners. A value from outside that is not valid
+  gives the `DomainError` `INVALID_MONEY`, with status 422. A defect of the
+  application gives a `KitWiringError`, with status 500:
+  `INVALID_MONEY_SCALE`, `INVALID_MONEY_ARGUMENT`, or
+  `MONEY_SNAPSHOT_LIMIT_EXCEEDED`. So a broken currency table raises an alert
+  and does not blame the client. `currencyScaleFromRecord` rejects such a table
+  when you create the resolver. See
+  [Errors](docs/guide/money.md#errors).
 
 #### Public errors
 

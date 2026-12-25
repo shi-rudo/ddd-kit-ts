@@ -1782,8 +1782,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
 - `occurredAt` and the event clock accept a `Date` of another realm, for
   example one from `node:vm`. In rc.15 they threw
   `EVENT_OCCURRED_AT_INVALID`.
-- `createMoneyFactory().scaleOf` throws `INVALID_MONEY` when the resolver
-  returns an invalid scale. In rc.15 it returned the value unchecked.
+- `createMoneyFactory().scaleOf` throws the wiring error
+  `INVALID_MONEY_SCALE` when the resolver returns an invalid scale. In rc.15 it
+  returned the value unchecked.
 - The in-memory reference adapters, `InMemoryTransactionScope`, and the
   `InMemoryTransactionParticipant` and `InMemoryTransaction` types come from
   `@shirudo/ddd-kit/testing`. Change the import path; the classes are the
@@ -2371,3 +2372,19 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `drainOnce` has the new result `"paused"` for a call during such a pause. If
   you declare its result type yourself, use the new type `DrainOutcome`. See
   [Pause for a throttled receiver](./outbox.md#pause-for-a-throttled-receiver).
+- `INVALID_MONEY` states only that a value from outside is not valid. A defect
+  of the application is now a `KitWiringError`, so the client gets status 500
+  and not 422. Before, each of these cases threw `InvalidMoneyError`:
+  - An invalid scale throws `INVALID_MONEY_SCALE`. This applies to the scale of
+    a resolver, the `scale` option of `parseMoneyInput` and
+    `tryParseMoneyInput`, and the target of `rescaleMoney`.
+  - A value that is not `Money` throws `INVALID_MONEY_ARGUMENT` in
+    `moneyToDto`, `moneyToSnapshot`, `moneyToDecimalString`, `formatMoney`, and
+    a formatter.
+  - An amount above `Number.MAX_SAFE_INTEGER` throws
+    `MONEY_SNAPSHOT_LIMIT_EXCEEDED` in `moneyToSnapshot`.
+
+  Search for code that catches `InvalidMoneyError` or `DomainError` around
+  these functions. `currencyScaleFromRecord` now throws at its call when an
+  entry has an invalid scale. If your scales come from a file or from the
+  environment, convert them to numbers. See [Errors](./money.md#errors).
