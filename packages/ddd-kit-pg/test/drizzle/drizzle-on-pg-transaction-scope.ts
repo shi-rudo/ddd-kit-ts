@@ -1,4 +1,8 @@
-import { KitWiringError, type TransactionScope } from "@shirudo/ddd-kit";
+import {
+	KitWiringError,
+	type TransactionalOptions,
+	type TransactionScope,
+} from "@shirudo/ddd-kit";
 import type { DrizzleConfig } from "drizzle-orm";
 import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
@@ -36,6 +40,7 @@ export class DrizzleOnPgTransactionScope<
 
 	transactional<T>(
 		fn: (tx: DrizzlePgTransaction<TSchema>) => Promise<T>,
+		options?: TransactionalOptions,
 	): Promise<T> {
 		let client: PoolClient;
 		const scope = new PgTransactionScope({
@@ -44,31 +49,56 @@ export class DrizzleOnPgTransactionScope<
 				return client;
 			},
 		});
-		return scope.transactional(async (executor) => {
-			// The scope sends the BEGIN with the first statement of its executor,
-			// and the statements of Drizzle do not go through the executor.
-			await executor.query("SELECT 1");
-			const statements = new TransactionStatements();
-			// Drizzle uses only `query` of a client.
-			const drizzleClient = {
-				query: (...statement: Parameters<PoolClient["query"]>) =>
-					statements.run(async () => client.query(...statement)),
-			} as unknown as PoolClient;
-			let result: T;
-			try {
-				result = await fn({
-					db: drizzle({ ...this.config, client: drizzleClient }),
-					executor: {
-						query: (...statement) =>
-							statements.run(() => executor.query(...statement)),
-					},
-				});
-			} finally {
-				await statements.end();
-			}
-			statements.assertSessionIntact();
-			return result;
-		});
+		return scope.transactional(
+			async (executor) => {
+				// The scope sends the BEGIN with the first statement of its executor,
+				// and the statements of Drizzle do not go through the executor.
+				await executor.query("SELECT 1");
+				const statements = new TransactionStatements();
+				let executorFailed = false;
+				// Drizzle uses only `query` of a client.
+				const drizzleClient = {
+					query: (...statement: Parameters<PoolClient["query"]>) =>
+						statements.run(async () => {
+							const result = await client.query(...statement);
+							if (executorFailed) {
+								// The scope reads a COMMIT without an answer as a rollback if
+								// the last statement of its executor met a shutdown. It cannot
+								// see that Drizzle recovered, so a statement tells it.
+								await executor.query("SELECT 1");
+								executorFailed = false;
+							}
+							return result;
+						}),
+				} as unknown as PoolClient;
+				let result: T;
+				try {
+					result = await fn({
+						db: drizzle({ ...this.config, client: drizzleClient }),
+						executor: {
+							query: <Row>(text: string, values?: readonly unknown[]) =>
+								statements.run(async () => {
+									executorFailed = true;
+									const result = await executor.query<Row>(text, values);
+									executorFailed = false;
+									return result;
+								}),
+						},
+					});
+				} finally {
+					await statements.end();
+				}
+				statements.assertSessionIntact();
+				return result;
+			},
+			{
+				signal: options?.signal,
+				onAttemptStart: options?.onAttemptStart,
+				// PgTransactionScope got another callback, so name the received one.
+				onNotCommitted: ({ result }) =>
+					options?.onNotCommitted?.({ callback: fn, result }),
+			},
+		);
 	}
 }
 

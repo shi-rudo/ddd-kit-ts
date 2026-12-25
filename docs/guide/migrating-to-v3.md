@@ -1723,7 +1723,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   `deepEqual` and `valueObjectEquals` compare the prototype of a class
   instance: a class instance no longer equals a record with the same fields.
 - On a leased idempotency store, a failure at commit time keeps the staged
-  outcome. A retry of the same key rejects with `IdempotencyInFlightError`
+  outcome, unless the scope calls `onNotCommitted` for it. A retry of
+  the same key rejects with `IdempotencyInFlightError`
   until the lease expires. After that, `reconcileIdempotency` decides. In
   rc.15 the retry ran the command again.
 - The idempotency port has two families, each with its own port. Every store
@@ -1934,10 +1935,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
   message now says so. Do not match the message text: match the field.
   A custom `TransactionScope` that knows that its failed commit left nothing
   durable states it with a `commitOutcome: "not-committed"` property on its
-  rejection. Without the property, only a rejection whose nearest
-  `retryable` marker is `true` counts as `"not-committed"`. So check each
-  custom `isRetryable`: it must accept only a failure that proves that the
-  transaction did not commit. Code that constructs a `CommitError` passes
+  rejection. Without the property, the outcome is `"unknown"`, also for a
+  retryable rejection. Check each custom `isRetryable` too: it must accept
+  only a failure that proves that the transaction did not commit. Code that constructs a `CommitError` passes
   the outcome as the second argument. See
   [The commit outcome](./unit-of-work.md#the-commit-outcome).
 - The default classifier of `RetryingTransactionScope` lets the nearest
@@ -2395,3 +2395,11 @@ The root entry no longer exports `capturePersistenceBaseline`,
   these functions. `currencyScaleFromRecord` now throws at its call when an
   entry has an invalid scale. If your scales come from a file or from the
   environment, convert them to numbers. See [Errors](./money.md#errors).
+- A leased idempotency store releases the key after a failed commit only if the
+  scope calls the new hook `onNotCommitted` from the transactional options, with
+  the callback and the value that it resolved with. If your `TransactionScope` knows of
+  a rollback at the commit, for example after a serialization failure, add the
+  call. Otherwise the next attempt of a `RetryingTransactionScope` meets the key
+  of the attempt before it and rejects with `IdempotencyInFlightError`. Do not
+  add the call for a commit with an unknown outcome. See
+  [The staged crash window](./idempotency.md#the-staged-crash-window).

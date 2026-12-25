@@ -669,8 +669,8 @@ for (const test of tests) {
 The suite checks that the scope commits, rolls back, and keeps the failure of
 the callback. With `loseNextCommitReply`, it also checks a commit that is
 durable and whose reply is lost. The scope must not state that nothing
-committed, must not mark the rejection as retryable, and must not run the
-callback again. A scope that breaks this rule can run a command two times.
+committed, must not call `onNotCommitted`, must not mark the rejection as
+retryable, and must not run the callback again. A scope that breaks this rule can run a command two times.
 
 The suite cannot cut the connection of your driver, so you supply the fault. A
 TCP proxy between the driver and the database can forward the commit, wait for

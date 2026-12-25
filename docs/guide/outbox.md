@@ -108,6 +108,10 @@ logs or metrics, and let the outbox deliver the durable copy.
 interface TransactionalOptions {
   readonly signal?: AbortSignal;
   readonly onAttemptStart?: () => void;
+  readonly onNotCommitted?: (transaction: {
+    readonly callback: unknown;
+    readonly result: unknown;
+  }) => void;
 }
 
 interface TransactionScope<TCtx> {
@@ -122,8 +126,9 @@ A scope that can open more than one transaction for one call, for example a
 retrying scope, calls `onAttemptStart` before each attempt opens its
 transaction. `UnitOfWork.run` uses it to label a failure by the attempt that
 raised it. `RetryingTransactionScope` calls it. A scope that opens one
-transaction per call ignores it. A scope that wraps another scope passes the
-options object on unchanged: a copy such as `{ signal }` drops the hook.
+transaction per call ignores it. A scope that
+wraps another scope passes the options object on unchanged: a copy such as
+`{ signal }` drops the hooks.
 
 A scope can reject after `fn` resolved although the commit is durable, for
 example when the connection fails after the scope sent the commit. A scope
@@ -140,12 +145,58 @@ class CommitWithoutAnswerError extends Error {
 }
 ```
 
-Without that property, the nearest `retryable` marker in the cause chain of
-the rejection decides. `retryable: true` states that nothing committed, and
-each other rejection leaves the outcome unknown. So mark a rejection as
-retryable only when the transaction did not commit:
-`RetryingTransactionScope` runs the callback again after a retryable
-rejection. `UnitOfWork.run` reports the outcome as
+Without that property, the outcome is unknown. `retryable: true` does not
+change this: it recommends a new attempt and states nothing about the commit.
+So a scope that knows of a rollback, for example after a serialization failure,
+states `commitOutcome: "not-committed"` and `retryable: true`.
+
+The scope that owns the transaction also calls `onNotCommitted` before it
+rejects, if `fn` resolved and nothing committed. It passes `fn` and the
+value that `fn` resolved with:
+
+```ts
+const result = await fn(tx);
+try {
+  await commit(tx);
+} catch (failure) {
+  if (isSerializationFailure(failure)) {
+    options?.onNotCommitted?.({ callback: fn, result });
+  }
+  throw failure;
+}
+```
+
+`fn` names the transaction, and the value names the attempt. An error cannot do
+that: it can come from a later attempt, or from a second transaction of a
+wrapping scope. So only this call releases a [leased idempotency key](/guide/idempotency#the-staged-crash-window).
+Without the call, the key stays locked until its lease expires. Do not make the
+call when the commit is durable or its outcome is unknown: a command, such as a
+payment, can then run two times.
+
+If your scope gives the scope that it wraps its own callback, for example to map
+the transaction handle, it must report the callback that it received:
+
+```ts
+transactional: (fn, options) =>
+  inner.transactional((tx) => fn(mapTransaction(tx)), {
+    signal: options?.signal,
+    onAttemptStart: options?.onAttemptStart,
+    onNotCommitted: ({ result }) =>
+      options?.onNotCommitted?.({ callback: fn, result }),
+  }),
+```
+
+If it passes the hook on unchanged instead, the key stays locked after a rollback.
+
+::: warning
+Do not mark a connection that failed during the commit as retryable.
+`RetryingTransactionScope` runs the callback again after each retryable
+rejection, and the first commit can be durable. For a command that must not run
+two times, such as a payment, also use an idempotency key. See
+[Idempotency](/guide/idempotency).
+:::
+
+`UnitOfWork.run` reports the outcome as
 [`CommitError.commitOutcome`](/guide/unit-of-work#the-commit-outcome).
 Prove these rules for your scope with `createTransactionScopeContractTests`, see
 [Contract tests](/guide/unit-of-work#contract-tests).
@@ -173,7 +224,7 @@ with `drizzle-orm` 0.45.4 over `pg`:
   PostgreSQL answers the commit with a rollback. Drizzle does not read that
   answer, so its `transaction` resolves although nothing committed.
 
-This scope states no `commitOutcome`. After a commit without a reply, Drizzle
+This scope states no `commitOutcome` and does not call `onNotCommitted`. After a commit without a reply, Drizzle
 sends a rollback, and the failure of that rollback hides the failure of the
 commit. `UnitOfWork.run` and `IdempotentUnitOfWork.run` report the outcome
 `"unknown"`. `withCommit` and `withIdempotentCommit` reject with the error of

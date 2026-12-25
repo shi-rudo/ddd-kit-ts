@@ -638,6 +638,10 @@ immutable. Run one kit version per process during a cutover.
   `RollbackError` keeps its error when the rollback fails too. A custom
   retrying scope passes the options on unchanged, or `run()` cannot see its
   attempts.
+- `TransactionalOptions.onNotCommitted`. A scope calls it with the callback and its
+  result when the callback resolved and its transaction surely did not commit.
+  Only this call releases a leased idempotency key after a failed commit. An
+  error cannot do it, because it does not tell which transaction it is about.
 - `nearestRetryableMarker(error)` returns the `retryable` marker of the
   nearest error in the cause chain that states one, or `undefined`. It is
   the rule of `RetryingTransactionScope`. A custom `isRetryable` calls it to
@@ -856,7 +860,8 @@ immutable. Run one kit version per process during a cutover.
 - `createTransactionScopeContractTests` proves a `TransactionScope` adapter:
   commit, rollback, and the failure of the callback in the cause chain. With
   the optional fixture `loseNextCommitReply`, it fails a scope that marks a
-  commit without a reply as retryable, states that nothing committed, or runs
+  commit without a reply as retryable, states that nothing committed, calls
+  `onNotCommitted` for a commit that can be durable, or runs
   the callback again. With `wrap`, it checks that a wrapping scope passes the
   transactional options on.
 - `OutboxDispatcher` delivers the outbox to an `OutboxSink` at least once,
@@ -1113,9 +1118,10 @@ immutable. Run one kit version per process during a cutover.
   classifier called the timeout transient. A record that made the sink hang
   then never reached the dead letter, and it blocked every later record. The
   deadlines guide now states the rule of the processor correctly.
-- `withIdempotentCommit` keeps a staged outcome when the commit itself fails.
-  Before, it released the outcome on a leased store, and the retry ran the
-  command a second time, although the failed commit could have written its
+- `withIdempotentCommit` keeps a staged outcome when the commit itself fails,
+  unless the scope calls `onNotCommitted` for that transaction. Before, it
+  released the outcome on a leased store, and the retry ran the command a second
+  time, although the failed commit could have written its
   effect. The key now answers `IdempotencyInFlightError` until the lease
   expires, and then `reconciliation-required`. A leased store therefore needs
   `reconcileIdempotency`, and its dependency type requires the callback.
@@ -1193,8 +1199,9 @@ immutable. Run one kit version per process during a cutover.
   transaction did not commit and invited a retry, which can run a command a
   second time. A `TransactionScope` states the outcome with a
   `commitOutcome` property on an error in the cause chain of its rejection.
-  Without it, a rejection whose nearest `retryable` marker is `true` counts
-  as `"not-committed"`. The new type `CommitOutcome` names the two values.
+  Without it, the outcome is `"unknown"`, also for a retryable rejection:
+  `retryable` recommends a new attempt and does not prove a rollback. The new
+  type `CommitOutcome` names the two values.
   See [The commit outcome](docs/guide/unit-of-work.md#the-commit-outcome).
 - `CommitError` and `RollbackError` take `retryable` from their cause.
   Before, each stated `retryable: false`. So the `OutboxDispatcher` and the
