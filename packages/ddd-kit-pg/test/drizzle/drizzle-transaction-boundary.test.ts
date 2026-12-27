@@ -512,16 +512,54 @@ describe("DrizzleOnPgTransactionScope", () => {
 		}
 	});
 
+	it("does not run the work again after a lost COMMIT reply when Drizzle recovered from a failure of the executor", async () => {
+		const env = await openEnvironment();
+		const reports: unknown[] = [];
+		void env.proxy.loseNextReply("COMMIT", "closed");
+		const work = vi.fn(async ({ db, executor }: DrizzlePgTransaction) => {
+			await db.execute(sql`SAVEPOINT remote`);
+			// An error of a remote server, for example through postgres_fdw.
+			await executor
+				.query(
+					"DO $$ BEGIN RAISE EXCEPTION 'remote' USING ERRCODE = '57P01'; END $$",
+				)
+				.catch(() => {});
+			await db.execute(sql`ROLLBACK TO SAVEPOINT remote`);
+			await db.execute(insertProbe(`probe-${work.mock.calls.length}`));
+		});
+
+		const failure = await new RetryingTransactionScope(
+			new DrizzleOnPgTransactionScope(env.pool),
+		)
+			.transactional(work, {
+				onNotCommitted: (transaction) => {
+					reports.push(transaction);
+				},
+			})
+			.catch((error: unknown) => error);
+
+		expect(await env.durableProbes()).toEqual(["probe-1"]);
+		expect(reports).toEqual([]);
+		expect(failure).toMatchObject({ code: "PG_COMMIT_OUTCOME_UNKNOWN" });
+		await env.teardown();
+	});
+
 	it("rejects when the callback catches a failed statement", async () => {
 		const env = await openEnvironment();
-		const run = new DrizzleOnPgTransactionScope(env.pool).transactional(
-			async ({ db }) => {
-				await db.execute(insertProbe("probe-1"));
-				await db.execute(insertProbe("probe-1")).catch(() => {});
+		const reports: unknown[] = [];
+		const work = async ({ db }: DrizzlePgTransaction) => {
+			await db.execute(insertProbe("probe-1"));
+			await db.execute(insertProbe("probe-1")).catch(() => {});
+			return "result";
+		};
+		const run = new DrizzleOnPgTransactionScope(env.pool).transactional(work, {
+			onNotCommitted: (transaction) => {
+				reports.push(transaction);
 			},
-		);
+		});
 
 		await expect(run).rejects.toMatchObject({ code: "PG_COMMIT_ROLLED_BACK" });
+		expect(reports).toEqual([{ callback: work, result: "result" }]);
 		await env.teardown();
 	});
 });

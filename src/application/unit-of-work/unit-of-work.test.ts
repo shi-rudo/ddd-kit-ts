@@ -3411,17 +3411,18 @@ describe("UnitOfWork", () => {
 					{ commitOutcome: "not-committed", retryable: false },
 				],
 				[
-					"is retryable",
-					Object.assign(new Error("serialization failure at COMMIT"), {
+					"is retryable and does not state how the commit ended",
+					Object.assign(new Error("connection reset at COMMIT"), {
 						retryable: true,
 					}),
-					{ commitOutcome: "not-committed", retryable: true },
+					{ commitOutcome: "unknown", retryable: false },
 				],
 				[
-					"wraps a retryable error",
+					"wraps a retryable error that reports not-committed",
 					new Error("scope failed", {
 						cause: Object.assign(new Error("serialization failure at COMMIT"), {
 							retryable: true,
+							commitOutcome: "not-committed",
 						}),
 					}),
 					{ commitOutcome: "not-committed", retryable: true },

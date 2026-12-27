@@ -1,5 +1,4 @@
 import { findInCauseChain } from "@shirudo/base-error";
-import { nearestRetryableMarker } from "../../errors/retryable-marker";
 
 /** Options passed to {@link TransactionScope.transactional}. */
 export interface TransactionalOptions {
@@ -23,6 +22,25 @@ export interface TransactionalOptions {
 	 * wraps another scope passes the options on unchanged.
 	 */
 	readonly onAttemptStart?: () => void;
+	/**
+	 * Tells the caller that a transaction surely did not commit, although its
+	 * callback resolved. The scope that owns the transaction calls it before it
+	 * rejects. It passes the callback that it received, which names the
+	 * transaction, and the value that the callback resolved with, which names the
+	 * attempt. The rejection cannot do that, because it can come from a later
+	 * attempt or from another transaction.
+	 *
+	 * Do not call it when the commit is durable or its outcome is unknown: the
+	 * caller can then run a command a second time. A leased idempotency key
+	 * stays locked until its lease expires if the scope does not call it. A
+	 * scope that wraps another scope passes the hook on unchanged. If it gives
+	 * the inner scope its own callback in place of the received one, it passes a
+	 * hook that reports the received callback.
+	 */
+	readonly onNotCommitted?: (transaction: {
+		readonly callback: unknown;
+		readonly result: unknown;
+	}) => void;
 }
 
 /**
@@ -85,12 +103,14 @@ export interface TransactionalOptions {
  * the scope rejects, for example when the connection fails after the scope
  * sent the commit. A scope that knows how its commit ended states it: an
  * error in the cause chain of the rejection carries a `commitOutcome`
- * property with a {@link CommitOutcome}. Without that property, the nearest
- * `retryable` marker in the cause chain decides: `retryable: true` states
- * that nothing committed, and every other rejection leaves the outcome
- * unknown. So mark a rejection as retryable only when the transaction did
- * not commit. `createTransactionScopeContractTests` from
- * `@shirudo/ddd-kit/testing` proves these rules for an adapter.
+ * property with a {@link CommitOutcome}. Without that property, the outcome
+ * is unknown, also when the rejection is retryable: `retryable` recommends a
+ * new attempt and states nothing about the commit. But a retrying scope acts
+ * on it, so do not mark a rejection with an unknown outcome as retryable.
+ * A scope that states `"not-committed"` for its own transaction also calls
+ * {@link TransactionalOptions.onNotCommitted}.
+ * `createTransactionScopeContractTests` from `@shirudo/ddd-kit/testing`
+ * proves these rules for an adapter.
  */
 export interface TransactionScope<TCtx> {
 	transactional<T>(
@@ -111,11 +131,9 @@ export type CommitOutcome = "not-committed" | "unknown";
  * Only a rejection after the callback resolved has a commit outcome.
  */
 export function commitOutcomeOf(rejection: unknown): CommitOutcome {
-	const report = findInCauseChain(rejection, statesCommitOutcome);
-	if (report !== undefined) return report.commitOutcome;
-	return nearestRetryableMarker(rejection) === true
-		? "not-committed"
-		: "unknown";
+	return (
+		findInCauseChain(rejection, statesCommitOutcome)?.commitOutcome ?? "unknown"
+	);
 }
 
 function statesCommitOutcome(

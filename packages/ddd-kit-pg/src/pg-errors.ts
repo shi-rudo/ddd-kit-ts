@@ -30,6 +30,7 @@ const UNAVAILABLE_SQLSTATES: ReadonlySet<string> = new Set([
  * driver error is the `cause`.
  */
 export class PgRetryableTransactionFailureError extends InfrastructureError<"PG_RETRYABLE_TRANSACTION_FAILURE"> {
+	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
 	readonly sqlState: string;
 
 	constructor(options: { readonly sqlState: string; readonly cause: unknown }) {

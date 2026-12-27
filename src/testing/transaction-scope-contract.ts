@@ -19,6 +19,9 @@ import {
 const RUNS_CALLBACK_AGAIN =
 	"the scope must not run the callback again after a commit without a reply, because its writes can be durable";
 
+const REPORTS_DURABLE_COMMIT =
+	"the scope must not call onNotCommitted for a commit that can be durable, because the caller can then run a command a second time";
+
 /** One contract test; bind with `(test.skipped ? it.skip : it)(test.name, test.run)`. */
 export type TransactionScopeContractTest = ContractTest;
 
@@ -113,10 +116,18 @@ export function createTransactionScopeContractTests<TCtx>(
 		{
 			name: "commits the writes when the callback resolves, and resolves with its result",
 			run: inEnv(async (env) => {
-				const result = await env.scope.transactional(async (ctx) => {
-					await env.write(ctx, "probe-1");
-					return "result of the callback";
-				});
+				let reportedNotCommitted = false;
+				const result = await env.scope.transactional(
+					async (ctx) => {
+						await env.write(ctx, "probe-1");
+						return "result of the callback";
+					},
+					{
+						onNotCommitted: () => {
+							reportedNotCommitted = true;
+						},
+					},
+				);
 				assertEqual(
 					result,
 					"result of the callback",
@@ -126,6 +137,7 @@ export function createTransactionScopeContractTests<TCtx>(
 					await env.isDurable("probe-1"),
 					"the write must be durable after transactional resolved",
 				);
+				assert(!reportedNotCommitted, REPORTS_DURABLE_COMMIT);
 			}),
 		},
 		{
@@ -173,8 +185,10 @@ export function createTransactionScopeContractTests<TCtx>(
 		gatedContractTest(lostCommitReplyGate, {
 			name: "a lost commit reply has an unknown outcome, is not retryable, and does not run the callback again",
 			run: inEnv(async (env) => {
-				const { rejection, callbackRuns } = await commitWithoutReply(env);
+				const { rejection, callbackRuns, reportedNotCommitted } =
+					await commitWithoutReply(env);
 				assertEqual(callbackRuns, 1, RUNS_CALLBACK_AGAIN);
+				assert(!reportedNotCommitted, REPORTS_DURABLE_COMMIT);
 				assertEqual(
 					commitOutcomeOf(rejection),
 					"unknown",
@@ -202,20 +216,24 @@ export function createTransactionScopeContractTests<TCtx>(
 			name: "a wrapping scope passes the transactional options on unchanged",
 			run: inUnwrappedEnv(async (env) => {
 				const received: (TransactionalOptions | undefined)[] = [];
+				const reportedCallbacks: unknown[] = [];
 				const wrapped = scopeUnderTest({
-					transactional: (fn, options) => {
+					transactional: async (fn, options) => {
 						received.push(options);
-						return env.scope.transactional(fn, options);
+						const result = await env.scope.transactional(fn);
+						options?.onNotCommitted?.({ callback: fn, result });
+						return result;
 					},
 				});
 				const options: Required<TransactionalOptions> = {
 					signal: new AbortController().signal,
 					onAttemptStart: () => {},
+					onNotCommitted: ({ callback }) => {
+						reportedCallbacks.push(callback);
+					},
 				};
-				await wrapped.transactional(
-					(ctx) => env.write(ctx, "probe-1"),
-					options,
-				);
+				const work = (ctx: TCtx) => env.write(ctx, "probe-1");
+				await wrapped.transactional(work, options);
 				assert(
 					received.length > 0,
 					"a wrapping scope must open the transaction with the scope that it wraps",
@@ -226,6 +244,11 @@ export function createTransactionScopeContractTests<TCtx>(
 						`a wrapping scope must pass ${name} on unchanged`,
 					);
 				}
+				assert(
+					reportedCallbacks.includes(work),
+					"a wrapping scope must pass onNotCommitted on. If it gives the wrapped scope its own callback, " +
+						"it must report the callback that it received",
+				);
 			}),
 		}),
 	];
@@ -234,19 +257,31 @@ export function createTransactionScopeContractTests<TCtx>(
 /** Runs one transaction whose commit is durable and whose reply is lost. */
 async function commitWithoutReply<TCtx>(
 	env: TransactionScopeContractEnvironment<TCtx>,
-): Promise<{ readonly rejection: unknown; readonly callbackRuns: number }> {
+): Promise<{
+	readonly rejection: unknown;
+	readonly callbackRuns: number;
+	readonly reportedNotCommitted: boolean;
+}> {
 	assert(
 		env.loseNextCommitReply !== undefined,
 		"the harness declares providesLostCommitReply, so each environment must have loseNextCommitReply",
 	);
 	let callbackRuns = 0;
+	let reportedNotCommitted = false;
 	await env.loseNextCommitReply();
 	const outcome = await env.scope
-		.transactional(async (ctx) => {
-			callbackRuns += 1;
-			// A second run writes another probe, so a unique id cannot hide it.
-			await env.write(ctx, `probe-1-run-${callbackRuns}`);
-		})
+		.transactional(
+			async (ctx) => {
+				callbackRuns += 1;
+				// A second run writes another probe, so a unique id cannot hide it.
+				await env.write(ctx, `probe-1-run-${callbackRuns}`);
+			},
+			{
+				onNotCommitted: () => {
+					reportedNotCommitted = true;
+				},
+			},
+		)
 		.then(
 			() => ({ rejected: false }) as const,
 			(rejection: unknown) => ({ rejected: true, rejection }) as const,
@@ -262,5 +297,9 @@ async function commitWithoutReply<TCtx>(
 		await env.isDurable("probe-1-run-1"),
 		"loseNextCommitReply must make the commit durable before it loses the reply",
 	);
-	return { rejection: outcome.rejection, callbackRuns };
+	return {
+		rejection: outcome.rejection,
+		callbackRuns,
+		reportedNotCommitted,
+	};
 }
