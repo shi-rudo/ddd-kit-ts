@@ -10,6 +10,7 @@ import type { PoolClient, QueryResult } from "pg";
 import {
 	classifyConnectFailure,
 	classifyTransactionFailure,
+	PgCommitConstraintViolationError,
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgConnectionLostError,
@@ -77,10 +78,15 @@ export interface PgTransactionScopeOptions {
  * `PgCommitOutcomeUnknownError`: the transaction can be durable. `UnitOfWork`
  * reports its `commitOutcome` on the `CommitError`.
  *
+ * A deferred constraint of this database that fails at the `COMMIT` reaches the
+ * caller as a `PgCommitConstraintViolationError`: nothing committed. A constraint
+ * of a foreign server reaches the caller unchanged, because another foreign
+ * server possibly committed.
+ *
  * If the callback resolved and the rejection states `commitOutcome:
  * "not-committed"`, the scope first calls `onNotCommitted` of the transactional
- * options. It does not call it after another failure, for example a deferred
- * constraint at the `COMMIT`. The scope ignores the `signal` of the options.
+ * options. It does not call it after another failure. The scope ignores the
+ * `signal` of the options.
  *
  * The scope sends the `BEGIN` when the callback runs its first statement. If
  * that statement has values and the client is the JavaScript client of pg, the
@@ -215,6 +221,7 @@ export class PgTransactionScope implements TransactionScope<PgQueryExecutor> {
 					}
 					if (
 						commitFailure instanceof PgCommitRolledBackError ||
+						commitFailure instanceof PgCommitConstraintViolationError ||
 						commitFailure instanceof PgRetryableTransactionFailureError
 					) {
 						reportNotCommitted(result);
@@ -302,9 +309,18 @@ async function commit(session: TransactionSession): Promise<void> {
 	try {
 		({ command } = await session.queryInTurn("COMMIT"));
 	} catch (commitFailure) {
-		throw findInCauseChain(commitFailure, isErrorResponse) === undefined
-			? new PgCommitOutcomeUnknownError({ cause: commitFailure })
-			: classifyTransactionFailure(commitFailure);
+		const answer = findInCauseChain(commitFailure, isErrorResponse);
+		if (answer === undefined) {
+			throw new PgCommitOutcomeUnknownError({ cause: commitFailure });
+		}
+		if (isConstraintViolationOfThisDatabase(answer)) {
+			throw new PgCommitConstraintViolationError({
+				sqlState: answer.code,
+				constraint: answer.constraint,
+				cause: commitFailure,
+			});
+		}
+		throw classifyTransactionFailure(commitFailure);
 	}
 	if (command === "ROLLBACK") throw new PgCommitRolledBackError();
 }
@@ -336,6 +352,24 @@ function isServerShutdown(error: unknown): boolean {
  */
 function isAnswerOfOpenSession(failure: unknown): boolean {
 	return findInCauseChain(failure, isErrorResponse)?.severity === "ERROR";
+}
+
+const INTEGRITY_CONSTRAINT_VIOLATION_CLASS = "23";
+
+/**
+ * PostgreSQL checks its own constraints before the first foreign server commits.
+ * `postgres_fdw` and `dblink` pass on the SQLSTATE of a foreign server without the
+ * name of the constraint. At such an answer, another foreign server possibly
+ * committed.
+ */
+function isConstraintViolationOfThisDatabase<
+	Answer extends { readonly code: string },
+>(answer: Answer): answer is Answer & { readonly constraint: string } {
+	return (
+		answer.code.startsWith(INTEGRITY_CONSTRAINT_VIOLATION_CLASS) &&
+		"constraint" in answer &&
+		typeof answer.constraint === "string"
+	);
 }
 
 /** An error response of PostgreSQL. A failure of the socket has no severity. */
