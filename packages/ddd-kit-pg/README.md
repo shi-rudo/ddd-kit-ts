@@ -112,9 +112,22 @@ connection. PostgreSQL possibly committed the transaction. Run the work again
 only if it is idempotent, or read the state first. `UnitOfWork` reports this
 case as a `CommitError` with `commitOutcome: "unknown"`. After a `COMMIT` that
 rolled back, and after a serialization failure or a deadlock at the `COMMIT`,
-the `commitOutcome` is `"not-committed"`. An error that PostgreSQL sends as
-the answer to the `COMMIT`, for example for a deferred constraint, reaches
-the caller unchanged, and its `commitOutcome` is `"unknown"`.
+the `commitOutcome` is `"not-committed"`. Another error that PostgreSQL sends as
+the answer to the `COMMIT` reaches the caller unchanged, and its `commitOutcome`
+is `"unknown"`.
+
+A deferred constraint fails at the `COMMIT`, before PostgreSQL commits. The scope
+then rejects with a `PgCommitConstraintViolationError`, and its `commitOutcome` is
+`"not-committed"`. The error is not retryable, because the same work breaks the
+constraint again. `constraint` holds the name of the constraint, and `sqlState`
+holds the SQLSTATE, for example `23505`. The driver error is the `cause`, so
+code that reads `error.code === "23505"` must read `error.sqlState`.
+
+A violation without the name of a constraint stays `"unknown"`. `postgres_fdw`
+and `dblink` report a constraint of a foreign server in this way, and another
+foreign server possibly committed. A constraint trigger that raises its own
+error can name its constraint:
+`RAISE EXCEPTION ... USING ERRCODE = '23514', CONSTRAINT = 'the_name'`.
 
 After such an answer with the severity `ERROR`, the connection returns to the
 pool. A `FATAL` or a `PANIC`, for example from `pg_terminate_backend`, ends the

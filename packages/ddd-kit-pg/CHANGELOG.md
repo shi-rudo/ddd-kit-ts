@@ -16,7 +16,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   serialization failure or a deadlock as a retryable
   `PgRetryableTransactionFailureError`, a `COMMIT` that rolled back as a
   `PgCommitRolledBackError`, a `COMMIT` without an answer as a
-  `PgCommitOutcomeUnknownError`, and a failed `ROLLBACK` as a
+  `PgCommitOutcomeUnknownError`, a deferred constraint of this database that
+  fails at the `COMMIT` as a `PgCommitConstraintViolationError` with `sqlState`
+  and `constraint`, and a failed `ROLLBACK` as a
   `PgRollbackFailedError` that keeps both failures. A connection that PostgreSQL
   refuses because it starts or shuts down, and a connect that fails with a
   connection code such as `ECONNREFUSED`, give a retryable
@@ -28,7 +30,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   failure or a deadlock is its cause. The errors state the
   `commitOutcome` that `UnitOfWork` reports on its `CommitError`: `"unknown"` for
   a `COMMIT` without an answer, and `"not-committed"` for a `COMMIT` that rolled
-  back, a serialization failure, a deadlock, and a connection that failed before
+  back, a deferred constraint that fails at the `COMMIT`, a serialization failure,
+  a deadlock, and a connection that failed before
   the `COMMIT`. In these `"not-committed"` cases it also calls `onNotCommitted`,
   which releases a leased idempotency key. It survives a lost connection, and it closes its
   executor when the transaction ends. Its executor runs statements that start

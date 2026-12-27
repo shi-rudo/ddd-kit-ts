@@ -67,6 +67,35 @@ export class PgCommitRolledBackError extends InfrastructureError<"PG_COMMIT_ROLL
 }
 
 /**
+ * A deferred constraint of this database failed at the `COMMIT`. PostgreSQL
+ * checks it before it commits, so nothing committed. The same work fails again
+ * while it breaks the constraint. The driver error is the `cause`.
+ */
+export class PgCommitConstraintViolationError extends InfrastructureError<"PG_COMMIT_CONSTRAINT_VIOLATION"> {
+	readonly commitOutcome = "not-committed" satisfies CommitOutcome;
+	readonly sqlState: string;
+	readonly constraint: string;
+
+	constructor(options: {
+		readonly sqlState: string;
+		readonly constraint: string;
+		readonly cause: unknown;
+	}) {
+		super({
+			code: "PG_COMMIT_CONSTRAINT_VIOLATION",
+			message:
+				`The deferred constraint ${JSON.stringify(options.constraint)} failed ` +
+				`at the COMMIT with SQLSTATE ${options.sqlState}, so nothing ` +
+				"committed. Correct the data that the work writes. The cause is the " +
+				"error of the driver.",
+			cause: options.cause,
+		});
+		this.sqlState = options.sqlState;
+		this.constraint = options.constraint;
+	}
+}
+
+/**
  * No answer arrived for the `COMMIT` of a transaction, for example because the
  * connection failed. PostgreSQL possibly committed the transaction, so its
  * writes can be durable. The driver error is the `cause`.

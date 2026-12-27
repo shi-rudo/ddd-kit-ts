@@ -10,6 +10,7 @@ export {
 	type PgDeadlineStoreOptions,
 } from "./pg-deadline-store";
 export {
+	PgCommitConstraintViolationError,
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgConnectionLostError,

@@ -28,6 +28,7 @@ import {
 } from "../test/isolated-schema";
 import { countRoundTrips } from "../test/round-trips";
 import {
+	PgCommitConstraintViolationError,
 	PgCommitOutcomeUnknownError,
 	PgCommitRolledBackError,
 	PgConnectionLostError,
@@ -517,7 +518,15 @@ describe("PgTransactionScope", () => {
 				.catch((error: unknown) => error);
 			const pidAfter = await singleScope.transactional(backendPid);
 
-			expect(failure).toMatchObject({ code: "23505" });
+			expect(failure).toBeInstanceOf(PgCommitConstraintViolationError);
+			expect(failure).toMatchObject({
+				code: "PG_COMMIT_CONSTRAINT_VIOLATION",
+				commitOutcome: "not-committed",
+				retryable: false,
+				sqlState: "23505",
+				constraint: "ticket_id_key",
+				cause: { code: "23505", constraint: "ticket_id_key" },
+			});
 			expect(pidAfter).toBe(pidOfFailedCommit);
 			await single.teardown();
 		});
@@ -664,6 +673,85 @@ describe("PgTransactionScope", () => {
 					commitOutcome: "not-committed",
 				},
 			});
+		});
+	});
+
+	describe("the commit outcome after a constraint that fails at the COMMIT", () => {
+		const createTicket = () =>
+			database.pool.query(
+				"CREATE TABLE ticket (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)",
+			);
+
+		it("is not-committed for a constraint of this database", async () => {
+			await createTicket();
+			const unitOfWork = unitOfWorkAfterStatement(
+				scope,
+				"INSERT INTO ticket VALUES (1), (1)",
+			);
+
+			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
+				code: "COMMIT_FAILED",
+				commitOutcome: "not-committed",
+				retryable: false,
+				cause: { code: "PG_COMMIT_CONSTRAINT_VIOLATION" },
+			});
+		});
+
+		it("stays unknown for a constraint of a foreign server, because another foreign server possibly committed", async () => {
+			// postgres_fdw passes on the SQLSTATE, and not the name of the constraint.
+			const { pool } = poolRejecting(
+				"COMMIT",
+				Object.assign(new Error("duplicate key value"), {
+					code: "23505",
+					severity: "ERROR",
+					where: "remote SQL command: COMMIT TRANSACTION",
+				}),
+			);
+			const onNotCommitted = vi.fn();
+			const unitOfWork = unitOfWorkAfterStatement(
+				new PgTransactionScope(pool),
+				"SELECT 1",
+			);
+
+			await new PgTransactionScope(pool)
+				.transactional((executor) => executor.query("SELECT 1"), {
+					onNotCommitted,
+				})
+				.catch(() => {});
+
+			expect(onNotCommitted).not.toHaveBeenCalled();
+			await expect(unitOfWork.run(async () => {})).rejects.toMatchObject({
+				code: "COMMIT_FAILED",
+				commitOutcome: "unknown",
+				cause: { code: "23505" },
+			});
+		});
+
+		it("lets a later run take the leased key", async () => {
+			await createTicket();
+			const idempotency = new InMemoryLeasedIdempotencyStore<PgQueryExecutor>();
+			const insertTickets = (values: string) =>
+				withIdempotentCommit(
+					{
+						scope,
+						outbox: outboxWriterAcceptingEventLoss(),
+						idempotency,
+						reconcileIdempotency: async () => "unknown" as const,
+					},
+					{ key: "ticket", fingerprint: "1" },
+					async (executor) => {
+						await executor.query(`INSERT INTO ticket VALUES ${values}`);
+						return "inserted";
+					},
+				);
+
+			const failure = await insertTickets("(1), (1)").catch(
+				(error: unknown) => error,
+			);
+			const outcome = await insertTickets("(1)");
+
+			expect(failure).toMatchObject({ commitOutcome: "not-committed" });
+			expect(outcome).toEqual({ replayed: false, result: "inserted" });
 		});
 	});
 
