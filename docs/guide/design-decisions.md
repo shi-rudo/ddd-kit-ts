@@ -693,6 +693,13 @@ failures. The ceiling of the delay is then the longest wait after the end
 of the outage. The cost is one delivery attempt for each postponed record
 each 30 seconds while the outage continues.
 
+The deadline processor has the same ceiling after a transient failure, because
+a deadline for a payment must not wait for up to 1 hour after an outage. The
+cost is higher there: a failed delivery does not end its pass, so each pass
+delivers each postponed deadline whose delay ended. Handlers that fail slowly
+can then delay the healthy deadlines while the outage continues. The option
+`maxTransientRedeliveryDelayMs` sets another ceiling.
+
 **A failed delivery holds back only its source.** The pass skips the later
 records of that source in the batch, because a delivery past a failed record
 breaks the order of its source. It delivers the records of the other

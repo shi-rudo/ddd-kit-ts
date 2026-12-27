@@ -479,7 +479,7 @@ describe("DeadlineProcessor", () => {
 			baseDelayMs: 1_000,
 			maxDelayMs: 8_000,
 			redeliveryDelayMs: 100,
-			maxRedeliveryDelayMs: 100,
+			maxTransientRedeliveryDelayMs: 100,
 			clock: () => new Date(),
 			classifyFailure: () => "transient",
 			handler: (deadline) => {
@@ -530,7 +530,7 @@ describe("DeadlineProcessor", () => {
 			baseDelayMs: 1_000,
 			maxDelayMs: 8_000,
 			redeliveryDelayMs: 20,
-			maxRedeliveryDelayMs: 20,
+			maxTransientRedeliveryDelayMs: 20,
 			clock: () => new Date(),
 			classifyFailure: () => "transient",
 			handler: (deadline) => {
@@ -589,8 +589,17 @@ describe("DeadlineProcessor", () => {
 		expect(attempts).toBe(2);
 	});
 
-	it("doubles the redelivery delay for each failed delivery of a deadline, up to the ceiling", async () => {
-		const store = await seeded([{ key: "sick" }]);
+	/** The delay after each of `deliveries` failed deliveries of one deadline. */
+	async function redeliveryDelaysOf(
+		deliveries: number,
+		options: Pick<
+			DeadlineProcessorOptions<Payload>,
+			| "classifyFailure"
+			| "maxRedeliveryDelayMs"
+			| "maxTransientRedeliveryDelayMs"
+		>,
+	): Promise<number[]> {
+		const store = await seeded([{ key: "sick" }], { maxDeliveryAttempts: 100 });
 		let now = at(T1);
 		const delays: number[] = [];
 		const postpone = store.postpone.bind(store);
@@ -601,47 +610,77 @@ describe("DeadlineProcessor", () => {
 		const processor = fastProcessor({
 			store,
 			redeliveryDelayMs: 1_000,
-			maxRedeliveryDelayMs: 8_000,
 			clock: () => now,
-			classifyFailure: () => "transient",
 			handler: () => {
 				throw new Error("dependency unavailable");
 			},
+			...options,
 		});
-
-		for (let delivery = 0; delivery < 6; delivery += 1) {
+		for (let delivery = 0; delivery < deliveries; delivery += 1) {
 			await processor.drainOnce();
 			now = new Date(now.getTime() + (delays.at(-1) ?? 0));
 		}
+		return delays;
+	}
+
+	it("doubles the redelivery delay for each counted failure of a deadline, up to maxRedeliveryDelayMs", async () => {
+		const delays = await redeliveryDelaysOf(6, {
+			classifyFailure: () => "unknown",
+			maxRedeliveryDelayMs: 8_000,
+		});
 
 		expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 8_000, 8_000]);
 	});
 
-	it("stops the growth of the redelivery delay at one hour by default", async () => {
-		const store = await seeded([{ key: "sick" }]);
-		let now = at(T1);
-		const delays: number[] = [];
-		const postpone = store.postpone.bind(store);
-		store.postpone = async (deliveryId, until) => {
-			delays.push(until.getTime() - now.getTime());
-			return postpone(deliveryId, until);
-		};
-		const processor = fastProcessor({
-			store,
-			redeliveryDelayMs: 1_000,
-			clock: () => now,
+	it("doubles the redelivery delay for each transient failure of a deadline, up to maxTransientRedeliveryDelayMs", async () => {
+		const delays = await redeliveryDelaysOf(6, {
 			classifyFailure: () => "transient",
-			handler: () => {
-				throw new Error("dependency unavailable");
+			maxTransientRedeliveryDelayMs: 8_000,
+		});
+
+		expect(delays).toEqual([1_000, 2_000, 4_000, 8_000, 8_000, 8_000]);
+	});
+
+	it("stops the growth of the redelivery delay at one hour after counted failures by default", async () => {
+		const delays = await redeliveryDelaysOf(14, {
+			classifyFailure: () => "unknown",
+		});
+
+		expect(delays.slice(11)).toEqual([2_048_000, 3_600_000, 3_600_000]);
+	});
+
+	it("stops the growth of the redelivery delay at 30 seconds after transient failures by default", async () => {
+		const delays = await redeliveryDelaysOf(7, {
+			classifyFailure: () => "transient",
+		});
+
+		expect(delays.slice(4)).toEqual([16_000, 30_000, 30_000]);
+	});
+
+	it("starts the redelivery delay at redeliveryDelayMs for the first counted failure after an outage", async () => {
+		let failures = 0;
+
+		const delays = await redeliveryDelaysOf(8, {
+			classifyFailure: () => {
+				failures += 1;
+				return failures <= 6 ? "transient" : "unknown";
 			},
 		});
 
-		for (let delivery = 0; delivery < 14; delivery += 1) {
-			await processor.drainOnce();
-			now = new Date(now.getTime() + (delays.at(-1) ?? 0));
-		}
+		expect(delays.slice(5)).toEqual([30_000, 1_000, 2_000]);
+	});
 
-		expect(delays.slice(11)).toEqual([2_048_000, 3_600_000, 3_600_000]);
+	it("starts the redelivery delay at redeliveryDelayMs for the first transient failure after counted failures", async () => {
+		let failures = 0;
+
+		const delays = await redeliveryDelaysOf(5, {
+			classifyFailure: () => {
+				failures += 1;
+				return failures <= 3 ? "unknown" : "transient";
+			},
+		});
+
+		expect(delays).toEqual([1_000, 2_000, 4_000, 1_000, 2_000]);
 	});
 
 	it("keeps the redelivery delay fixed when the ceiling equals the first delay", async () => {
@@ -656,7 +695,7 @@ describe("DeadlineProcessor", () => {
 		const processor = fastProcessor({
 			store,
 			redeliveryDelayMs: 1_000,
-			maxRedeliveryDelayMs: 1_000,
+			maxTransientRedeliveryDelayMs: 1_000,
 			clock: () => now,
 			classifyFailure: () => "transient",
 			handler: () => {
@@ -775,88 +814,107 @@ describe("DeadlineProcessor", () => {
 		expect(delays).toEqual([1_000, 2_000, 1_000]);
 	});
 
-	it("delivers a healthy deadline within 30 s while 32 deadlines fail slowly, when the redelivery delays have grown", async () => {
-		const start = at(T0).getTime();
-		const handlerTimeoutMs = 10_000;
-		const growthPhaseMs = 60 * 60_000;
-		let nowMs = start;
-		const store = new InMemoryDeadlineStore<Payload>();
-		for (let index = 0; index < 32; index += 1) {
-			await store.schedule({
-				processName: "s",
-				key: `sick-${index}`,
-				dueAt: new Date(start),
-				payload: { kind: "sick" },
-			});
-		}
-		for (let minute = 1; minute <= 180; minute += 1) {
-			await store.schedule({
-				processName: "s",
-				key: `healthy-${minute}`,
-				dueAt: new Date(start + minute * 60_000),
-				payload: { kind: "healthy" },
-			});
-		}
-		const waitsAfterTheGrowthPhaseMs: number[] = [];
-		let healthyDeliveries = 0;
-		const processor = fastProcessor({
-			store,
-			redeliveryDelayMs: 1_000,
-			clock: () => new Date(nowMs),
-			classifyFailure: () => "transient",
-			handler: (deadline) => {
-				if (deadline.payload.kind === "sick") {
-					nowMs += handlerTimeoutMs;
-					throw new Error("dependency timed out");
-				}
-				healthyDeliveries += 1;
-				if (deadline.dueAt.getTime() > start + growthPhaseMs) {
-					waitsAfterTheGrowthPhaseMs.push(nowMs - deadline.dueAt.getTime());
-				}
-			},
-		});
-
-		while (healthyDeliveries < 180) {
-			await processor.drainOnce();
-			nowMs += 250;
-		}
-
-		expect(waitsAfterTheGrowthPhaseMs).toHaveLength(120);
-		expect(Math.max(...waitsAfterTheGrowthPhaseMs)).toBeLessThanOrEqual(30_000);
-	});
-
-	it("stops the pass when the store returns a deadline without a count of postponements", async () => {
-		const store = await seeded([{ key: "a" }]);
-		const due = store.due.bind(store);
-		store.due = async (...args) =>
-			(await due(...args)).map(
-				({ postponements: _, ...deadline }) => deadline,
-			) as never;
-		const postponed: string[] = [];
-		store.postpone = async (deliveryId) => {
-			postponed.push(deliveryId);
-		};
-		const deliveryErrors: unknown[] = [];
-		const processor = fastProcessor({
-			store,
-			redeliveryDelayMs: 1_000,
-			classifyFailure: () => "transient",
-			handler: () => {
-				throw new Error("dependency unavailable");
-			},
-			observers: {
-				onDeliveryError: (error) => {
-					deliveryErrors.push(error);
+	it.each([
+		// 32 handlers of 10 seconds take 320 seconds, longer than the default ceiling.
+		["330 s with the default ceiling", undefined, 330_000],
+		["30 s with a ceiling of one hour", 3_600_000, 30_000],
+	])(
+		"delivers a healthy deadline while 32 deadlines fail slowly as transient, within %s",
+		async (_wait, maxTransientRedeliveryDelayMs, longestWaitMs) => {
+			const start = at(T0).getTime();
+			const handlerTimeoutMs = 10_000;
+			const growthPhaseMs = 60 * 60_000;
+			let nowMs = start;
+			const store = new InMemoryDeadlineStore<Payload>();
+			for (let index = 0; index < 32; index += 1) {
+				await store.schedule({
+					processName: "s",
+					key: `sick-${index}`,
+					dueAt: new Date(start),
+					payload: { kind: "sick" },
+				});
+			}
+			for (let minute = 1; minute <= 180; minute += 1) {
+				await store.schedule({
+					processName: "s",
+					key: `healthy-${minute}`,
+					dueAt: new Date(start + minute * 60_000),
+					payload: { kind: "healthy" },
+				});
+			}
+			const waitsAfterTheGrowthPhaseMs: number[] = [];
+			let healthyDeliveries = 0;
+			const processor = fastProcessor({
+				store,
+				redeliveryDelayMs: 1_000,
+				maxTransientRedeliveryDelayMs,
+				clock: () => new Date(nowMs),
+				classifyFailure: () => "transient",
+				handler: (deadline) => {
+					if (deadline.payload.kind === "sick") {
+						nowMs += handlerTimeoutMs;
+						throw new Error("dependency timed out");
+					}
+					healthyDeliveries += 1;
+					if (deadline.dueAt.getTime() > start + growthPhaseMs) {
+						waitsAfterTheGrowthPhaseMs.push(nowMs - deadline.dueAt.getTime());
+					}
 				},
-			},
-		});
+			});
 
-		const outcome = await processor.drainOnce();
+			while (healthyDeliveries < 180) {
+				await processor.drainOnce();
+				nowMs += 250;
+			}
 
-		expect(outcome).toBe("stopped");
-		expect(postponed).toEqual([]);
-		expect(deliveryErrors.at(-1)).toBeInstanceOf(TypeError);
-	});
+			expect(waitsAfterTheGrowthPhaseMs).toHaveLength(120);
+			expect(Math.max(...waitsAfterTheGrowthPhaseMs)).toBeLessThanOrEqual(
+				longestWaitMs,
+			);
+		},
+	);
+
+	it.each([
+		["postponements", "transient"],
+		["postponements", "unknown"],
+		["attempts", "transient"],
+		["attempts", "unknown"],
+	] as const)(
+		"stops the pass when the store returns a deadline without the count %s and the failure is %s",
+		async (count, kind) => {
+			const store = await seeded([{ key: "a" }]);
+			const due = store.due.bind(store);
+			store.due = async (...args) =>
+				(await due(...args)).map((deadline) => ({
+					...deadline,
+					[count]: undefined,
+				})) as never;
+			const postpone = vi.spyOn(store, "postpone");
+			const markFailed = vi.spyOn(store, "markFailed");
+			const deliveryErrors: unknown[] = [];
+			const processor = fastProcessor({
+				store,
+				redeliveryDelayMs: 1_000,
+				classifyFailure: () => kind,
+				handler: () => {
+					throw new Error("dependency unavailable");
+				},
+				observers: {
+					onDeliveryError: (error) => {
+						deliveryErrors.push(error);
+					},
+				},
+			});
+
+			const outcome = await processor.drainOnce();
+
+			expect(outcome).toBe("stopped");
+			expect(postpone).not.toHaveBeenCalled();
+			// A counted attempt without a postponement is due again at once.
+			expect(markFailed).not.toHaveBeenCalled();
+			expect(deliveryErrors.at(-1)).toBeInstanceOf(TypeError);
+		},
+	);
 
 	it("postpones a deadline whose failure counts, and keeps the counted attempt", async () => {
 		const store = await seeded([{ key: "a" }], { maxDeliveryAttempts: 3 });
@@ -2122,6 +2180,9 @@ describe("DeadlineProcessor", () => {
 		expect(() =>
 			fastProcessor({ store, handler, maxRedeliveryDelayMs: -1 }),
 		).toThrow(/maxRedeliveryDelayMs/);
+		expect(() =>
+			fastProcessor({ store, handler, maxTransientRedeliveryDelayMs: -1 }),
+		).toThrow(/maxTransientRedeliveryDelayMs/);
 	});
 
 	it("rejects a delay above the largest timer delay at construction", () => {
@@ -2159,6 +2220,13 @@ describe("DeadlineProcessor", () => {
 		expect(() =>
 			fastProcessor({ store, handler, redeliveryDelayMs: 3_600_001 }),
 		).toThrow(RangeError);
+		expect(() =>
+			fastProcessor({ store, handler, redeliveryDelayMs: 60_000 }),
+		).toThrow(
+			new RangeError(
+				"DeadlineProcessor: redeliveryDelayMs (60000) must not be above maxTransientRedeliveryDelayMs (30000, the default)",
+			),
+		);
 	});
 
 	it("dead-letters a deadline that always fails 511 seconds after its first attempt, with all defaults", async () => {
@@ -2286,9 +2354,8 @@ describe("DeadlineProcessor", () => {
 			await vi.advanceTimersByTimeAsync(1_200_000);
 			const deadLettersAtTheEndOfTheOutage = await store.deadLetters();
 			const handledAtTheEndOfTheOutage = [...handled];
-			// The postponement that the outage left ends 2047 seconds after
-			// the first delivery.
-			await vi.advanceTimersByTimeAsync(900_000);
+			// The longest postponement, and the next poll.
+			await vi.advanceTimersByTimeAsync(30_000 + 250);
 
 			expect(deadLettersAtTheEndOfTheOutage).toEqual([]);
 			expect(handledAtTheEndOfTheOutage).toEqual([]);
