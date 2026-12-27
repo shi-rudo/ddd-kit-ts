@@ -18,7 +18,8 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `PgCommitRolledBackError`, a `COMMIT` without an answer as a
   `PgCommitOutcomeUnknownError`, a deferred constraint of this database that
   fails at the `COMMIT` as a `PgCommitConstraintViolationError` with `sqlState`
-  and `constraint`, and a failed `ROLLBACK` as a
+  and `constraint`, a failed `COMMIT` of a `postgres_fdw` server as the unchanged
+  driver error, which is not retryable, and a failed `ROLLBACK` as a
   `PgRollbackFailedError` that keeps both failures. A connection that PostgreSQL
   refuses because it starts or shuts down, and a connect that fails with a
   connection code such as `ECONNREFUSED`, give a retryable
