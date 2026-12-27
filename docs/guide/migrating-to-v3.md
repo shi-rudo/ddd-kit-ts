@@ -2403,3 +2403,17 @@ The root entry no longer exports `capturePersistenceBaseline`,
   of the attempt before it and rejects with `IdempotencyInFlightError`. Do not
   add the call for a commit with an unknown outcome. See
   [The staged crash window](./idempotency.md#the-staged-crash-window).
+- `DeadlineProcessor` has the new option `maxTransientRedeliveryDelayMs` (default
+  30 seconds), as `OutboxDispatcher` has. It is the ceiling for the redelivery
+  delay after a transient failure. Before, that delay grew up to
+  `maxRedeliveryDelayMs`, so a deadline waited for up to 1 hour after an outage.
+  `maxRedeliveryDelayMs` stays the ceiling after a counted failure. Check these
+  points:
+  - If you set `redeliveryDelayMs` above 30 seconds, the constructor throws a
+    `RangeError`. Set `maxTransientRedeliveryDelayMs` to that value or to a
+    higher value.
+  - If you set `maxRedeliveryDelayMs` below 30 seconds, for example for a delay
+    that does not grow, set `maxTransientRedeliveryDelayMs` to the same value.
+  - If your handlers fail slowly in an outage, for example with a timeout, set a
+    higher ceiling. Otherwise the failing deadlines can delay the healthy ones.
+    See [the deadlines guide](./deadlines.md).

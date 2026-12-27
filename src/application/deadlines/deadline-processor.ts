@@ -8,6 +8,7 @@ import { PollLoop } from "../../internal/async/poll-loop";
 import {
 	createRedeliveryDelay,
 	createRedeliveryDelayCeiling,
+	createTransientRedeliveryDelay,
 } from "../../internal/async/redelivery-delay";
 import {
 	assessDeliveryFailure,
@@ -102,21 +103,36 @@ export interface DeadlineProcessorOptions<TPayload> {
 
 	/**
 	 * How long a deadline stays postponed after its first failed delivery.
-	 * The delay starts at the failure. It doubles for each later failed
-	 * delivery of the same deadline, with jitter, up to
-	 * `maxRedeliveryDelayMs`. A pass delivers a deadline at most one time, so
+	 * The delay starts at the failure. After a counted failure, it doubles
+	 * for each earlier attempt of the deadline, with jitter, up to
+	 * `maxRedeliveryDelayMs`. After a transient failure, it doubles for each
+	 * earlier transient failure of the deadline, with jitter, up to
+	 * `maxTransientRedeliveryDelayMs`. A pass delivers a deadline at most one time, so
 	 * `0` means the next pass. Default `1000`ms.
 	 */
 	redeliveryDelayMs?: number;
 
 	/**
-	 * Ceiling for the redelivery delay. It must not be below
-	 * `redeliveryDelayMs`; the same value gives a delay that does not grow.
-	 * Deadlines that keep failing take the processor for the sum of their
-	 * handler times one time per ceiling, so keep the ceiling far above that
-	 * sum. Default `3600000`ms (1 hour).
+	 * Ceiling for the redelivery delay after a counted failure. It must not
+	 * be below `redeliveryDelayMs`; the same value gives a delay that does
+	 * not grow. It is also the ceiling for a redelivery delay that
+	 * {@link classifyFailure} gives, after each kind of failure. Default
+	 * `3600000`ms (1 hour).
 	 */
 	maxRedeliveryDelayMs?: number;
+
+	/**
+	 * Ceiling for the redelivery delay after a transient failure. It must not
+	 * be below `redeliveryDelayMs`; the same value gives a delay that does
+	 * not grow. When an outage ends, a postponed deadline waits at most this
+	 * long, and then for its turn in a pass. During the outage, the failing
+	 * deadlines take the processor for the sum of their handler times one
+	 * time per ceiling. If that sum is above the ceiling, a healthy deadline
+	 * waits up to that sum, so set a higher ceiling for handlers that fail
+	 * slowly. A redelivery delay that {@link classifyFailure} gives has the
+	 * ceiling `maxRedeliveryDelayMs`. Default `30000`ms.
+	 */
+	maxTransientRedeliveryDelayMs?: number;
 
 	/**
 	 * Maximum time to await one deadline handler. The handler receives the same
@@ -183,10 +199,10 @@ export interface DeadlineProcessorOptions<TPayload> {
  * reports each other failure that counts via `markFailed` and postpones
  * the deadline when it stays pending. The neighbors keep flowing in the
  * same pass. The postponement starts at `redeliveryDelayMs` and doubles
- * for each failed delivery of the same
- * deadline, up to `maxRedeliveryDelayMs`. So a deadline that keeps failing
- * delays only itself, also when a full batch of such deadlines is due, and
- * it takes the processor less often after each failure.
+ * for each failure of the same kind of the same deadline: up to
+ * `maxRedeliveryDelayMs` after a counted failure, and up to
+ * `maxTransientRedeliveryDelayMs` after a transient one. So a full batch of
+ * deadlines that keep failing does not hold back the other due deadlines.
  *
  * What it shares with the dispatcher is the loop hardening, which is
  * exactly the part hand-rolled loops get wrong:
@@ -241,6 +257,9 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	private readonly deliveryTimeoutMs: number;
 	private readonly storageTimeoutMs: number;
 	private readonly redeliveryDelayAfter: (earlierFailures: number) => number;
+	private readonly transientRedeliveryDelayAfter: (
+		earlierTransientFailures: number,
+	) => number;
 	private readonly capRedeliveryDelay: (delayMs: number) => number;
 	private readonly classifyFailure?: DeliveryFailureClassifier;
 
@@ -271,6 +290,10 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			this.storageTimeoutMs,
 		);
 		this.redeliveryDelayAfter = createRedeliveryDelay(
+			"DeadlineProcessor",
+			options,
+		);
+		this.transientRedeliveryDelayAfter = createTransientRedeliveryDelay(
 			"DeadlineProcessor",
 			options,
 		);
@@ -495,7 +518,14 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 			failure.redeliveryDelayMs === undefined
 				? 0
 				: this.capRedeliveryDelay(failure.redeliveryDelayMs);
-		const delayMs = Math.max(minimumDelayMs, this.redeliveryDelay(deadline));
+		const delayMs = Math.max(
+			minimumDelayMs,
+			failure.counts
+				? this.redeliveryDelayAfter(countOf(deadline, "attempts"))
+				: this.transientRedeliveryDelayAfter(
+						earlierTransientFailures(deadline),
+					),
+		);
 		await runBoundedExecution(
 			"DeadlineProcessor.postpone",
 			{ signal, timeoutMs: this.storageTimeoutMs },
@@ -509,23 +539,6 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 	}
 
 	/**
-	 * The delay after this failed delivery: `redeliveryDelayMs`, doubled for
-	 * each postponement that the store counted, with jitter, up to the
-	 * ceiling. Throws when the store returned no valid count, because a
-	 * postponement to an invalid time can hide the deadline for good.
-	 */
-	private redeliveryDelay(deadline: DueDeadline<TPayload>): number {
-		const { postponements } = deadline;
-		if (!Number.isSafeInteger(postponements) || postponements < 0) {
-			throw new TypeError(
-				`DeadlineProcessor: the store returned deadline ${deadline.deliveryId} ` +
-					`with postponements ${String(postponements)}; expected an integer >= 0`,
-			);
-		}
-		return this.redeliveryDelayAfter(postponements);
-	}
-
-	/**
 	 * Reads and validates the clock before the store is consulted.
 	 * The caller reports any throw and applies backoff.
 	 */
@@ -536,6 +549,37 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		}
 		return value;
 	}
+}
+
+/**
+ * The processor postpones a deadline after each failure that leaves it
+ * pending, so a postponement without an attempt is a transient failure. If the
+ * process stopped between the two writes of a counted failure, an attempt has
+ * no postponement.
+ */
+function earlierTransientFailures(deadline: DueDeadline): number {
+	return Math.max(
+		0,
+		countOf(deadline, "postponements") - countOf(deadline, "attempts"),
+	);
+}
+
+/**
+ * Throws when the store returned no valid count, because a postponement to an
+ * invalid time can hide the deadline for good.
+ */
+function countOf(
+	deadline: DueDeadline,
+	count: "attempts" | "postponements",
+): number {
+	const value = deadline[count];
+	if (!Number.isSafeInteger(value) || value < 0) {
+		throw new TypeError(
+			`DeadlineProcessor: the store returned deadline ${deadline.deliveryId} ` +
+				`with ${count} ${String(value)}; expected an integer >= 0`,
+		);
+	}
+	return value;
 }
 
 /**

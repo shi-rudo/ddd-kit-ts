@@ -206,9 +206,10 @@ stay with one deadline for good, let `classifyFailure` report it as
 `"permanent"` or `"unknown"`. Return `"permanent"` only for a failure that no
 retry can repair, because the deadline gets no second attempt.
 
-The processor postpones a deadline after a transient failure too. So after a
-long outage, a deadline waits for the end of its postponement, which is at
-most `maxRedeliveryDelayMs`.
+The processor postpones a deadline after a transient failure too. So after an
+outage, a deadline waits for the end of its postponement, which is at most
+`maxTransientRedeliveryDelayMs` (default 30 seconds), and then for its turn in a
+pass.
 
 The default `storageTimeoutMs` is also 30 seconds. `due`, `markDelivered`,
 `markFailed`, `postpone`, and `moveToDeadLetters` receive an
@@ -252,12 +253,19 @@ the store, and the next pass delivers them: under `run`, after
 `pollIntervalMs`, and with `drainOnce`, at the next tick.
 
 The redelivery delay grows. After the first failed delivery it is
-`redeliveryDelayMs` (default 1 second). It doubles for each later failed
-delivery of the same deadline, up to `maxRedeliveryDelayMs` (default 1 hour).
-Each delay has a jitter of 20 percent in each direction. The store counts the
-postponements of each incarnation, so a reschedule starts again at
-`redeliveryDelayMs`. Set `maxRedeliveryDelayMs` to the value of
-`redeliveryDelayMs` for a delay that does not grow.
+`redeliveryDelayMs` (default 1 second). It then doubles for each earlier failure
+of the same kind of the same deadline:
+
+- After a counted failure, up to `maxRedeliveryDelayMs` (default 1 hour).
+- After a transient failure, up to `maxTransientRedeliveryDelayMs` (default 30
+  seconds). No attempt ceiling ends an outage, so this ceiling is low.
+
+So an outage does not make the delay after a later counted failure longer. Each
+delay has a jitter of 20 percent in each direction. The store counts the
+attempts and the postponements of each incarnation, so a reschedule starts again
+at `redeliveryDelayMs`. For a delay that does not grow, set the ceiling to the
+value of `redeliveryDelayMs`. The constructor throws a `RangeError` when
+`redeliveryDelayMs` is above one of the two ceilings.
 
 The store moves a deadline to the dead letters at its tenth counted failure
 (`maxDeliveryAttempts`, default 10). With the default delays, that is 511
@@ -271,16 +279,22 @@ The growth protects the healthy deadlines from deadlines that fail slowly. A
 pass delivers one deadline after another. So `N` deadlines that each fail
 after the time `T` take the processor for `N × T`. With a delay below
 `N × T`, each pass delivers all of them again, and a healthy deadline waits up
-to `N × T`. At the ceiling, each failing deadline comes back one time per
-`maxRedeliveryDelayMs`, and they take the fraction
-`N × T / maxRedeliveryDelayMs` of the processor's time. Keep that fraction far
-below 1.
+to `N × T`. At the ceiling of its kind of failure, each failing deadline comes
+back one time per ceiling, and they take the fraction `N × T / ceiling` of the
+processor's time. Keep that fraction far below 1.
+
+An outage with failures that come fast stays below the ceiling of 30 seconds: a
+refused connection takes some milliseconds. Slow failures do not. For example,
+32 deadlines whose handlers fail after 10 seconds give an `N × T` of 320
+seconds. With the defaults, a healthy deadline then waits up to about 5 minutes
+while the outage continues. If your handlers fail slowly, set
+`maxTransientRedeliveryDelayMs` far above `N × T`. The cost is a longer wait
+after the outage. With a ceiling of 1 hour, a healthy deadline in the example
+waits up to 5 minutes during the first hour, and less than 30 seconds after
+that.
 
 The delays first must grow above `N × T`. That takes about
-`log2(N × T / redeliveryDelayMs)` passes of the length `N × T`. For example,
-32 deadlines whose handlers fail after 10 seconds give an `N × T` of 320
-seconds. With the defaults, a healthy deadline waits up to 5 minutes during
-the first hour, and less than 30 seconds after that. To shorten the first
+`log2(N × T / redeliveryDelayMs)` passes of the length `N × T`. To shorten this
 phase, lower `deliveryTimeoutMs`, which is the upper limit of `T`. Let
 `classifyFailure` report a failure that cannot heal as `"permanent"`, so that
 the deadline moves to the dead-letter set at its first failed delivery.
