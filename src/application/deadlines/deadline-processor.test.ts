@@ -876,6 +876,7 @@ describe("DeadlineProcessor", () => {
 
 	it.each([
 		["postponements", "transient"],
+		["postponements", "unknown"],
 		["attempts", "transient"],
 		["attempts", "unknown"],
 	] as const)(
@@ -888,10 +889,8 @@ describe("DeadlineProcessor", () => {
 					...deadline,
 					[count]: undefined,
 				})) as never;
-			const postponed: string[] = [];
-			store.postpone = async (deliveryId) => {
-				postponed.push(deliveryId);
-			};
+			const postpone = vi.spyOn(store, "postpone");
+			const markFailed = vi.spyOn(store, "markFailed");
 			const deliveryErrors: unknown[] = [];
 			const processor = fastProcessor({
 				store,
@@ -910,7 +909,9 @@ describe("DeadlineProcessor", () => {
 			const outcome = await processor.drainOnce();
 
 			expect(outcome).toBe("stopped");
-			expect(postponed).toEqual([]);
+			expect(postpone).not.toHaveBeenCalled();
+			// A counted attempt without a postponement is due again at once.
+			expect(markFailed).not.toHaveBeenCalled();
 			expect(deliveryErrors.at(-1)).toBeInstanceOf(TypeError);
 		},
 	);

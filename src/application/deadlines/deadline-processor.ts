@@ -503,6 +503,9 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		},
 		signal: AbortSignal | undefined,
 	): Promise<void> {
+		// The first write must not count an attempt that no postponement follows.
+		const attempts = countOf(deadline, "attempts");
+		const postponements = countOf(deadline, "postponements");
 		if (failure.counts) {
 			const deadLetter = await runBoundedExecution(
 				"DeadlineProcessor.markFailed",
@@ -521,9 +524,13 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		const delayMs = Math.max(
 			minimumDelayMs,
 			failure.counts
-				? this.redeliveryDelayAfter(countOf(deadline, "attempts"))
+				? this.redeliveryDelayAfter(attempts)
 				: this.transientRedeliveryDelayAfter(
-						earlierTransientFailures(deadline),
+						// Each failure that leaves the deadline pending postpones it, so a
+						// postponement without an attempt is a transient failure. If the
+						// process stopped between the two writes of a counted failure, an
+						// attempt has no postponement.
+						Math.max(0, postponements - attempts),
 					),
 		);
 		await runBoundedExecution(
@@ -549,19 +556,6 @@ export class DeadlineProcessor<TPayload = unknown> extends PollLoop {
 		}
 		return value;
 	}
-}
-
-/**
- * The processor postpones a deadline after each failure that leaves it
- * pending, so a postponement without an attempt is a transient failure. If the
- * process stopped between the two writes of a counted failure, an attempt has
- * no postponement.
- */
-function earlierTransientFailures(deadline: DueDeadline): number {
-	return Math.max(
-		0,
-		countOf(deadline, "postponements") - countOf(deadline, "attempts"),
-	);
 }
 
 /**

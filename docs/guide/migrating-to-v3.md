@@ -2414,6 +2414,9 @@ The root entry no longer exports `capturePersistenceBaseline`,
     higher value.
   - If you set `maxRedeliveryDelayMs` below 30 seconds, for example for a delay
     that does not grow, set `maxTransientRedeliveryDelayMs` to the same value.
+  - A custom `DeadlineStore` must return `attempts` as an integer too, and not
+    as the string that some SQL drivers give for a `bigint` column. Otherwise
+    the first failed delivery stops the pass with a `TypeError`.
   - If your handlers fail slowly in an outage, for example with a timeout, set a
     higher ceiling. Otherwise the failing deadlines can delay the healthy ones.
     See [the deadlines guide](./deadlines.md).
