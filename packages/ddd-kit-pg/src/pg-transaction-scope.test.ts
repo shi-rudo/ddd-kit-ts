@@ -992,6 +992,31 @@ describe("PgTransactionScope", () => {
 			});
 		});
 
+		it("marks a deadlock in a deferred trigger at the COMMIT as retryable", async () => {
+			await database.pool.query(`
+				CREATE TABLE ticket (id int);
+				CREATE FUNCTION fail_with_deadlock() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					RAISE EXCEPTION 'deadlock detected' USING ERRCODE = '40P01';
+				END $$;
+				CREATE CONSTRAINT TRIGGER fail_with_deadlock AFTER INSERT ON ticket
+					DEFERRABLE INITIALLY DEFERRED
+					FOR EACH ROW EXECUTE FUNCTION fail_with_deadlock();
+			`);
+
+			const failure = await scope
+				.transactional((executor) =>
+					executor.query("INSERT INTO ticket VALUES (1)"),
+				)
+				.catch((error: unknown) => error);
+
+			expect(failure).toMatchObject({
+				code: "PG_RETRYABLE_TRANSACTION_FAILURE",
+				sqlState: "40P01",
+				cause: { where: expect.stringContaining("fail_with_deadlock") },
+			});
+		});
+
 		it("lets RetryingTransactionScope retry until the work commits", async () => {
 			const retrying = new RetryingTransactionScope(scope, {
 				baseDelayMs: 1,

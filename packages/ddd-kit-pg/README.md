@@ -123,14 +123,25 @@ constraint again. `constraint` holds the name of the constraint, and `sqlState`
 holds the SQLSTATE, for example `23505`. The driver error is the `cause`, so
 code that reads `error.code === "23505"` must read `error.sqlState`.
 
-A violation without the name of a constraint stays `"unknown"`. `postgres_fdw`
-and `dblink` report a constraint of a foreign server in this way, and another
-foreign server possibly committed. A constraint trigger that raises its own
+A violation without the name of a constraint stays `"unknown"`, because
+`postgres_fdw` and `dblink` report a constraint of a foreign server in this way.
+A constraint trigger that raises its own
 error can name its constraint:
 `RAISE EXCEPTION ... USING ERRCODE = '23514', CONSTRAINT = 'the_name'`.
 
-After such an answer with the severity `ERROR`, the connection returns to the
-pool. A `FATAL` or a `PANIC`, for example from `pg_terminate_backend`, ends the
+**Do not write to a foreign server in a transaction that can run again.** The
+scope speaks only for the database of its pool. `postgres_fdw` commits each
+foreign server on its own, before this database commits. If the `COMMIT` of a
+foreign server fails, another foreign server possibly committed. The scope then
+passes the error on unchanged, also a `40001`: it is not retryable, its
+`commitOutcome` is `"unknown"`, and a leased key stays locked. But at the level
+SERIALIZABLE, this database can fail with `40001` after a foreign server
+committed, and nothing in the error shows it. The scope reports it as retryable,
+and a retry writes to the foreign server a second time. Use an outbox for the
+second system.
+
+After an answer to the `COMMIT` with the severity `ERROR`, the connection returns
+to the pool. A `FATAL` or a `PANIC`, for example from `pg_terminate_backend`, ends the
 session, so the scope destroys the connection. The driver gives only the
 severity in the language of `lc_messages`. If your server translates `ERROR`,
 the scope destroys the connection after each error at the `COMMIT`, and the pool

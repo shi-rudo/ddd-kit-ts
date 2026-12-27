@@ -79,9 +79,14 @@ export interface PgTransactionScopeOptions {
  * reports its `commitOutcome` on the `CommitError`.
  *
  * A deferred constraint of this database that fails at the `COMMIT` reaches the
- * caller as a `PgCommitConstraintViolationError`: nothing committed. A constraint
- * of a foreign server reaches the caller unchanged, because another foreign
- * server possibly committed.
+ * caller as a `PgCommitConstraintViolationError`: nothing committed.
+ *
+ * The scope speaks only for the database of its pool. If `postgres_fdw` reports
+ * that the `COMMIT` of a foreign server failed, the failure reaches the caller
+ * unchanged, because another foreign server possibly committed. A serialization
+ * failure of this database at the `COMMIT` can also come after a foreign server
+ * committed, and nothing in the error shows it. So do not write to a foreign
+ * server in a transaction that runs again.
  *
  * If the callback resolved and the rejection states `commitOutcome:
  * "not-committed"`, the scope first calls `onNotCommitted` of the transactional
@@ -313,6 +318,7 @@ async function commit(session: TransactionSession): Promise<void> {
 		if (answer === undefined) {
 			throw new PgCommitOutcomeUnknownError({ cause: commitFailure });
 		}
+		if (isFailureOfForeignCommit(answer)) throw commitFailure;
 		if (isConstraintViolationOfThisDatabase(answer)) {
 			throw new PgCommitConstraintViolationError({
 				sqlState: answer.code,
@@ -352,6 +358,20 @@ function isServerShutdown(error: unknown): boolean {
  */
 function isAnswerOfOpenSession(failure: unknown): boolean {
 	return findInCauseChain(failure, isErrorResponse)?.severity === "ERROR";
+}
+
+/**
+ * Tells if the `COMMIT` of a foreign server failed. `postgres_fdw` commits the
+ * foreign servers one after another, so another one possibly committed. It
+ * names its own statement in the context of the error. PostgreSQL translates the
+ * text around the statement, and not the statement.
+ */
+function isFailureOfForeignCommit(answer: object): boolean {
+	return (
+		"where" in answer &&
+		typeof answer.where === "string" &&
+		answer.where.includes("COMMIT TRANSACTION")
+	);
 }
 
 const INTEGRITY_CONSTRAINT_VIOLATION_CLASS = "23";
