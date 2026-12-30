@@ -984,6 +984,10 @@ These records keep their claim until the lease ends:
   wait with it.
 - A record whose acknowledgement or failure report the store did not accept.
 - The records of a process that crashed.
+- A record that the outbox returned again after its acknowledgement, and a
+  record without a valid source. The pass ends at such a record and releases
+  the other records of the batch. A release of this record too would return it
+  to the head of the next poll, and each pass would stop at it.
 
 If `releaseClaims` fails, `onPollError` gets the error, and the records wait
 for the end of their lease. During a shutdown, the call can delay the end of

@@ -520,6 +520,11 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						new AcknowledgedRecordPendingError(repeated.dispatchId),
 					),
 				);
+				// The repeated records keep their claims: a release returns them to
+				// the head of the next poll, and each pass then stops at them.
+				await this.releaseClaims(
+					batch.filter((record) => !pass.acknowledged.has(record.dispatchId)),
+				);
 				return "stopped";
 			}
 			const sourceless = batch.find((record) => !hasSource(record));
@@ -533,6 +538,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						),
 					),
 				);
+				// The records without a source keep their claims, for the same reason.
+				await this.releaseClaims(batch.filter(hasSource));
 				return "stopped";
 			}
 			// The records that the dispatcher did not hand to the sink.
@@ -666,7 +673,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * their lease. A failure costs only that wait, so it does not end the pass.
 	 */
 	private async releaseClaims(
-		records: ReadonlySet<OutboxRecord<Evt>>,
+		records: Iterable<OutboxRecord<Evt>>,
 	): Promise<void> {
 		const tracking = this.trackingOutbox;
 		const claimed = [...records].filter(

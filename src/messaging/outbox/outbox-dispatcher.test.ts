@@ -10,6 +10,7 @@ import {
 	createDomainEvent,
 	type DomainEvent,
 } from "../../domain/event/domain-event";
+import { AcknowledgedRecordPendingError } from "../../errors/kit-errors";
 import type { ExecutionContext } from "../../internal/async/execution";
 import { recordingOutbox } from "../../testing/recording-outbox";
 import type { CommittedDomainEvent } from "../committed-event";
@@ -3140,6 +3141,57 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 
 		expect(pollErrors).toEqual([storeFailure]);
 		expect(delivered).toEqual([1]);
+	});
+
+	it("releases the other records of a batch with a record that the pass already acknowledged", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		vi.spyOn(outbox, "markDispatched").mockResolvedValue();
+		const claimPage = outbox.getPending.bind(outbox);
+		vi.spyOn(outbox, "getPending")
+			.mockImplementationOnce(() => claimPage(1))
+			.mockImplementationOnce(async () => {
+				await outbox.releaseClaims([{ dispatchId: "evt-1" }]);
+				return claimPage();
+			});
+		const pollErrors: unknown[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: { publish: async () => {} },
+			observers: { onPollError: (error) => pollErrors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(pollErrors).toEqual([expect.any(AcknowledgedRecordPendingError)]);
+		expect(await outbox.deliverableIds()).toEqual(["evt-2", "evt-3"]);
+	});
+
+	it("releases the other records of a batch with a record without a source, so that the next pass delivers them", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		const claimPage = outbox.getPending.bind(outbox);
+		vi.spyOn(outbox, "getPending").mockImplementation(async (limit) =>
+			(await claimPage(limit)).map((record) =>
+				record.dispatchId === "evt-1"
+					? { ...record, source: undefined as unknown as typeof record.source }
+					: record,
+			),
+		);
+		const delivered: number[] = [];
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					delivered.push(record.event.payload.n);
+				},
+			},
+		});
+
+		await dispatcher.drainOnce();
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([2, 3]);
 	});
 
 	it("calls no release for an outbox that does not claim", async () => {
