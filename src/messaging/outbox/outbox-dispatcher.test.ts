@@ -121,6 +121,50 @@ const connectionResetSink: OutboxSink<TestEvent> = {
 	},
 };
 
+type ClaimedRecord = Pick<OutboxRecord<TestEvent>, "dispatchId" | "claimToken">;
+
+/**
+ * An outbox whose claims never end on their own. A claim also holds back the
+ * later records of its source.
+ */
+class ClaimingOutbox extends InMemoryOutbox<TestEvent> {
+	private readonly claimed = new Set<string>();
+
+	override async getPending(limit?: number) {
+		const heldSources = new Set<string>();
+		const claimable = (await super.getPending()).filter((record) => {
+			const source = record.source.aggregateId;
+			if (this.claimed.has(record.dispatchId)) heldSources.add(source);
+			return !heldSources.has(source);
+		});
+		return claimable.slice(0, limit).map((record) => {
+			this.claimed.add(record.dispatchId);
+			return { ...record, claimToken: `claim-of-${record.dispatchId}` };
+		});
+	}
+
+	override async markFailed(
+		record: ClaimedRecord,
+		failure: Parameters<InMemoryOutbox<TestEvent>["markFailed"]>[1],
+	) {
+		this.claimed.delete(record.dispatchId);
+		return super.markFailed(record, failure);
+	}
+
+	override async releaseClaims(
+		records: ReadonlyArray<ClaimedRecord>,
+		context?: ExecutionContext,
+	): Promise<void> {
+		context?.signal.throwIfAborted();
+		for (const { dispatchId } of records) this.claimed.delete(dispatchId);
+	}
+
+	/** The ids that a second dispatcher gets now. */
+	async deliverableIds(): Promise<ReadonlyArray<string>> {
+		return (await this.getPending()).map((record) => record.dispatchId);
+	}
+}
+
 /** Runs the dispatcher until `until` resolves, then stops it. */
 async function runUntil<Evt extends TestEvent>(
 	dispatcher: OutboxDispatcher<Evt>,
@@ -1813,6 +1857,7 @@ describe("OutboxDispatcher", () => {
 				postponements.push(postponement);
 			},
 			moveToDeadLetters: async () => undefined,
+			releaseClaims: async () => {},
 			deadLetters: async () => [],
 		};
 		const errors: unknown[] = [];
@@ -1844,6 +1889,7 @@ describe("OutboxDispatcher", () => {
 			},
 			postpone: async () => {},
 			moveToDeadLetters: async () => undefined,
+			releaseClaims: async () => {},
 			deadLetters: async () => [],
 		};
 		const errors: unknown[] = [];
@@ -2295,6 +2341,25 @@ describe("OutboxDispatcher", () => {
 		expect(construct).toThrow(
 			new TypeError(
 				"OutboxDispatcher: the outbox has markFailed and deadLetters, but no moveToDeadLetters. A tracking outbox must implement moveToDeadLetters, and a wrapper must forward it.",
+			),
+		);
+	});
+
+	it("rejects at construction a tracking outbox that does not implement releaseClaims", () => {
+		const outbox = {
+			...recordingOutbox<TestEvent>(),
+			markFailed: async () => undefined,
+			postpone: async () => {},
+			moveToDeadLetters: async () => undefined,
+			deadLetters: async () => [],
+		};
+		const sink: OutboxSink<TestEvent> = { publish: async () => {} };
+
+		const construct = () => fastDispatcher({ outbox, sink });
+
+		expect(construct).toThrow(
+			new TypeError(
+				"OutboxDispatcher: the outbox has markFailed and deadLetters, but no releaseClaims. A tracking outbox must implement releaseClaims, and a wrapper must forward it.",
 			),
 		);
 	});
@@ -2949,5 +3014,142 @@ describe("eventBusSink", () => {
 		}).drainOnce();
 
 		expect(await outbox.deadLetters()).toHaveLength(1);
+	});
+});
+
+describe("OutboxDispatcher releases the claims of the records that it did not hand to the sink", () => {
+	it("releases the skipped later record of a failed source", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([
+			makeCommitted(1),
+			makeLaterCommitted(2, 1),
+			makeCommitted(3),
+		]);
+		const delivered: number[] = [];
+		let failures = 0;
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					const { n } = record.event.payload;
+					if (n === 1 && failures === 0) {
+						failures += 1;
+						throw new Error("rejected one time");
+					}
+					delivered.push(n);
+				},
+			},
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(delivered).toEqual([3, 1, 2]);
+	});
+
+	it("releases the remainder of the batch after the second failed delivery in a row", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([1, 2, 3, 4].map(makeCommitted));
+		const dispatcher = fastDispatcher({ outbox, sink: alwaysFailingSink });
+
+		await dispatcher.drainOnce();
+
+		expect(await outbox.deliverableIds()).toEqual([
+			"evt-1",
+			"evt-2",
+			"evt-3",
+			"evt-4",
+		]);
+	});
+
+	it("releases the remainder of the batch when a shutdown comes between two deliveries", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		const shutdown = new AbortController();
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: { publish: async () => shutdown.abort() },
+		});
+
+		await dispatcher.drainOnce(shutdown.signal);
+
+		expect(await outbox.deliverableIds()).toEqual(["evt-2", "evt-3"]);
+	});
+
+	it("keeps the claim of a delivery that a shutdown interrupted, because the sink can have the event", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([
+			makeCommitted(1),
+			makeLaterCommitted(2, 1),
+			makeCommitted(3),
+		]);
+		const shutdown = new AbortController();
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: () => {
+					shutdown.abort();
+					return new Promise<void>(() => {});
+				},
+			},
+		});
+
+		await dispatcher.drainOnce(shutdown.signal);
+
+		expect(await outbox.deliverableIds()).toEqual(["evt-3"]);
+	});
+
+	it("keeps the claim of a delivered record whose acknowledgement failed", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([makeCommitted(1), makeCommitted(2)]);
+		vi.spyOn(outbox, "markDispatched").mockRejectedValue(
+			new Error("the store is down"),
+		);
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: { publish: async () => {} },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(await outbox.deliverableIds()).toEqual([]);
+	});
+
+	it("reports a failed release to onPollError and delivers the records of the next poll", async () => {
+		const outbox = new ClaimingOutbox();
+		await outbox.add([makeCommitted(1), makeLaterCommitted(2, 1)]);
+		const storeFailure = new Error("the store is down");
+		vi.spyOn(outbox, "releaseClaims").mockRejectedValue(storeFailure);
+		const pollErrors: unknown[] = [];
+		const delivered: number[] = [];
+		let failures = 0;
+		const dispatcher = fastDispatcher({
+			outbox,
+			sink: {
+				publish: async (record) => {
+					if (failures === 0) {
+						failures += 1;
+						throw new Error("rejected one time");
+					}
+					delivered.push(record.event.payload.n);
+				},
+			},
+			observers: { onPollError: (error) => pollErrors.push(error) },
+		});
+
+		await dispatcher.drainOnce();
+
+		expect(pollErrors).toEqual([storeFailure]);
+		expect(delivered).toEqual([1]);
+	});
+
+	it("calls no release for an outbox that does not claim", async () => {
+		const outbox = new InMemoryOutbox<TestEvent>();
+		await outbox.add([1, 2, 3].map(makeCommitted));
+		const releaseClaims = vi.spyOn(outbox, "releaseClaims");
+		const dispatcher = fastDispatcher({ outbox, sink: alwaysFailingSink });
+
+		await dispatcher.drainOnce();
+
+		expect(releaseClaims).not.toHaveBeenCalled();
 	});
 });

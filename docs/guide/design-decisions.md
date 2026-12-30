@@ -707,9 +707,17 @@ sources. After the batch, the redelivery delay in the outbox holds back the
 source, so the pass keeps no list of failed sources. A list for the full
 pass holds back a source after the end of its delay too. With an outbox that
 claims its records, each later poll then claims records that the pass does
-not deliver. These records wait for the end of their lease. A record that
-the outbox dead-letters does not hold back its source, because it is not
-pending.
+not deliver, and the pass must release them again. A record that the outbox
+dead-letters does not hold back its source, because it is not pending.
+
+**The dispatcher releases only what it did not hand to the sink.** A claimed
+record that waits for the end of its lease costs time after each deployment
+and each outage. So the dispatcher ends the claims of the records whose
+delivery did not begin. A record whose delivery a shutdown interrupted keeps
+its claim, because the sink can have the event. An early release gives that
+event to a second dispatcher while the first delivery can still run. The cost
+is the wait of that record, and of the later records of its source, until the
+lease ends. For a payment, a double delivery weighs more than a delay.
 
 **The pass ends at the second failed delivery in a row.** One failed
 delivery is evidence against one record. A second failed delivery with no

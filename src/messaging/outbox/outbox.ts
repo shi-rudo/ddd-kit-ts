@@ -937,6 +937,13 @@ export class InMemoryOutbox<Evt extends AnyDomainEvent>
 		record.deliverableAt = deliverableAt;
 	}
 
+	/** Does nothing: `getPending` claims no record. */
+	async releaseClaims(
+		_records: ReadonlyArray<
+			Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">
+		>,
+	): Promise<void> {}
+
 	private now(): number {
 		const time = this.clock().getTime();
 		if (Number.isNaN(time)) {

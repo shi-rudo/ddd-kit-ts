@@ -440,6 +440,12 @@ keeps the count of the postponements of a record. With `claim`, a
 postponement also ends the claim of the record. A record whose dispatcher
 stops before the report or the postponement waits for the end of its lease.
 
+`releaseClaims` ends the claims of records that a dispatcher claimed and did
+not deliver, and counts nothing. The dispatcher calls it at the end of a batch,
+for example at a shutdown, for the records that it did not hand to the sink.
+Another dispatcher can then claim them at once. Without `claim`, the call does
+nothing.
+
 `moveToDeadLetters` moves a pending record to the dead letters, whatever its
 attempt count, and counts one attempt. The dispatcher calls it after a
 permanent failure.

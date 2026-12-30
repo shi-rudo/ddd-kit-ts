@@ -220,13 +220,19 @@ class OutboxWithoutMoveToDeadLetters extends InMemoryOutbox<TestEvent> {
 		undefined as unknown as InMemoryOutbox<TestEvent>["moveToDeadLetters"];
 }
 
+/** An outbox without the releaseClaims method: the suite must name the gap. */
+class OutboxWithoutReleaseClaims extends InMemoryOutbox<TestEvent> {
+	override releaseClaims =
+		undefined as unknown as InMemoryOutbox<TestEvent>["releaseClaims"];
+}
+
 /**
  * A claiming reference: `getPending` hides each record that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends. It also hides
  * each later record of a source while a claim holds an earlier record. Each
- * claim has a new token, and `markFailed`, `postpone`, and
- * `moveToDeadLetters` accept only the newest token of a record. An accepted
- * postponement ends the claim.
+ * claim has a new token, and `markFailed`, `postpone`, `moveToDeadLetters`,
+ * and `releaseClaims` accept only the newest token of a record. An accepted
+ * postponement or release ends the claim.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 	private readonly claimed = new Set<string>();
@@ -277,6 +283,16 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 		return super.moveToDeadLetters(record, failure);
 	}
 
+	override async releaseClaims(
+		records: ReadonlyArray<ReportedRecord>,
+	): Promise<void> {
+		for (const { dispatchId, claimToken } of records) {
+			if (this.newestClaimToken(dispatchId) === claimToken) {
+				this.endClaim(dispatchId);
+			}
+		}
+	}
+
 	protected endClaim(dispatchId: string): void {
 		this.claimed.delete(dispatchId);
 	}
@@ -324,6 +340,51 @@ class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
 
 	expireClaims(): void {
 		this.claimed.clear();
+	}
+}
+
+/** A claiming outbox whose release keeps the claims. */
+class OutboxKeepingTheReleasedClaims extends ClaimingInMemoryOutbox {
+	override async releaseClaims(): Promise<void> {}
+}
+
+/** A claiming outbox that ends the newest claim for the release of a replaced claim. */
+class OutboxReleasingAReplacedClaim extends ClaimingInMemoryOutbox {
+	override async releaseClaims(
+		records: ReadonlyArray<ReportedRecord>,
+	): Promise<void> {
+		for (const { dispatchId } of records) this.endClaim(dispatchId);
+	}
+}
+
+/** An outbox that counts an attempt for a release. */
+class OutboxCountingAnAttemptForARelease extends InMemoryOutbox<TestEvent> {
+	override async releaseClaims(
+		records: ReadonlyArray<ReportedRecord>,
+	): Promise<void> {
+		for (const record of records) {
+			await super.markFailed(record, { redeliveryDelayMs: 0 });
+		}
+	}
+}
+
+/** An outbox whose release ends the redelivery delay of a record. */
+class OutboxEndingTheDelayAtARelease extends InMemoryOutbox<TestEvent> {
+	override async releaseClaims(
+		records: ReadonlyArray<ReportedRecord>,
+	): Promise<void> {
+		for (const record of records) {
+			await super.postpone(record, { redeliveryDelayMs: 0 });
+		}
+	}
+}
+
+/** An outbox whose release returns a dead letter to pending. */
+class OutboxRevivingADeadLetterAtARelease extends InMemoryOutbox<TestEvent> {
+	override async releaseClaims(
+		records: ReadonlyArray<ReportedRecord>,
+	): Promise<void> {
+		await super.requeueDeadLetters(records.map((record) => record.dispatchId));
 	}
 }
 
@@ -1261,6 +1322,20 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		);
 	});
 
+	it("names a tracking outbox without releaseClaims", async () => {
+		const mutant = createInMemoryHarness(
+			() =>
+				new OutboxWithoutReleaseClaims({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+		);
+		const releaseTest = createOutboxContractTests(mutant).find((test) =>
+			test.name.startsWith("releaseClaims returns the records"),
+		);
+
+		await expect(releaseTest?.run()).rejects.toThrow(
+			/must implement releaseClaims/,
+		);
+	});
+
 	it("the order test accepts a port-legal adapter with short pages", async () => {
 		const shortPages = createInMemoryHarness(
 			() => new OutboxWithShortPages({ maxDeliveryAttempts: MAX_ATTEMPTS }),
@@ -1272,10 +1347,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the thirty-two tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the thirty-five tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 32);
+		expect(plainTests).toHaveLength(tests.length - 35);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 
@@ -1285,14 +1360,14 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		const claimingTests = createOutboxContractTests(claiming);
 		const skipped = claimingTests.filter((test) => test.skipped);
 		// Head stability, re-ack non-disturbance, attempts surfacing, the four
-		// tests of a redelivery delay, the failure report, the postponement,
-		// and the move to the dead letters for a replaced claim, seven tests
+		// tests of a redelivery delay, the failure report, the postponement, the
+		// move to the dead letters, and the release for a replaced claim, seven tests
 		// of a postponement, and the requeue of a pending record all re-poll
 		// records an earlier poll returned without resolving them. The failure
 		// report and the move to the dead letters after the end of a claim
 		// need the end of the claim itself.
 		expect(skipped.map((test) => test.skipped?.capability)).toEqual(
-			Array.from({ length: 20 }, () => "providesClaimExpiry"),
+			Array.from({ length: 21 }, () => "providesClaimExpiry"),
 		);
 	});
 
@@ -2187,5 +2262,69 @@ describe("the declaration check of an outbox contract harness", () => {
 		await expect(declarationCheck(harness)?.run()).rejects.toThrow(
 			/failuresToDeadLetter/,
 		);
+	});
+});
+
+describe("the outbox contract tests of a release", () => {
+	const RETURN_TEST =
+		"releaseClaims returns the records to the next poll and counts nothing";
+
+	it.each<{
+		rule: string;
+		harness: OutboxContractHarness<TestEvent>;
+		test: string;
+		violation: RegExp;
+	}>([
+		{
+			rule: "keeps the released claims",
+			harness: createClaimingInMemoryHarness(
+				() => new OutboxKeepingTheReleasedClaims(),
+			),
+			test: RETURN_TEST,
+			violation: /the next poll must return each released record/,
+		},
+		{
+			rule: "counts an attempt for a release",
+			harness: createInMemoryHarness(
+				() =>
+					new OutboxCountingAnAttemptForARelease({
+						maxDeliveryAttempts: MAX_ATTEMPTS,
+					}),
+			),
+			test: RETURN_TEST,
+			violation: /releaseClaims must count no attempt and no postponement/,
+		},
+		{
+			rule: "revives a dead letter at a release",
+			harness: createInMemoryHarness(
+				() => new OutboxRevivingADeadLetterAtARelease(),
+			),
+			test: "releaseClaims on unknown, dispatched, or dead-lettered ids changes nothing",
+			violation:
+				/must not return a dispatched or dead-lettered record to pending/,
+		},
+		{
+			rule: "ends the redelivery delay at a release",
+			harness: createInMemoryHarness(
+				() => new OutboxEndingTheDelayAtARelease(),
+			),
+			test: "releaseClaims keeps the redelivery delay of a record",
+			violation: /must not end the redelivery delay of a record/,
+		},
+		{
+			rule: "ends the newest claim for the release of a replaced claim",
+			harness: createClaimingInMemoryHarness(
+				() => new OutboxReleasingAReplacedClaim(),
+			),
+			test: "releaseClaims ignores a claim that a later claim replaced",
+			violation:
+				/the release of a replaced claim must not end the newest claim/,
+		},
+	])("reject an outbox that $rule", async ({ harness, test, violation }) => {
+		const releaseTest = createOutboxContractTests(harness).find(
+			({ name }) => name === test,
+		);
+
+		await expect(releaseTest?.run()).rejects.toThrow(violation);
 	});
 });

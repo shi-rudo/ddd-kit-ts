@@ -2420,3 +2420,20 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - If your handlers fail slowly in an outage, for example with a timeout, set a
     higher ceiling. Otherwise the failing deadlines can delay the healthy ones.
     See [the deadlines guide](./deadlines.md).
+- `DispatchTrackingOutbox` has the new required method
+  `releaseClaims(records, context?)`. `OutboxDispatcher` calls it for the
+  claimed records that it did not hand to the sink, so that they do not wait
+  for the end of their lease. Check these points:
+  - A custom tracking adapter does not compile until it has the method. If its
+    `getPending` does not claim, the method does nothing.
+  - If the adapter claims its records, end the claim of each record. Do this
+    only for the `claimToken` of the newest claim, and only for a pending
+    record. Count nothing, and keep the redelivery delay.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `releaseClaims`. Without it, the constructor of the dispatcher throws a
+    `TypeError`.
+  - `onPollError` also gets the error of a failed release.
+
+  The outbox contract suite has a test for each rule, and it names an adapter
+  without `releaseClaims`. See
+  [the outbox guide](./outbox.md#end-the-claims-of-records-without-a-delivery).

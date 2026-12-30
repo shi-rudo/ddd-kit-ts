@@ -151,14 +151,14 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 	 * lock), as the port sanctions. Every test that re-polls records a
 	 * previous poll returned without resolving them
 	 * (head stability, re-ack non-disturbance, attempts surfacing, the four
-	 * tests of a redelivery delay, a failure report and a move to the dead
-	 * letters for a replaced claim, the tests of a postponement, a requeue of
+	 * tests of a redelivery delay, a failure report, a move to the dead
+	 * letters, and a release for a replaced claim, the tests of a postponement, a requeue of
 	 * a pending record) ends the claims with
 	 * {@link OutboxContractEnvironment.expireClaims} before the re-poll.
 	 * Without {@link providesClaimExpiry}, those tests are marked skipped.
-	 * Ten tests apply only with this declaration. Three are for a replaced
-	 * claim: the failure report, the postponement, and the move to the dead
-	 * letters. Two are for the time after the end of a claim: the failure
+	 * Eleven tests apply only with this declaration. Four are for a replaced
+	 * claim: the failure report, the postponement, the move to the dead
+	 * letters, and the release. Two are for the time after the end of a claim: the failure
 	 * report and the move to the dead letters. Three are for a claim that a
 	 * requeue ended: the failure report, the postponement, and the move to the
 	 * dead letters. The last two are the end of a claim by a postponement and
@@ -191,8 +191,8 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 
 /**
  * `isDispatchTrackingOutbox` checks only two methods. A tracking adapter also
- * owes the dispatcher `postpone` and `moveToDeadLetters`, and the operator
- * the requeue, so the suite names each gap.
+ * owes the dispatcher `postpone`, `moveToDeadLetters`, and `releaseClaims`,
+ * and the operator the requeue, so the suite names each gap.
  */
 function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
@@ -210,6 +210,11 @@ function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).moveToDeadLetters ===
 			"function",
 		"a DispatchTrackingOutbox must implement moveToDeadLetters",
+	);
+	assert(
+		typeof (outbox as DispatchTrackingOutbox<Evt, never>).releaseClaims ===
+			"function",
+		"a DispatchTrackingOutbox must implement releaseClaims",
 	);
 	assert(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).requeueDeadLetters ===
@@ -1971,6 +1976,116 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 						transition?.dispatchId,
 						record.dispatchId,
 						"a call for the newest claim must dead-letter the record after the end of that claim",
+					);
+				}),
+			}),
+		),
+		...whenTracking({
+			name: "releaseClaims returns the records to the next poll and counts nothing",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)], 1));
+				await env.addCommitted(commit([harness.createEvent(2)], 2));
+				const records = await outbox.getPending(10);
+				assertEqual(records.length, 2, "expected two pending records");
+
+				await outbox.releaseClaims(records);
+
+				const returned = await outbox.getPending(10);
+				assertEqual(
+					returned.map((record) => record.dispatchId).join(),
+					records.map((record) => record.dispatchId).join(),
+					"the next poll must return each released record, before the end of its claim",
+				);
+				assert(
+					returned.every(
+						(record) => record.attempts === 0 && record.postponements === 0,
+					),
+					"releaseClaims must count no attempt and no postponement",
+				);
+			}),
+		}),
+		...whenTracking({
+			name: "releaseClaims on unknown, dispatched, or dead-lettered ids changes nothing",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)], 1));
+				const [dispatched] = await outbox.getPending(1);
+				assert(dispatched !== undefined, "expected a pending record");
+				await outbox.markDispatched([dispatched.dispatchId]);
+				await env.addCommitted(commit([harness.createEvent(2)], 2));
+				const [deadLettered] = await outbox.getPending(1);
+				assert(deadLettered !== undefined, "expected a pending record");
+				await outbox.moveToDeadLetters(deadLettered, {
+					error: new Error("poison"),
+				});
+
+				await outbox.releaseClaims([
+					dispatched,
+					deadLettered,
+					{ ...dispatched, dispatchId: "no-such-id" },
+				]);
+
+				assertEqual(
+					(await outbox.getPending(10)).length,
+					0,
+					"releaseClaims must not return a dispatched or dead-lettered record to pending",
+				);
+				assertEqual(
+					(await outbox.deadLetters())
+						.map((record) => record.dispatchId)
+						.join(),
+					deadLettered.dispatchId,
+					"releaseClaims must leave a dead letter dead and add no dead letter",
+				);
+			}),
+		}),
+		...whenTracking({
+			name: "releaseClaims keeps the redelivery delay of a record",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				await env.addCommitted(commit([harness.createEvent(1)]));
+				const [record] = await outbox.getPending(1);
+				assert(record !== undefined, "expected a pending record");
+				await outbox.postpone(record, {
+					redeliveryDelayMs: REDELIVERY_DELAY_LONGER_THAN_A_TEST_MS,
+				});
+
+				await outbox.releaseClaims([record]);
+
+				assertEqual(
+					(await outbox.getPending(1)).length,
+					0,
+					"releaseClaims must not end the redelivery delay of a record",
+				);
+			}),
+		}),
+		...applicableContractTests(
+			trackingEnabled && harness.claimsOnGetPending === true,
+			gatedContractTest(claimExpiryGate, {
+				name: "releaseClaims ignores a claim that a later claim replaced",
+				run: inEnv(async (env) => {
+					const outbox = env.outbox;
+					assertTrackingOutbox(outbox);
+					await env.addCommitted(commit([harness.createEvent(1)]));
+					const [replaced] = await outbox.getPending(1);
+					assert(replaced !== undefined, "expected a pending record");
+					await expireClaims(env);
+					const [newest] = await outbox.getPending(1);
+					assert(
+						newest !== undefined,
+						"expected the record again after the end of its claim",
+					);
+
+					await outbox.releaseClaims([replaced]);
+
+					assertEqual(
+						(await outbox.getPending(1)).length,
+						0,
+						"the release of a replaced claim must not end the newest claim",
 					);
 				}),
 			}),
