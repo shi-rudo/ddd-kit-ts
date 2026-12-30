@@ -110,7 +110,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a `TypeError` too. `moveToDeadLetters` moves a pending record to the dead
   letters, whatever its attempt count, and counts one attempt. The rules of a
   failure report for the claim token and for the `dispatchId` apply to the
-  call.
+  call. `releaseClaims` ends the claims of records that a dispatcher did not
+  deliver, so that they return before the end of their lease. It counts nothing,
+  and the same rules for the claim token and for the `dispatchId` apply.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

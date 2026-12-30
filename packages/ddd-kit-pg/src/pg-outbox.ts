@@ -59,8 +59,9 @@ interface PgOutboxBaseOptions {
 	 * option, run one dispatcher per outbox.
 	 *
 	 * Each claim gives its record a new `claimToken`. `markFailed`, `postpone`,
-	 * and `moveToDeadLetters` then accept only a record that `getPending`
-	 * returned, and ignore the call for a claim that a later claim replaced.
+	 * `moveToDeadLetters`, and `releaseClaims` then accept only a record that
+	 * `getPending` returned, and ignore the call for a claim that a later claim
+	 * replaced.
 	 */
 	readonly claim?: { readonly leaseMs: number } | undefined;
 }
@@ -629,12 +630,38 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		);
 	}
 
+	/** Without the option `claim`, no record has a claim, so it does nothing. */
+	async releaseClaims(
+		records: ReadonlyArray<
+			Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">
+		>,
+		context?: ExecutionContext,
+	): Promise<void> {
+		const claims = records.map((record) =>
+			this.polledRecord("release of a claim", record),
+		);
+		if (this.leaseMs === undefined || claims.length === 0) return;
+		await this.poll.query(
+			`UPDATE ddd_kit_outbox AS outbox
+			SET claimed_until = NULL
+			FROM unnest($1::text[], $2::text[]) AS released (event_id, claim_token)
+			WHERE outbox.event_id = released.event_id
+				AND outbox.claim_count::text = released.claim_token
+				AND outbox.status = 'pending'`,
+			[
+				claims.map(({ dispatchId }) => dispatchId),
+				claims.map(({ claimToken }) => claimToken),
+			],
+			context,
+		);
+	}
+
 	/**
-	 * Checks the record that a call for a failed delivery names, and returns
+	 * Checks a record that `getPending` returned to the caller, and returns
 	 * its id and its claim token. `call` names the call in the message.
 	 */
 	private polledRecord(
-		call: FailedDeliveryCall,
+		call: PolledRecordCall,
 		{
 			dispatchId,
 			claimToken,
@@ -853,11 +880,12 @@ async function addOne<Evt extends AnyDomainEvent>(
 	};
 }
 
-/** How a message names the call that follows a failed delivery. */
-type FailedDeliveryCall =
+/** How a message names a call for a record that `getPending` returned. */
+type PolledRecordCall =
 	| "failure report"
 	| "postponement"
-	| "move to the dead letters";
+	| "move to the dead letters"
+	| "release of a claim";
 
 /**
  * Returns the redelivery delay of a failure report or of a postponement.
@@ -865,7 +893,7 @@ type FailedDeliveryCall =
  * back nothing, and the record would return at each poll.
  */
 function redeliveryDelayOf(
-	call: Exclude<FailedDeliveryCall, "move to the dead letters">,
+	call: Extract<PolledRecordCall, "failure report" | "postponement">,
 	dispatchId: string,
 	// A caller without types can pass no argument at all.
 	delayed: { readonly redeliveryDelayMs: number } | undefined,

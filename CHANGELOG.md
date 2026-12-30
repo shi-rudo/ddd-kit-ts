@@ -422,6 +422,20 @@ immutable. Run one kit version per process during a cutover.
   - The constructor throws a `TypeError` when the outbox has `markFailed`
     and `deadLetters`, and no `moveToDeadLetters`.
   - With a plain `Outbox`, nothing changes.
+- `DispatchTrackingOutbox` has the new required method
+  `releaseClaims(records, context?)`. It ends the claims of records that a
+  dispatcher claimed and did not deliver, and it counts nothing. An adapter
+  that claims accepts it only for the `claimToken` of the newest claim. In an
+  adapter that does not claim, such as `InMemoryOutbox`, it does nothing.
+  `OutboxDispatcher` calls it at the end of a batch for each claimed record
+  that it did not hand to the sink: after a failed delivery of the source, at
+  the early end of a pass, and at a shutdown. Before, these records and the
+  later records of their sources waited for the end of the lease. A record
+  whose delivery a shutdown interrupted keeps its claim, because the sink can
+  have the event. `onPollError` gets the error of a failed release. The
+  constructor throws a `TypeError` when the outbox has `markFailed` and
+  `deadLetters`, and no `releaseClaims`. The outbox contract suite has a test
+  for each rule.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only

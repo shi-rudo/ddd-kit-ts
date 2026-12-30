@@ -607,9 +607,12 @@ The dispatcher has a narrow contract:
   tracking outbox, the expiry of this budget consumes an attempt, whatever the
   classifier says. So a record that makes the sink hang reaches the dead
   letter instead of blocking the outbox forever.
-- It bounds `getPending`, `markDispatched`, `markFailed`, `postpone`, and
-  `moveToDeadLetters` through `storageTimeoutMs` (30 seconds by default) and
-  passes the same context to the store.
+- It bounds `getPending`, `markDispatched`, `markFailed`, `postpone`,
+  `moveToDeadLetters`, and `releaseClaims` through `storageTimeoutMs`
+  (30 seconds by default) and passes the same context to the store.
+- It releases the claims of the records that it did not hand to the sink, if a
+  tracking outbox claims its records. [End the claims of records without a
+  delivery](#end-the-claims-of-records-without-a-delivery) has the rules.
 - It never rejects from `run()` or `drainOnce()`. Failures go to observers
   and the loop backs off.
 - It ends a pass when `getPending` returns a record that the same pass
@@ -703,6 +706,10 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
     failure: Pick<FailedOutboxDelivery, "error">,
     context?: ExecutionContext,
   ): Promise<DeadLetterRecord<Evt> | undefined>;
+  releaseClaims(
+    records: ReadonlyArray<Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">>,
+    context?: ExecutionContext,
+  ): Promise<void>;
   deadLetters(): Promise<ReadonlyArray<DeadLetterRecord<Evt>>>;
   requeueDeadLetters(
     dispatchIds: ReadonlyArray<string>,
@@ -713,9 +720,9 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
 
 On a counted delivery failure, the dispatcher calls `markFailed` with the
 record that `getPending` returned, if the outbox exposes
-both `markFailed` and `deadLetters`. Such an outbox must have `postpone` and
-`moveToDeadLetters` too: without one of them, the constructor of the
-dispatcher throws a `TypeError`. The store
+both `markFailed` and `deadLetters`. Such an outbox must have `postpone`,
+`moveToDeadLetters`, and `releaseClaims` too: without one of them, the
+constructor of the dispatcher throws a `TypeError`. The store
 counts attempts and moves the
 record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
@@ -951,14 +958,40 @@ and ends the pass. It sends nothing until the pause ends. These rules apply:
 - Each dispatcher instance keeps its pause in memory. With two instances, each
   one sends one record before it pauses. After a restart, or with a new
   instance for each tick, the dispatcher sends one record again.
-- With a claiming outbox, the other records of the batch stay claimed until
-  their lease ends.
+- With a claiming outbox, the dispatcher releases the other records of the
+  batch, so another dispatcher can deliver them during the pause.
 - If the value is not a boolean, the dispatcher does not pause.
   `onDispatchError` gets the `classifierError` in its assessment.
 
 Do not use the pause when the sink sends to two or more receivers. One
 throttled receiver then stops the deliveries to the others. A rate limiter in
 the sink for each receiver is the alternative.
+
+### End the claims of records without a delivery
+
+A poll of a claiming outbox claims the full batch. The dispatcher does not
+deliver each record of it: it skips the later records of a failed source, and
+it leaves the remainder of the batch after a second failed delivery in a row,
+a store failure, a pause, or a shutdown. At the end of the batch, it calls
+`releaseClaims` for these records. The next poll of each dispatcher can then
+return them, and they do not wait for the end of their lease. A release counts
+no attempt and no postponement.
+
+These records keep their claim until the lease ends:
+
+- A record whose delivery a shutdown interrupted. The sink can have the event,
+  so the claim holds back the second delivery. The later records of its source
+  wait with it.
+- A record whose acknowledgement or failure report the store did not accept.
+- The records of a process that crashed.
+- A record that the outbox returned again after its acknowledgement, and a
+  record without a valid source. The pass ends at such a record and releases
+  the other records of the batch. A release of this record too would return it
+  to the head of the next poll, and each pass would stop at it.
+
+If `releaseClaims` fails, `onPollError` gets the error, and the records wait
+for the end of their lease. During a shutdown, the call can delay the end of
+`run()` by up to `storageTimeoutMs`.
 
 ### Choose the kind of a failure
 
@@ -1023,7 +1056,7 @@ for the next worker.
 
 The same rule applies to poll-store adapters. The dispatcher always passes an
 `ExecutionContext` to `getPending`, `markDispatched`, `markFailed`,
-`postpone`, and `moveToDeadLetters`. The optional
+`postpone`, `moveToDeadLetters`, and `releaseClaims`. The optional
 parameter preserves source compatibility for existing adapters. A storage
 timeout means the operation's outcome is unknown. Acknowledgements must be
 idempotent: a late acknowledgement may validly complete after the worker
@@ -1043,9 +1076,10 @@ token counts no attempt and dead-letters nothing. A requeue ends each claim of
 the record, so a report with a token from before the requeue counts no attempt.
 The end of a claim does not replace it: the report for the newest claim counts
 until a later claim or a requeue. The outbox contract suite has a test for each
-of the three cases. `postpone` and `moveToDeadLetters` have the same rule:
-the adapter accepts the call only with the token of the newest claim of the
-record.
+of the three cases. `postpone`, `moveToDeadLetters`, and `releaseClaims` have
+the same rule: the adapter accepts the call only with the token of the newest
+claim of the record. An adapter that does not claim implements `releaseClaims`
+as a method that does nothing.
 
 Broker mapping is usually straightforward:
 

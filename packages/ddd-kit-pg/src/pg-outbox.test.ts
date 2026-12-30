@@ -1484,6 +1484,73 @@ describe("PgOutbox", () => {
 			await teardown();
 		});
 
+		it("rejects a release without a claim token and ends no claim", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await add([candidate(eventNamed("event-2"), 1, "a-2")]);
+			const [claimed] = await outbox.getPending(10);
+			if (!claimed) throw new Error("The poll claimed no record");
+
+			const release = outbox.releaseClaims([
+				claimed,
+				{ dispatchId: "event-2" },
+			]);
+
+			await expect(release).rejects.toThrow(
+				new TypeError(
+					'PgOutbox: the release of a claim for record "event-2" has no claimToken. With the option `claim`, pass the record that getPending returned.',
+				),
+			);
+			expect(await outbox.getPending(10)).toEqual([]);
+			await teardown();
+		});
+
+		it("gives the records that a stopped dispatcher did not deliver to another dispatcher at once", async () => {
+			const { add, outbox, teardown } = await openOutbox({
+				claim: { leaseMs: 60_000 },
+			});
+			await add([candidate(eventNamed("event-1"))]);
+			await add([candidate(eventNamed("event-2"), 2)]);
+			await add([candidate(eventNamed("event-3"), 1, "a-2")]);
+			await add([candidate(eventNamed("event-4"), 2, "a-2")]);
+			const shutdown = new AbortController();
+			const observers: OutboxDispatcherObservers<ThingHappened> = {
+				onDispatchError: () => {},
+				onPollError: () => {},
+				onDeadLetter: () => {},
+			};
+			const stopped = new OutboxDispatcher<ThingHappened>({
+				outbox,
+				sink: {
+					publish: () => {
+						shutdown.abort();
+						return new Promise<void>(() => {});
+					},
+				},
+				observers,
+			});
+			const delivered: string[] = [];
+			const other = new OutboxDispatcher<ThingHappened>({
+				outbox,
+				sink: {
+					publish: async (record) => {
+						delivered.push(record.dispatchId);
+					},
+				},
+				observers,
+			});
+
+			await stopped.drainOnce(shutdown.signal);
+			await other.drainOnce();
+
+			// The sink of the stopped dispatcher can have event-1, so its claim
+			// holds back its source.
+			expect(delivered).toEqual(["event-3", "event-4"]);
+			await teardown();
+		});
+
 		it("rejects a move to the dead letters without a claim token", async () => {
 			const { add, outbox, teardown } = await openOutbox({
 				claim: { leaseMs: 60_000 },

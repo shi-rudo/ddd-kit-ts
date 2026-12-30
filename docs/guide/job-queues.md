@@ -129,8 +129,10 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   same time, an event can reach the sink two times. Give `PgOutbox` the option
   `claim: { leaseMs }`. Each pass then claims its records, and each event
   reaches the sink one time. Choose a lease that is longer than one delivery. A
-  pass that pg-boss aborted keeps its claim until the lease ends, so the next
-  job delivers those events after that time.
+  pass that pg-boss aborted releases the events that it did not hand to the
+  sink, and the next job delivers them. The event whose delivery the abort
+  interrupted keeps its claim until the lease ends, and the later events of its
+  source wait with it.
 - **A queue with the policy `singleton` is the alternative.** pg-boss accepts
   each job of such a queue and hands one job over at a time. So one pass runs
   at a time, in all processes. The policies `stately` and `exclusive` do not

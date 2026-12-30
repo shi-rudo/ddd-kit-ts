@@ -66,7 +66,10 @@ export interface OutboxDispatcherObservers<Evt extends AnyDomainEvent> {
 		record: OutboxRecord<Evt>,
 		assessment?: DeliveryFailureAssessment,
 	) => void;
-	/** Reading the pending page failed. */
+	/**
+	 * Reading the pending page failed, or the release of claims failed. After
+	 * a failed release, the records wait for the end of their claims.
+	 */
 	readonly onPollError: (error: unknown) => void;
 	/** The store moved a tracked record to its dead-letter set. */
 	readonly onDeadLetter: (record: DeadLetterRecord<Evt>) => void;
@@ -184,9 +187,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * decorator around a tracking outbox must forward both methods;
 	 * one that exposes only the plain `Outbox` surface silently turns
 	 * bounded retries off. It must also forward `postpone`,
-	 * `moveToDeadLetters`, and `requeueDeadLetters`. The dispatcher throws
-	 * at construction when a tracking outbox has no `postpone` or no
-	 * `moveToDeadLetters`. An operator calls `requeueDeadLetters`.
+	 * `moveToDeadLetters`, `releaseClaims`, and `requeueDeadLetters`. The
+	 * dispatcher throws at construction when a tracking outbox has no
+	 * `postpone`, no `moveToDeadLetters`, or no `releaseClaims`. An operator
+	 * calls `requeueDeadLetters`.
 	 *
 	 * The dispatcher never writes, so `never` accepts an outbox of any
 	 * transaction type.
@@ -262,10 +266,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 
 	/**
 	 * Maximum time to await one poll-store read, acknowledgement, failure
-	 * update, postponement, or move to the dead letters. The store receives
-	 * the same cooperative context. This bounds the worker's wait; production
-	 * adapters must also cancel or natively bound the underlying I/O. Default
-	 * `30000`ms.
+	 * update, postponement, move to the dead letters, or release of claims.
+	 * The store receives the same cooperative context. This bounds the
+	 * worker's wait; production adapters must also cancel or natively bound the
+	 * underlying I/O. Default `30000`ms.
 	 */
 	storageTimeoutMs?: number;
 
@@ -368,7 +372,11 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   signal fires, also mid-sleep and mid-batch. It does not wait for the
  *   delivery in flight. The sink gets the abort through its
  *   {@link ExecutionContext} and can still run after `run` resolved. The
- *   record stays pending, so a later poll delivers it again.
+ *   record stays pending, so a later poll delivers it again. With a
+ *   tracking outbox that claims, that record keeps its claim, because the
+ *   sink can have the event. The dispatcher releases the claims of the
+ *   records that it did not hand to the sink, and it waits for that call at
+ *   most `storageTimeoutMs`.
  *
  * For cron triggers and serverless runtimes, use {@link drainOnce} per
  * tick instead of the long-running `run`.
@@ -416,7 +424,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * silently turns tracking off, and this flag is where that loss
 	 * becomes visible instead of surfacing as an endless poison retry.
 	 * The constructor throws when the outbox implements the protocol and
-	 * has no `postpone` or no `moveToDeadLetters`.
+	 * has no `postpone`, no `moveToDeadLetters`, or no `releaseClaims`.
 	 */
 	readonly usesDispatchTracking: boolean;
 
@@ -512,6 +520,11 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						new AcknowledgedRecordPendingError(repeated.dispatchId),
 					),
 				);
+				// The repeated records keep their claims: a release returns them to
+				// the head of the next poll, and each pass then stops at them.
+				await this.releaseClaims(
+					batch.filter((record) => !pass.acknowledged.has(record.dispatchId)),
+				);
 				return "stopped";
 			}
 			const sourceless = batch.find((record) => !hasSource(record));
@@ -525,9 +538,19 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						),
 					),
 				);
+				// The records without a source keep their claims, for the same reason.
+				await this.releaseClaims(batch.filter(hasSource));
 				return "stopped";
 			}
-			const completed = await this.dispatchBatch(batch, pass, signal);
+			// The records that the dispatcher did not hand to the sink.
+			const unattempted = new Set(batch);
+			const completed = await this.dispatchBatch(
+				batch,
+				unattempted,
+				pass,
+				signal,
+			);
+			await this.releaseClaims(unattempted);
 			if (!completed) return "stopped";
 		}
 		return "stopped";
@@ -536,11 +559,13 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	/**
 	 * Dispatches one batch sequentially. Acks the delivered records in one
 	 * `markDispatched` call before each failure report and at the end of the
-	 * batch. Returns `false` when the pass must end: after a failed delivery
+	 * batch. Removes each record from `unattempted` before its delivery begins.
+	 * Returns `false` when the pass must end: after a failed delivery
 	 * that ends it, after a store failure, or after an abort.
 	 */
 	private async dispatchBatch(
 		batch: ReadonlyArray<OutboxRecord<Evt>>,
+		unattempted: Set<OutboxRecord<Evt>>,
 		pass: DispatchPass,
 		signal?: AbortSignal,
 	): Promise<boolean> {
@@ -563,6 +588,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			) {
 				continue;
 			}
+			unattempted.delete(record);
 			let boundedContext: ExecutionContext | undefined;
 			let failed:
 				| { readonly error: unknown; readonly ownBudgetExpired: boolean }
@@ -640,6 +666,31 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			return false;
 		}
 		return !interrupted;
+	}
+
+	/**
+	 * Ends the claims of the records, so that they do not wait for the end of
+	 * their lease. A failure costs only that wait, so it does not end the pass.
+	 */
+	private async releaseClaims(
+		records: Iterable<OutboxRecord<Evt>>,
+	): Promise<void> {
+		const tracking = this.trackingOutbox;
+		const claimed = [...records].filter(
+			(record) => record.claimToken !== undefined,
+		);
+		if (tracking === undefined || claimed.length === 0) return;
+		try {
+			// Without the owner signal: a shutdown is the main reason for a
+			// release, and the storage timeout bounds the call.
+			await runBoundedExecution(
+				"OutboxDispatcher.releaseClaims",
+				{ timeoutMs: this.storageTimeoutMs },
+				(context) => tracking.releaseClaims(claimed, context),
+			);
+		} catch (error) {
+			reportToObserver(() => this.observers.onPollError(error));
+		}
 	}
 
 	/**
@@ -770,22 +821,28 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 
 type TrackingView<Evt extends AnyDomainEvent> = Pick<
 	DispatchTrackingOutbox<Evt, never>,
-	"markFailed" | "postpone" | "moveToDeadLetters"
+	"markFailed" | "postpone" | "moveToDeadLetters" | "releaseClaims"
 >;
 
 /**
  * The tracking view of the outbox, or `undefined` for a plain outbox.
- * Throws for an outbox that counts attempts and has no `postpone` or no
- * `moveToDeadLetters`. Without `postpone`, the dispatcher has no report
- * for a transient failure. Without `moveToDeadLetters`, it has no report
- * for a permanent failure.
+ * Throws for an outbox that counts attempts and has no `postpone`, no
+ * `moveToDeadLetters`, or no `releaseClaims`. Without `postpone`, the
+ * dispatcher has no report for a transient failure. Without
+ * `moveToDeadLetters`, it has no report for a permanent failure. Without
+ * `releaseClaims`, a claimed record that it did not deliver waits for the end
+ * of its claim.
  */
 function trackingViewOf<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
 ): TrackingView<Evt> | undefined {
 	if (!isDispatchTrackingOutbox(outbox)) return undefined;
 	const view = outbox as Partial<TrackingView<Evt>>;
-	for (const method of ["postpone", "moveToDeadLetters"] as const) {
+	for (const method of [
+		"postpone",
+		"moveToDeadLetters",
+		"releaseClaims",
+	] as const) {
 		if (typeof view[method] !== "function") {
 			throw new TypeError(
 				`OutboxDispatcher: the outbox has markFailed and deadLetters, but no ${method}. ` +
