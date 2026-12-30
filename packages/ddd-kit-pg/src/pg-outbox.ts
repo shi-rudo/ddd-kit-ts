@@ -55,8 +55,13 @@ interface PgOutboxBaseOptions {
 	 * `leaseMs`. A record returns to the polls when its lease ends, for example
 	 * the record of a crashed dispatcher. `markFailed` and `postpone` end the
 	 * claim of their record, and the redelivery delay of the call then holds
-	 * back the record. Choose a lease longer than a delivery. Without this
-	 * option, run one dispatcher per outbox.
+	 * back the record. Without this option, run one dispatcher per outbox.
+	 *
+	 * The lease must be longer than one delivery and its acknowledgement:
+	 * `OutboxDispatcher` requires more than its `deliveryTimeoutMs` +
+	 * `storageTimeoutMs`, 60 seconds with the defaults. It need not cover a
+	 * full batch, because the dispatcher ends a batch before the claims end.
+	 * After a crash, the records wait for the end of the lease.
 	 *
 	 * Each claim gives its record a new `claimToken`. `markFailed`, `postpone`,
 	 * `moveToDeadLetters`, and `releaseClaims` then accept only a record that
@@ -199,7 +204,8 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 	private readonly poll: PgQueryExecutor;
 	private readonly claimScope: PgTransactionScope;
 	private readonly maxDeliveryAttempts: number;
-	private readonly leaseMs: number | undefined;
+	/** The option `claim.leaseMs`, or `undefined` without `claim`. */
+	readonly claimLeaseMs: number | undefined;
 	private readonly codec: PgEventCodec<Evt> | undefined;
 	private readonly onUndecodableEvent:
 		| ((error: PgEventDecodeError) => unknown)
@@ -215,7 +221,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			"maxDeliveryAttempts",
 			options.maxDeliveryAttempts ?? DEFAULT_MAX_DELIVERY_ATTEMPTS,
 		);
-		this.leaseMs =
+		this.claimLeaseMs =
 			options.claim && positiveInteger("leaseMs", options.claim.leaseMs);
 		if (
 			options.codec !== undefined &&
@@ -329,9 +335,9 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 			);
 		}
 		if (limit < 1) return [];
-		return this.leaseMs === undefined
+		return this.claimLeaseMs === undefined
 			? this.readPending(limit, context)
-			: this.claimPending(limit, this.leaseMs, context);
+			: this.claimPending(limit, this.claimLeaseMs, context);
 	}
 
 	private readPending(
@@ -640,7 +646,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		const claims = records.map((record) =>
 			this.polledRecord("release of a claim", record),
 		);
-		if (this.leaseMs === undefined || claims.length === 0) return;
+		if (this.claimLeaseMs === undefined || claims.length === 0) return;
 		await this.poll.query(
 			`UPDATE ddd_kit_outbox AS outbox
 			SET claimed_until = NULL
@@ -676,7 +682,7 @@ export class PgOutbox<Evt extends AnyDomainEvent>
 		}
 		// Without the token, the call for a replaced claim would count, and
 		// it would end the newest claim.
-		if (this.leaseMs !== undefined && claimToken === undefined) {
+		if (this.claimLeaseMs !== undefined && claimToken === undefined) {
 			throw new TypeError(
 				`PgOutbox: the ${call} for record "${dispatchId}" has no claimToken. With the option \`claim\`, pass the record that getPending returned.`,
 			);

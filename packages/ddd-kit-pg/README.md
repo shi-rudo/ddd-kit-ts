@@ -422,9 +422,12 @@ const scope = new PgTransactionScope(pool);
 Without `claim`, run one dispatcher per outbox. With `claim: { leaseMs }`, several
 dispatchers can run at once. A poll holds back a later event of an aggregate while
 an earlier one is claimed or locked by another statement, so the order per
-aggregate stays. Choose a lease longer
-than one delivery: a record returns to the other dispatchers when its lease ends,
-and it is then delivered twice.
+aggregate stays. A record returns to the other dispatchers when its lease ends.
+So the lease must be greater than `deliveryTimeoutMs` + `storageTimeoutMs` of the
+`OutboxDispatcher`, 60 seconds with the defaults. Its constructor throws a
+`RangeError` for a shorter lease. The lease need not cover a full batch: the
+dispatcher reads `claimLeaseMs` of the outbox and ends a batch before the claims
+end. If you poll with your own loop, start no delivery that can outlast the lease.
 
 `markFailed` counts a failed delivery and holds back the record for the
 redelivery delay of the failure report. The column `deliverable_at` keeps the

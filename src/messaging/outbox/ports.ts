@@ -421,6 +421,24 @@ export interface DispatchTrackingOutbox<
 	) => Promise<DeadLetterRecord<Evt> | undefined>;
 
 	/**
+	 * How long a claim of {@link getPending} lasts, in milliseconds from the
+	 * poll. `undefined` if `getPending` does not claim, and `Infinity` if no
+	 * clock ends a claim. The value must not change.
+	 *
+	 * A poll claims all its records at the same time, but the dispatcher
+	 * delivers them one after the other. So the claims of a slow batch can end
+	 * before its last delivery, and a second dispatcher then delivers the same
+	 * records. The bundled dispatcher ends the batch before that: it starts no
+	 * delivery when the claim can end before the delivery and its
+	 * acknowledgement. It then releases the remainder of the batch.
+	 *
+	 * The property is required, so that an adapter or a wrapper cannot omit the
+	 * lease without an error. State a lease that is not longer than the claims
+	 * in the store.
+	 */
+	readonly claimLeaseMs: number | undefined;
+
+	/**
 	 * Ends the claims of records that the caller did not deliver, so that the
 	 * next poll can return them. The call counts no attempt and no
 	 * postponement, and it keeps the redelivery delay of a record. A no-op for

@@ -399,6 +399,7 @@ describe("PgOutbox with a drain job on each commit, in the outbox contract suite
 				ThingHappened,
 				PgQueryExecutor
 			> = {
+				claimLeaseMs: outbox.claimLeaseMs,
 				add: writer.add,
 				endEventSources: writer.endEventSources,
 				getPending: (limit, context) => outbox.getPending(limit, context),

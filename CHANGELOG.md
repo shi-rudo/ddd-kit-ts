@@ -436,6 +436,18 @@ immutable. Run one kit version per process during a cutover.
   constructor throws a `TypeError` when the outbox has `markFailed` and
   `deadLetters`, and no `releaseClaims`. The outbox contract suite has a test
   for each rule.
+- `DispatchTrackingOutbox` has the new required property `claimLeaseMs`, the
+  time that a claim of `getPending` lasts: `undefined` without claims, and
+  `Infinity` if no clock ends a claim. `OutboxDispatcher` starts a delivery only
+  if the claim covers `deliveryTimeoutMs` + `storageTimeoutMs`. If not, it
+  acknowledges the delivered records, releases the others, and polls again.
+  Before, a batch that lasted longer than the lease reached the sink two times
+  when a second dispatcher ran, also when each delivery was shorter than the
+  lease. The constructor throws a `TypeError` for a tracking outbox without the
+  property, and a `RangeError` for a lease that is not greater than the two
+  timeouts together. If a poll uses too much of the lease, `onPollError` gets a
+  `TimeoutError` and the pass ends. The outbox contract suite has a test for the
+  property.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only

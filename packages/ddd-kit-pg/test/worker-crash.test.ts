@@ -339,7 +339,7 @@ describe("a worker process that dies or stops during a delivery", {
 			const hold = { delivery: "a1", at: "after the commit" } as const;
 			const worker = startWorker("outbox dispatcher", {
 				hold,
-				leaseMs: 1_000,
+				leaseMs: 3_000,
 				failsHeldDelivery: true,
 			});
 			await untilHeld(worker, hold);

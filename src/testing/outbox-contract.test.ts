@@ -226,6 +226,14 @@ class OutboxWithoutReleaseClaims extends InMemoryOutbox<TestEvent> {
 		undefined as unknown as InMemoryOutbox<TestEvent>["releaseClaims"];
 }
 
+/** An outbox without the property claimLeaseMs: the suite must name the gap. */
+class OutboxWithoutClaimLease extends InMemoryOutbox<TestEvent> {
+	constructor() {
+		super({ maxDeliveryAttempts: MAX_ATTEMPTS });
+		delete (this as { claimLeaseMs?: unknown }).claimLeaseMs;
+	}
+}
+
 /**
  * A claiming reference: `getPending` hides each record that it returned until
  * `expireClaims` runs, as a lease hides it until the lease ends. It also hides
@@ -235,6 +243,7 @@ class OutboxWithoutReleaseClaims extends InMemoryOutbox<TestEvent> {
  * postponement or release ends the claim.
  */
 class ClaimingInMemoryOutbox extends InMemoryOutbox<TestEvent> {
+	override readonly claimLeaseMs: number | undefined = 60_000;
 	private readonly claimed = new Set<string>();
 	private readonly newestClaimTokens = new Map<string, string>();
 	private claims = 0;
@@ -1336,6 +1345,61 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		);
 	});
 
+	const CLAIM_LEASE_TEST = "claimLeaseMs tells how long a claim lasts";
+
+	it.each<[string, () => OutboxContractHarness<TestEvent>, RegExp]>([
+		[
+			"without the property",
+			() => createInMemoryHarness(() => new OutboxWithoutClaimLease()),
+			/must state claimLeaseMs/,
+		],
+		[
+			"that claims and states no lease",
+			() =>
+				createClaimingInMemoryHarness(
+					() =>
+						new (class extends ClaimingInMemoryOutbox {
+							override readonly claimLeaseMs = undefined;
+						})({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+				),
+			/an outbox that claims must state its lease/,
+		],
+		[
+			"that states a lease and does not claim",
+			() =>
+				createInMemoryHarness(
+					() =>
+						new (class extends InMemoryOutbox<TestEvent> {
+							override readonly claimLeaseMs = 60_000;
+						})({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+				),
+			/an outbox that does not claim must state undefined/,
+		],
+	])(
+		"the lease test rejects a tracking outbox %s",
+		async (_name, createHarness, violation) => {
+			const leaseTest = createOutboxContractTests(createHarness()).find(
+				(test) => test.name === CLAIM_LEASE_TEST,
+			);
+
+			await expect(leaseTest?.run()).rejects.toThrow(violation);
+		},
+	);
+
+	it("the lease test accepts a claim that does not end by time", async () => {
+		const endless = createClaimingInMemoryHarness(
+			() =>
+				new (class extends ClaimingInMemoryOutbox {
+					override readonly claimLeaseMs = Number.POSITIVE_INFINITY;
+				})({ maxDeliveryAttempts: MAX_ATTEMPTS }),
+		);
+		const leaseTest = createOutboxContractTests(endless).find(
+			(test) => test.name === CLAIM_LEASE_TEST,
+		);
+
+		await expect(leaseTest?.run()).resolves.toBeUndefined();
+	});
+
 	it("the order test accepts a port-legal adapter with short pages", async () => {
 		const shortPages = createInMemoryHarness(
 			() => new OutboxWithShortPages({ maxDeliveryAttempts: MAX_ATTEMPTS }),
@@ -1347,10 +1411,10 @@ describe("outbox contract suite against InMemoryOutbox", () => {
 		await expect(orderTest?.run()).resolves.toBeUndefined();
 	});
 
-	it("a plain-outbox harness leaves out the thirty-five tracking tests and skips nothing", () => {
+	it("a plain-outbox harness leaves out the thirty-six tracking tests and skips nothing", () => {
 		const plainTests = createOutboxContractTests(createPlainOutboxHarness());
 
-		expect(plainTests).toHaveLength(tests.length - 35);
+		expect(plainTests).toHaveLength(tests.length - 36);
 		expect(plainTests.filter((test) => test.skipped)).toEqual([]);
 	});
 

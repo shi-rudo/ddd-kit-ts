@@ -191,7 +191,8 @@ export interface OutboxContractHarness<Evt extends AnyDomainEvent> {
 
 /**
  * `isDispatchTrackingOutbox` checks only two methods. A tracking adapter also
- * owes the dispatcher `postpone`, `moveToDeadLetters`, and `releaseClaims`,
+ * owes the dispatcher `postpone`, `moveToDeadLetters`, `releaseClaims`, and
+ * `claimLeaseMs`,
  * and the operator the requeue, so the suite names each gap.
  */
 function assertTrackingOutbox<Evt extends AnyDomainEvent>(
@@ -215,6 +216,10 @@ function assertTrackingOutbox<Evt extends AnyDomainEvent>(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).releaseClaims ===
 			"function",
 		"a DispatchTrackingOutbox must implement releaseClaims",
+	);
+	assert(
+		"claimLeaseMs" in outbox,
+		"a DispatchTrackingOutbox must state claimLeaseMs",
 	);
 	assert(
 		typeof (outbox as DispatchTrackingOutbox<Evt, never>).requeueDeadLetters ===
@@ -1980,6 +1985,25 @@ export function createOutboxContractTests<Evt extends AnyDomainEvent>(
 				}),
 			}),
 		),
+		...whenTracking({
+			name: "claimLeaseMs tells how long a claim lasts",
+			run: inEnv(async (env) => {
+				const outbox = env.outbox;
+				assertTrackingOutbox(outbox);
+				const { claimLeaseMs } = outbox;
+				if (harness.claimsOnGetPending !== true) {
+					assert(
+						claimLeaseMs === undefined,
+						"an outbox that does not claim must state undefined as claimLeaseMs",
+					);
+					return;
+				}
+				assert(
+					claimLeaseMs !== undefined && claimLeaseMs > 0,
+					"an outbox that claims must state its lease as claimLeaseMs, or Infinity if no clock ends a claim",
+				);
+			}),
+		}),
 		...whenTracking({
 			name: "releaseClaims returns the records to the next poll and counts nothing",
 			run: inEnv(async (env) => {

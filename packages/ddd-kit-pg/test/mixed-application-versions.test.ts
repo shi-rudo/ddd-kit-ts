@@ -112,7 +112,7 @@ describe("an older and a newer application on one database", {
 			};
 			return new PgOutbox<AnyDomainEvent>({
 				pool: database.pool,
-				claim: { leaseMs: 60_000 },
+				claim: { leaseMs: 90_000 },
 				codec,
 				onUndecodableEvent,
 			});
