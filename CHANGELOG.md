@@ -432,7 +432,8 @@ immutable. Run one kit version per process during a cutover.
   the early end of a pass, and at a shutdown. Before, these records and the
   later records of their sources waited for the end of the lease. A record
   whose delivery a shutdown interrupted keeps its claim, because the sink can
-  have the event. `onPollError` gets the error of a failed release. The
+  have the event. `onPollError` gets the error of a failed release, and
+  `drainOnce()` then returns `"stopped"`. The
   constructor throws a `TypeError` when the outbox has `markFailed` and
   `deadLetters`, and no `releaseClaims`. The outbox contract suite has a test
   for each rule.

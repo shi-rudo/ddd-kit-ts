@@ -3410,6 +3410,34 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 				(await outbox.getPending()).map((record) => record.dispatchId),
 			).toEqual(["evt-1", "evt-2"]);
 		});
+
+		it("reports no drained backlog if the release of the other records fails", async () => {
+			const outbox = new LeasingOutbox(1_000);
+			await outbox.add([1, 2, 3, 4, 5, 6].map(makeCommitted));
+			const storeFailure = new Error("store unavailable");
+			vi.spyOn(outbox, "releaseClaims").mockRejectedValue(storeFailure);
+			const delivered: string[] = [];
+			const pollErrors: unknown[] = [];
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: async (record) => {
+						delivered.push(record.dispatchId);
+						await wait(250);
+					},
+				},
+				observers: { onPollError: (error) => pollErrors.push(error) },
+				deliveryTimeoutMs: 300,
+				storageTimeoutMs: 100,
+			});
+
+			const drained = dispatcher.drainOnce();
+			await vi.advanceTimersByTimeAsync(5_000);
+
+			expect(await drained).toBe("stopped");
+			expect(delivered).toEqual(["evt-1", "evt-2", "evt-3"]);
+			expect(pollErrors).toEqual([storeFailure]);
+		});
 	});
 
 	it("calls no release for an outbox that does not claim", async () => {

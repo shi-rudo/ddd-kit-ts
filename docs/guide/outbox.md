@@ -994,7 +994,8 @@ These records keep their claim until the lease ends:
   to the head of the next poll, and each pass would stop at it.
 
 If `releaseClaims` fails, `onPollError` gets the error, and the records wait
-for the end of their lease. During a shutdown, the call can delay the end of
+for the end of their lease. `drainOnce()` then returns `"stopped"`, because an
+empty poll does not show these records. During a shutdown, the call can delay the end of
 `run()` by up to `storageTimeoutMs`.
 
 ### Choose the lease of a claim

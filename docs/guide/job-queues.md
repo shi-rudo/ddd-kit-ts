@@ -102,7 +102,7 @@ await boss.send("drain-outbox");
 Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
 
 - **A pass that stopped fails the job.** `drainOnce` resolves with `"stopped"`
-  when a delivery failed or the signal aborted. The handler then rejects, and
+  when a delivery failed, a release of claims failed, or the signal aborted. The handler then rejects, and
   pg-boss runs the job again. The options `retryLimit`, `retryDelay`, and
   `retryBackoff` of the queue set the pace of that retry. The work stays
   pending in the store of the kit, so a job that used up its retries loses

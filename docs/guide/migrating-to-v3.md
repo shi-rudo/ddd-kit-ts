@@ -2432,7 +2432,8 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - If a wrapper has `markFailed` and `deadLetters`, make it forward
     `releaseClaims`. Without it, the constructor of the dispatcher throws a
     `TypeError`.
-  - `onPollError` also gets the error of a failed release.
+  - `onPollError` also gets the error of a failed release, and `drainOnce()`
+    then returns `"stopped"`.
 
   The outbox contract suite has a test for each rule, and it names an adapter
   without `releaseClaims`. See
