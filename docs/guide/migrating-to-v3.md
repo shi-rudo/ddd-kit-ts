@@ -1878,7 +1878,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   A read, an `in` probe, a change of a property, and a list of the own keys
   through the facade give the same results as in rc.16.
 
-**After rc.17.**
+**rc.18.**
 
 - `SnapshotStore` has a required `endSnapshots(identity)`. It removes the snapshot of a
   removed aggregate, and a later `save` for that identity stores nothing. A
