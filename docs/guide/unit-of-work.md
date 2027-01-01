@@ -50,6 +50,32 @@ If any step through the outbox write fails, the transaction rolls back and no
 event is acknowledged. A retry starts a fresh unit of work, reloads the
 aggregate, and applies the command again.
 
+### Do not start a run inside a run
+
+The check for `NESTED_UNIT_OF_WORK` covers one instance. If the callback of
+`run()` starts a `run()` on a second instance, no error occurs. The inner run
+has its own transaction and commits alone:
+
+- If the outer run fails after that commit, the inner writes stay.
+- If the outer run is retried, the inner run writes again. For a payment, that
+  is a second payment.
+- The inner run can wait for a lock or for a pool connection that the outer run
+  holds.
+
+Use one of these instead:
+
+- If the writes must commit together, do them in one `run()`.
+- If the second write is a consequence of the first, do it after the commit, in
+  an event handler or through the outbox.
+- If the inner write must stay when the outer run fails, for example an audit
+  record, use an [`IdempotentUnitOfWork`](./idempotency.md#with-a-unit-of-work)
+  for the inner run. Derive its key from the operation, not from the attempt. A
+  retry of the outer run then gets the stored result, and the inner run does not
+  write again.
+
+[Design Decisions](./design-decisions.md#the-nesting-check-covers-one-instance)
+tells why the kit does not detect this case.
+
 ### Reads do not see registered writes
 
 Durable I/O happens at step 5, after the use case returned. A repository
