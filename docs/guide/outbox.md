@@ -1310,6 +1310,35 @@ If another system already owns delivery, implement only `OutboxWriter`.
 `withCommit` does not care whether delivery is done by the kit dispatcher,
 Debezium, a delivery library, or a platform outbox.
 
+The port has two methods, but it is not a thin adapter. The writer owns the
+source-head rules, also when the other system has its own event table:
+
+- It keeps one head for each event source and locks it in the transaction of
+  the commit.
+- It writes the `previousEventfulAggregateVersion` of the head on each event,
+  and then moves the head forward.
+- It accepts an exact retry of a stored event, and it rejects a different event
+  at a stored position.
+- It marks the head of a removed aggregate as ended, and it rejects new events
+  of that source.
+
+On PostgreSQL, do not write these rules yourself.
+`PgOutbox.addForDeliveryByCaller` of `@shirudo/ddd-kit-pg` keeps them. That
+package is not published yet. The call returns the stored records, and your
+writer hands them to the other system in the same transaction.
+
+**The kit gives this path no order across commits.** The dispatcher of the kit
+is not involved, so the other system decides the order. Some queues order by
+the start time of a transaction. If the transaction that started first commits
+last, such a queue gives its events the earlier place, although their commit is
+the later one. The events of one commit can also have the same time. If a
+receiver needs the order of one source, it must read the position of each
+event. The `previousEventfulAggregateVersion` names the commit that must come
+first, and `commitSequence` gives the order in one commit. See
+[Checkpoints](./projections.md#checkpoints). [Job
+Queues](./job-queues.md#a-write-transaction-sends-the-drain-job) shows the case
+for pg-boss.
+
 A job queue is a different case. It does not replace the outbox: the kit
 dispatcher stays, and the queue starts its passes or carries its messages. See
 [Job Queues](./job-queues.md).

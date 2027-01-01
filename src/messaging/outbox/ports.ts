@@ -71,6 +71,13 @@ export interface DeadLetterRecord<Evt extends AnyDomainEvent>
  * kit-side poll surface ({@link Outbox}) is then never involved. See
  * the outbox guide, "External dispatchers".
  *
+ * The writer owns the source-head rules of `add` and `endEventSources`: a
+ * locked head for each source, the predecessor link, the exact retry, and the
+ * ended mark. On PostgreSQL, `PgOutbox.addForDeliveryByCaller` of
+ * `@shirudo/ddd-kit-pg` keeps them for a writer that delivers itself. The kit
+ * gives such a delivery no order across commits. A receiver that needs the
+ * order of one source reads `previousEventfulAggregateVersion`.
+ *
  * The caller hands over the transaction that the `TransactionScope` opened.
  * Write with it: a writer that ignores `tx` still compiles, but its write
  * does not roll back with the aggregate. The rollback tests of
