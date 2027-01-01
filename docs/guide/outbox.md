@@ -996,7 +996,8 @@ These records keep their claim until the lease ends:
 If `releaseClaims` fails, `onPollError` gets the error, and the records wait
 for the end of their lease. `drainOnce()` then returns `"stopped"`, because an
 empty poll does not show these records. If the batch ended early because of its
-lease, the pass also ends, so that it does not claim one page after the other.
+lease, the pass also ends, and the backoff of `run()` grows with each such pass.
+So the dispatcher claims fewer pages while the fault continues.
 During a shutdown, the call can delay the end of `run()` by up to
 `storageTimeoutMs`.
 

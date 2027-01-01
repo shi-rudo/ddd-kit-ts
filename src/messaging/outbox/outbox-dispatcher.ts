@@ -570,6 +570,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			}
 			// The records that the dispatcher did not hand to the sink.
 			const unattempted = new Set(batch);
+			const failuresBeforeBatch = this.consecutiveFailures;
 			const outcome = await this.dispatchBatch(
 				batch,
 				unattempted,
@@ -582,7 +583,9 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			// A further poll would claim the next page too, and a second
 			// dispatcher would find less and less work.
 			if (outcome === "claims ending" && !released) {
-				this.consecutiveFailures += 1;
+				// The acknowledgement of this batch reset the streak. Without the
+				// earlier value, the backoff never grows.
+				this.consecutiveFailures = failuresBeforeBatch + 1;
 				return "stopped";
 			}
 		}

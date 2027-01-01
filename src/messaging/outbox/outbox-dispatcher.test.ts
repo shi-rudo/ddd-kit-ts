@@ -3506,6 +3506,44 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 			expect(poll).toHaveBeenCalledTimes(1);
 		});
 
+		it("waits longer after each further pass whose release failed", async () => {
+			const outbox = new LeasingOutbox(1_100);
+			await outbox.add(
+				Array.from({ length: 40 }, (_, index) => makeCommitted(index + 1)),
+			);
+			const releaseTimes: number[] = [];
+			vi.spyOn(outbox, "releaseClaims").mockImplementation(async () => {
+				releaseTimes.push(performance.now());
+				throw new Error("store unavailable");
+			});
+			const pollTimes: number[] = [];
+			const claimPage = outbox.getPending.bind(outbox);
+			vi.spyOn(outbox, "getPending").mockImplementation((limit) => {
+				pollTimes.push(performance.now());
+				return claimPage(limit);
+			});
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: { publish: () => wait(250) },
+				batchSize: 4,
+				deliveryTimeoutMs: 300,
+				storageTimeoutMs: 100,
+				baseDelayMs: 100,
+				maxDelayMs: 10_000,
+			});
+			const stop = new AbortController();
+
+			const loop = dispatcher.run(stop.signal);
+			await vi.advanceTimersByTimeAsync(4_000);
+			stop.abort();
+			await loop;
+
+			const waits = releaseTimes
+				.slice(0, 3)
+				.map((releasedAt, index) => (pollTimes[index + 1] ?? 0) - releasedAt);
+			expect(waits).toEqual([100, 200, 400]);
+		});
+
 		it("reports no drained backlog if the release of the other records fails", async () => {
 			const outbox = new LeasingOutbox(1_100);
 			await outbox.add([1, 2, 3, 4, 5, 6].map(makeCommitted));
