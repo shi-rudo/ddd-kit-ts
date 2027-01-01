@@ -573,6 +573,21 @@ Domain decisions come first. One explicit persistence registration comes
 last. That keeps the mechanism persistence-oriented without turning the kit
 into an ORM.
 
+### The nesting check covers one instance
+
+A `UnitOfWork` knows only that a transaction of its own instance is open. So it
+rejects a nested and a parallel `run()` on that instance alike, and it does not
+see a nested `run()` on a second instance.
+
+`AsyncLocalStorage` can tell these cases apart, but not each supported runtime
+has it. A lookup with a fallback would give the same code different behavior on
+each runtime, and the check would be absent without a message. So the kit does
+not use it.
+
+The cost of the decision: no error reports a nested `run()` on a second
+instance. [Do not start a run inside a run](./unit-of-work.md#do-not-start-a-run-inside-a-run)
+gives the risks and the alternatives.
+
 ## Domain Services are consumer constructs, no library marker
 
 A Domain Service holds domain logic that does not naturally belong to one aggregate or value object.

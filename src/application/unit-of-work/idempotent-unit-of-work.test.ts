@@ -379,6 +379,34 @@ describe("IdempotentUnitOfWork with a transactional store", () => {
 		expect(table.rows.size).toBe(0);
 	});
 
+	it("does not repeat a nested run on a second instance when the outer run is retried", async () => {
+		const outer = createFixture((scope) => failsBeforeCommit(scope, 1));
+		const inner = createFixture();
+		let innerExecutions = 0;
+		const attempt = () =>
+			outer.uow.run(request, async () =>
+				inner.uow.run(
+					{ key: "req-1:audit", fingerprint: "fp-1" },
+					async ({ repositories }) => {
+						innerExecutions += 1;
+						repositories.orders.add(Order.place(orderId));
+						return "written";
+					},
+				),
+			);
+
+		await expect(attempt()).rejects.toMatchObject({ code: "COMMIT_FAILED" });
+		const rowsAfterOuterFailure = inner.table.rows.size;
+		const retried = await attempt();
+
+		expect(rowsAfterOuterFailure).toBe(1);
+		expect(retried).toEqual({
+			replayed: false,
+			result: { replayed: true, result: "written" },
+		});
+		expect(innerExecutions).toBe(1);
+	});
+
 	it("rejects with the reason of an aborted signal and does not claim the key", async () => {
 		const { idempotency, uow } = createFixture();
 		const claim = vi.spyOn(idempotency, "claim");
