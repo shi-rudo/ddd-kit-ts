@@ -445,9 +445,10 @@ immutable. Run one kit version per process during a cutover.
   Before, a batch that lasted longer than the lease reached the sink two times
   when a second dispatcher ran, also when each delivery was shorter than the
   lease. The constructor throws a `TypeError` for a tracking outbox without the
-  property, and a `RangeError` for a lease that is not greater than the two
-  timeouts together. If a poll uses too much of the lease, `onPollError` gets a
-  `TimeoutError` and the pass ends. The outbox contract suite has a test for the
+  property, and a `RangeError` for a lease that is not greater than
+  `deliveryTimeoutMs` + 2 * `storageTimeoutMs`, 90 seconds with the defaults. If
+  a stop of the process leaves no time for a delivery after the poll,
+  `onPollError` gets a `TimeoutError` and the pass ends. The outbox contract suite has a test for the
   property.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type

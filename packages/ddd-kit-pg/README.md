@@ -423,9 +423,9 @@ Without `claim`, run one dispatcher per outbox. With `claim: { leaseMs }`, sever
 dispatchers can run at once. A poll holds back a later event of an aggregate while
 an earlier one is claimed or locked by another statement, so the order per
 aggregate stays. A record returns to the other dispatchers when its lease ends.
-So the lease must be greater than `deliveryTimeoutMs` + `storageTimeoutMs` of the
-`OutboxDispatcher`, 60 seconds with the defaults. Its constructor throws a
-`RangeError` for a shorter lease. The lease need not cover a full batch: the
+So the lease must be greater than `deliveryTimeoutMs` + 2 * `storageTimeoutMs` of
+the `OutboxDispatcher`, 90 seconds with the defaults. Its constructor throws a
+`RangeError` for a lease that is not greater. The lease need not cover a full batch: the
 dispatcher reads `claimLeaseMs` of the outbox and ends a batch before the claims
 end. If you poll with your own loop, start no delivery that can outlast the lease.
 

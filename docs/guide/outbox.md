@@ -1012,17 +1012,18 @@ records, releases the others, and polls again. It measures the lease from the
 start of the poll with its own clock, so a difference to the clock of the store
 has no effect.
 
-- **The lower limit.** The lease must be greater than `deliveryTimeoutMs` +
-  `storageTimeoutMs`, which is 60 seconds with the defaults. The constructor
-  of the dispatcher throws a `RangeError` for a shorter lease.
+- **The lower limit.** The lease must cover the poll, one delivery, and its
+  acknowledgement. So it must be greater than `deliveryTimeoutMs` +
+  2 * `storageTimeoutMs`, which is 90 seconds with the defaults. The constructor
+  of the dispatcher throws a `RangeError` for a lease that is not greater.
 - **The time after a crash.** The records of a crashed process wait for the end
   of the lease. For a shorter wait, decrease the two timeouts and then the
   lease.
 - **The size of a batch.** The lease need not cover a full batch. If it does not
   cover one, the dispatcher polls more frequently.
-- **A slow poll.** If the poll uses so much of the lease that no delivery can
-  start, `onPollError` gets a `TimeoutError`, and the pass ends. Increase the
-  lease.
+- **A process that stops for a time.** If it stops after the poll and no time is
+  left for a delivery, `onPollError` gets a `TimeoutError`. The dispatcher then
+  releases the batch, and the pass ends.
 
 Delivery stays at least once. A second delivery can occur if a process stops
 for a time and then continues, if a sink ignores the abort after

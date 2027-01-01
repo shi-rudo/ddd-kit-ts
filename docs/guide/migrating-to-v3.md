@@ -2444,7 +2444,7 @@ The root entry no longer exports `capturePersistenceBaseline`,
   the lease reached the sink two times when a second dispatcher ran. Check these
   points:
   - If you use `PgOutbox` with `claim`, `leaseMs` must be greater than
-    `deliveryTimeoutMs` + `storageTimeoutMs` of the dispatcher, 60 seconds with
+    `deliveryTimeoutMs` + 2 * `storageTimeoutMs` of the dispatcher, 90 seconds with
     the defaults. Otherwise the constructor of the dispatcher throws a
     `RangeError`. Increase the lease, or decrease the timeouts.
   - A custom tracking adapter must state its lease. If its `getPending` does not

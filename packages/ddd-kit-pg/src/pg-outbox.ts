@@ -57,9 +57,9 @@ interface PgOutboxBaseOptions {
 	 * claim of their record, and the redelivery delay of the call then holds
 	 * back the record. Without this option, run one dispatcher per outbox.
 	 *
-	 * The lease must be longer than one delivery and its acknowledgement:
+	 * The lease must cover the poll, one delivery, and its acknowledgement:
 	 * `OutboxDispatcher` requires more than its `deliveryTimeoutMs` +
-	 * `storageTimeoutMs`, 60 seconds with the defaults. It need not cover a
+	 * 2 * `storageTimeoutMs`, 90 seconds with the defaults. It need not cover a
 	 * full batch, because the dispatcher ends a batch before the claims end.
 	 * After a crash, the records wait for the end of the lease.
 	 *

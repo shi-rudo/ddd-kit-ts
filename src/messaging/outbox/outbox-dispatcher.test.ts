@@ -2420,8 +2420,8 @@ describe("OutboxDispatcher", () => {
 		);
 	});
 
-	it.each([300, Number.NaN])(
-		"rejects at construction a lease of %s ms that does not cover one delivery and its acknowledgement",
+	it.each([400, Number.NaN])(
+		"rejects at construction a lease of %s ms that does not cover the poll, one delivery, and its acknowledgement",
 		(leaseMs) => {
 			const construct = () =>
 				fastDispatcher({
@@ -2433,7 +2433,7 @@ describe("OutboxDispatcher", () => {
 
 			expect(construct).toThrow(
 				new RangeError(
-					`OutboxDispatcher: the claimLeaseMs of the outbox must be greater than deliveryTimeoutMs + storageTimeoutMs (300), got ${leaseMs}. A shorter claim can end during a delivery, and a second dispatcher then delivers the same record.`,
+					`OutboxDispatcher: the claimLeaseMs of the outbox must be greater than deliveryTimeoutMs + 2 * storageTimeoutMs (400), got ${leaseMs}. The lease must cover the poll, one delivery, and its acknowledgement.`,
 				),
 			);
 		},
@@ -3274,6 +3274,7 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 		});
 
 		afterEach(() => {
+			vi.restoreAllMocks();
 			vi.useRealTimers();
 		});
 
@@ -3375,13 +3376,42 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 			expect(batchSizes).toEqual([2, 1]);
 		});
 
-		it("reports a poll that leaves no time for one delivery, delivers nothing, and releases the batch", async () => {
-			const outbox = new LeasingOutbox(410);
+		it("delivers after the slowest poll with the shortest lease", async () => {
+			const outbox = new LeasingOutbox(501);
+			await outbox.add([makeCommitted(1)]);
+			const claimPage = outbox.getPending.bind(outbox);
+			vi.spyOn(outbox, "getPending").mockImplementation(async (limit) => {
+				const page = await claimPage(limit);
+				await wait(99);
+				return page;
+			});
+			const delivered: string[] = [];
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: async (record) => {
+						delivered.push(record.dispatchId);
+					},
+				},
+				deliveryTimeoutMs: 300,
+				storageTimeoutMs: 100,
+			});
+
+			const drained = dispatcher.drainOnce();
+			await vi.advanceTimersByTimeAsync(1_000);
+
+			expect(await drained).toBe("drained");
+			expect(delivered).toEqual(["evt-1"]);
+		});
+
+		it("delivers nothing and releases the batch if the process stopped after the poll for most of the lease", async () => {
+			const outbox = new LeasingOutbox(510);
 			await outbox.add([1, 2].map(makeCommitted));
 			const claimPage = outbox.getPending.bind(outbox);
+			const clock = performance.now.bind(performance);
 			vi.spyOn(outbox, "getPending").mockImplementationOnce(async (limit) => {
 				const page = await claimPage(limit);
-				await wait(50);
+				vi.spyOn(performance, "now").mockImplementation(() => clock() + 150);
 				return page;
 			});
 			const pollErrors: unknown[] = [];
@@ -3394,16 +3424,15 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 				storageTimeoutMs: 100,
 			});
 
-			const drained = dispatcher.drainOnce();
-			await vi.advanceTimersByTimeAsync(60);
+			const result = await dispatcher.drainOnce();
 
-			expect(await drained).toBe("stopped");
+			expect(result).toBe("stopped");
 			expect(publish).not.toHaveBeenCalled();
 			expect(pollErrors).toEqual([
 				expect.objectContaining({
 					name: "TimeoutError",
 					message:
-						"OutboxDispatcher: the poll left no time for a delivery. The claims last 410ms (claimLeaseMs), and one delivery with its acknowledgement needs up to 400ms after the poll. Increase the lease.",
+						"OutboxDispatcher: no time was left for a delivery after the poll. The claims last 510ms (claimLeaseMs), and one delivery with its acknowledgement needs up to 400ms. The process probably stopped for a time.",
 				}),
 			]);
 			expect(

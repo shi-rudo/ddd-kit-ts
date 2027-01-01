@@ -115,7 +115,7 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the same rules for the claim token and for the `dispatchId` apply.
   `claimLeaseMs` tells the dispatcher the lease, so that it ends a batch before
   the claims end. The lease must be greater than `deliveryTimeoutMs` +
-  `storageTimeoutMs` of the dispatcher, 60 seconds with the defaults.
+  2 * `storageTimeoutMs` of the dispatcher, 90 seconds with the defaults.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

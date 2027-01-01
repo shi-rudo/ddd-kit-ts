@@ -269,7 +269,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 
 			const outbox = new PgOutbox<NoteWritten>({
 				pool,
-				claim: { leaseMs: 8_000 },
+				claim: { leaseMs: 10_000 },
 			});
 			await new PgTransactionScope(pool).transactional((tx) =>
 				outbox.add(

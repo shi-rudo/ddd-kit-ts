@@ -193,7 +193,7 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * calls `requeueDeadLetters`. The wrapper must also forward
 	 * `claimLeaseMs`. The dispatcher throws at construction without it, and
 	 * for a lease that is not greater than `deliveryTimeoutMs` +
-	 * `storageTimeoutMs`.
+	 * 2 * `storageTimeoutMs`.
 	 *
 	 * The dispatcher never writes, so `never` accepts an outbox of any
 	 * transaction type.
@@ -471,12 +471,13 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		);
 		this.claimLeaseMs =
 			this.trackingOutbox?.claimLeaseMs ?? Number.POSITIVE_INFINITY;
-		const neededMs = this.deliveryTimeoutMs + this.storageTimeoutMs;
+		// The claims begin during the poll, so the lease also covers the poll.
+		const neededMs = this.deliveryTimeoutMs + 2 * this.storageTimeoutMs;
 		// The negation also rejects NaN.
 		if (!(this.claimLeaseMs > neededMs)) {
 			throw new RangeError(
-				`OutboxDispatcher: the claimLeaseMs of the outbox must be greater than deliveryTimeoutMs + storageTimeoutMs (${neededMs}), got ${this.claimLeaseMs}. ` +
-					"A shorter claim can end during a delivery, and a second dispatcher then delivers the same record.",
+				`OutboxDispatcher: the claimLeaseMs of the outbox must be greater than deliveryTimeoutMs + 2 * storageTimeoutMs (${neededMs}), got ${this.claimLeaseMs}. ` +
+					"The lease must cover the poll, one delivery, and its acknowledgement.",
 			);
 		}
 		this.redeliveryDelayAfter = createRedeliveryDelay(
@@ -592,8 +593,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * batch. Removes each record from `unattempted` before its delivery begins.
 	 * Ends the batch before a delivery that can outlast the claims.
 	 * Returns `false` when the pass must end: after a failed delivery
-	 * that ends it, after a store failure, after an abort, or when the poll
-	 * left no time for a delivery.
+	 * that ends it, after a store failure, after an abort, or when no
+	 * time was left for a delivery after the poll.
 	 */
 	private async dispatchBatch(
 		batch: ReadonlyArray<OutboxRecord<Evt>>,
@@ -625,7 +626,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				if (unattempted.size < batch.length) break;
 				this.consecutiveFailures += 1;
 				reportToObserver(() =>
-					this.observers.onPollError(this.pollLeftNoTimeError()),
+					this.observers.onPollError(this.noTimeForADeliveryError()),
 				);
 				return false;
 			}
@@ -717,10 +718,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		);
 	}
 
-	private pollLeftNoTimeError(): DOMException {
+	private noTimeForADeliveryError(): DOMException {
 		return new DOMException(
-			`OutboxDispatcher: the poll left no time for a delivery. The claims last ${this.claimLeaseMs}ms (claimLeaseMs), ` +
-				`and one delivery with its acknowledgement needs up to ${this.deliveryTimeoutMs + this.storageTimeoutMs}ms after the poll. Increase the lease.`,
+			`OutboxDispatcher: no time was left for a delivery after the poll. The claims last ${this.claimLeaseMs}ms (claimLeaseMs), ` +
+				`and one delivery with its acknowledgement needs up to ${this.deliveryTimeoutMs + this.storageTimeoutMs}ms. The process probably stopped for a time.`,
 			"TimeoutError",
 		);
 	}

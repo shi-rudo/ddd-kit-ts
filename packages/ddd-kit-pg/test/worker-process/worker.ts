@@ -123,8 +123,8 @@ switch (task.role) {
 				},
 			},
 			observers,
-			deliveryTimeoutMs: leaseMs / 3,
-			storageTimeoutMs: leaseMs / 3,
+			deliveryTimeoutMs: leaseMs / 4,
+			storageTimeoutMs: leaseMs / 4,
 		});
 		if (failsHeldDelivery) {
 			await dispatcher.drainOnce();

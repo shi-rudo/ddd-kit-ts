@@ -726,7 +726,10 @@ shorter than one delivery, so the records of a crashed process return earlier.
 But a renewal can fail during a delivery, and the sink can already have the
 event. The dispatcher then has no safe step, and it still needs the rule to stop
 in time. The cost of the rule without a renewal is a lease that is longer than
-`deliveryTimeoutMs` + `storageTimeoutMs`, and that wait after a crash.
+`deliveryTimeoutMs` + 2 * `storageTimeoutMs`, and that wait after a crash. The
+second `storageTimeoutMs` is for the poll, because the claims begin during it.
+Without it, a lease can pass the check of the constructor and leave no time for
+a delivery.
 
 **The pass ends at the second failed delivery in a row.** One failed
 delivery is evidence against one record. A second failed delivery with no

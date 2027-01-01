@@ -1115,9 +1115,9 @@ describe("PgOutbox", () => {
 
 		it("delivers each record one time when a batch outlasts the lease of its claims", async () => {
 			const { add, outbox, teardown } = await openOutbox({
-				claim: { leaseMs: 1_500 },
+				claim: { leaseMs: 2_000 },
 			});
-			const eventIds = Array.from({ length: 8 }, (_, i) => `event-${i + 1}`);
+			const eventIds = Array.from({ length: 10 }, (_, i) => `event-${i + 1}`);
 			await add(
 				eventIds.map((eventId) => candidate(eventNamed(eventId), 1, eventId)),
 			);
@@ -1140,11 +1140,11 @@ describe("PgOutbox", () => {
 					},
 				});
 			const first = dispatcher().drainOnce();
-			await new Promise((resolve) => setTimeout(resolve, 1_600));
+			await new Promise((resolve) => setTimeout(resolve, 2_100));
 
 			await Promise.all([first, dispatcher().drainOnce()]);
 
-			expect([...delivered].sort()).toEqual(eventIds);
+			expect([...delivered].sort()).toEqual([...eventIds].sort());
 			await teardown();
 		});
 
@@ -1544,7 +1544,7 @@ describe("PgOutbox", () => {
 
 		it("gives the records that a stopped dispatcher did not deliver to another dispatcher at once", async () => {
 			const { add, outbox, teardown } = await openOutbox({
-				claim: { leaseMs: 90_000 },
+				claim: { leaseMs: 120_000 },
 			});
 			await add([candidate(eventNamed("event-1"))]);
 			await add([candidate(eventNamed("event-2"), 2)]);
