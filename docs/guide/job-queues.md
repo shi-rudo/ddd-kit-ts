@@ -112,7 +112,9 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   each failure of that work. A retry that runs before the end of the delay finds no work,
   and the job completes. So the retry of the queue is not sufficient for this
   work. Keep a schedule that sends a drain job. The first job after the end of
-  the delay delivers the work.
+  the delay delivers the work. The interval of the schedule is the longest
+  additional wait. [Design Decisions](./design-decisions.md#a-failed-delivery-waits-in-the-store-for-a-growing-delay)
+  tells why `drainOnce` does not return the time of the next delivery.
 - **A job during a pause completes.** If the classifier requested a
   [pause](./outbox.md#pause-for-a-throttled-receiver), `drainOnce` resolves
   with `"paused"` and starts no pass. The first job after the pause delivers
