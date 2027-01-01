@@ -3309,7 +3309,7 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 		});
 
 		it("starts no delivery that can outlast the claim, and acknowledges before the claim ends", async () => {
-			const outbox = new LeasingOutbox(1_000);
+			const outbox = new LeasingOutbox(1_100);
 			await outbox.add([1, 2, 3, 4, 5, 6].map(makeCommitted));
 			const pollTimes: number[] = [];
 			const claimPage = outbox.getPending.bind(outbox);
@@ -3347,8 +3347,52 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 			expect(claimAges.acknowledgement).toEqual([750, 750]);
 		});
 
+		it("stores the report of a failed delivery before the claim ends, also after an acknowledgement", async () => {
+			const leaseMs = 660;
+			const outbox = new LeasingOutbox(leaseMs);
+			await outbox.add([1, 2].map(makeCommitted));
+			let polledAt = 0;
+			const claimPage = outbox.getPending.bind(outbox);
+			vi.spyOn(outbox, "getPending").mockImplementation((limit) => {
+				polledAt = performance.now();
+				return claimPage(limit);
+			});
+			const acknowledge = outbox.markDispatched.bind(outbox);
+			vi.spyOn(outbox, "markDispatched").mockImplementation(async (ids) => {
+				await wait(90);
+				return acknowledge(ids);
+			});
+			const claimAgesAtReport: number[] = [];
+			const reportFailure = outbox.markFailed.bind(outbox);
+			vi.spyOn(outbox, "markFailed").mockImplementation(
+				async (record, failure) => {
+					await wait(90);
+					claimAgesAtReport.push(performance.now() - polledAt);
+					return reportFailure(record, failure);
+				},
+			);
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: {
+					publish: (record) =>
+						record.dispatchId === "evt-1"
+							? wait(250)
+							: new Promise<void>(() => {}),
+				},
+				deliveryTimeoutMs: 300,
+				storageTimeoutMs: 100,
+			});
+
+			const drained = dispatcher.drainOnce();
+			await vi.advanceTimersByTimeAsync(5_000);
+			await drained;
+
+			expect(claimAgesAtReport.length).toBeGreaterThan(0);
+			expect(Math.max(...claimAgesAtReport)).toBeLessThan(leaseMs);
+		});
+
 		it("counts the time of the poll against the lease", async () => {
-			const outbox = new LeasingOutbox(1_000);
+			const outbox = new LeasingOutbox(1_050);
 			await outbox.add([1, 2, 3].map(makeCommitted));
 			const claimPage = outbox.getPending.bind(outbox);
 			vi.spyOn(outbox, "getPending").mockImplementation(async (limit) => {
@@ -3440,8 +3484,30 @@ describe("OutboxDispatcher releases the claims of the records that it did not ha
 			).toEqual(["evt-1", "evt-2"]);
 		});
 
+		it("claims no further page after a batch that ended early and whose release failed", async () => {
+			const outbox = new LeasingOutbox(1_100);
+			await outbox.add([1, 2, 3, 4, 5, 6, 7, 8].map(makeCommitted));
+			vi.spyOn(outbox, "releaseClaims").mockRejectedValue(
+				new Error("store unavailable"),
+			);
+			const poll = vi.spyOn(outbox, "getPending");
+			const dispatcher = fastDispatcher({
+				outbox,
+				sink: { publish: () => wait(250) },
+				batchSize: 4,
+				deliveryTimeoutMs: 300,
+				storageTimeoutMs: 100,
+			});
+
+			const drained = dispatcher.drainOnce();
+			await vi.advanceTimersByTimeAsync(5_000);
+
+			expect(await drained).toBe("stopped");
+			expect(poll).toHaveBeenCalledTimes(1);
+		});
+
 		it("reports no drained backlog if the release of the other records fails", async () => {
-			const outbox = new LeasingOutbox(1_000);
+			const outbox = new LeasingOutbox(1_100);
 			await outbox.add([1, 2, 3, 4, 5, 6].map(makeCommitted));
 			const storeFailure = new Error("store unavailable");
 			vi.spyOn(outbox, "releaseClaims").mockRejectedValue(storeFailure);

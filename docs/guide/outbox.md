@@ -995,8 +995,10 @@ These records keep their claim until the lease ends:
 
 If `releaseClaims` fails, `onPollError` gets the error, and the records wait
 for the end of their lease. `drainOnce()` then returns `"stopped"`, because an
-empty poll does not show these records. During a shutdown, the call can delay the end of
-`run()` by up to `storageTimeoutMs`.
+empty poll does not show these records. If the batch ended early because of its
+lease, the pass also ends, so that it does not claim one page after the other.
+During a shutdown, the call can delay the end of `run()` by up to
+`storageTimeoutMs`.
 
 ### Choose the lease of a claim
 
@@ -1006,14 +1008,17 @@ delivery. A second dispatcher then delivers these records too, and also the
 records that the first dispatcher delivered and did not acknowledge yet.
 
 The dispatcher prevents this. It reads `claimLeaseMs` of the outbox and starts a
-delivery only if the claim lasts longer than `deliveryTimeoutMs` +
-`storageTimeoutMs` from that moment. If not, it acknowledges the delivered
-records, releases the others, and polls again. It measures the lease from the
+delivery only if the claim lasts longer than `deliveryTimeoutMs` and the storage
+calls after the delivery, each with `storageTimeoutMs`. There is one call for the
+first record. There are two calls if delivered records wait for their
+acknowledgement: this acknowledgement, and the report if the delivery fails. If
+the claim is too short, the dispatcher acknowledges the delivered records,
+releases the others, and polls again. It measures the lease from the
 start of the poll with its own clock, so a difference to the clock of the store
 has no effect.
 
 - **The lower limit.** The lease must cover the poll, one delivery, and its
-  acknowledgement. So it must be greater than `deliveryTimeoutMs` +
+  acknowledgement or failure report. So it must be greater than `deliveryTimeoutMs` +
   2 * `storageTimeoutMs`, which is 90 seconds with the defaults. The constructor
   of the dispatcher throws a `RangeError` for a lease that is not greater.
 - **The time after a crash.** The records of a crashed process wait for the end

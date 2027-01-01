@@ -440,7 +440,7 @@ immutable. Run one kit version per process during a cutover.
 - `DispatchTrackingOutbox` has the new required property `claimLeaseMs`, the
   time that a claim of `getPending` lasts: `undefined` without claims, and
   `Infinity` if no clock ends a claim. `OutboxDispatcher` starts a delivery only
-  if the claim covers `deliveryTimeoutMs` + `storageTimeoutMs`. If not, it
+  if the claim covers the delivery and the storage calls after it. If not, it
   acknowledges the delivered records, releases the others, and polls again.
   Before, a batch that lasted longer than the lease reached the sink two times
   when a second dispatcher ran, also when each delivery was shorter than the

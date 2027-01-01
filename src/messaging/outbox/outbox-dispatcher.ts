@@ -371,8 +371,8 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  * - **One logical instance per outbox** unless the adapter's
  *   `getPending` claims records (see the port contract). The dispatcher
  *   itself adds no cross-instance coordination. With a tracking outbox
- *   that claims, it starts a delivery only if the claim covers
- *   `deliveryTimeoutMs` + `storageTimeoutMs` from that moment. If not, it
+ *   that claims, it starts a delivery only if the claim covers the delivery
+ *   and the storage calls after it. If not, it
  *   acknowledges the delivered records, releases the others, and polls
  *   again. A process that stops for a time, a sink that ignores the abort,
  *   and a failed acknowledgement can still cause a second delivery.
@@ -509,7 +509,6 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		const pass: DispatchPass = {
 			acknowledged: createAcknowledgedIds(this.batchSize),
 			deliveryFailed: false,
-			releaseFailed: false,
 			failuresInARow: 0,
 		};
 		while (!signal?.aborted) {
@@ -535,9 +534,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				// backoff at attempt 1 instead of inheriting an old streak
 				// (e.g. after the store dead-lettered a poison record).
 				this.consecutiveFailures = 0;
-				return pass.deliveryFailed || pass.releaseFailed
-					? "stopped"
-					: "drained";
+				return pass.deliveryFailed ? "stopped" : "drained";
 			}
 			const repeated = batch.find((record) =>
 				pass.acknowledged.has(record.dispatchId),
@@ -573,7 +570,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			}
 			// The records that the dispatcher did not hand to the sink.
 			const unattempted = new Set(batch);
-			const completed = await this.dispatchBatch(
+			const outcome = await this.dispatchBatch(
 				batch,
 				unattempted,
 				claimsEndAt,
@@ -581,8 +578,13 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				signal,
 			);
 			const released = await this.releaseClaims(unattempted);
-			if (!completed) return "stopped";
-			if (!released) pass.releaseFailed = true;
+			if (outcome === "pass ended") return "stopped";
+			// A further poll would claim the next page too, and a second
+			// dispatcher would find less and less work.
+			if (outcome === "claims ending" && !released) {
+				this.consecutiveFailures += 1;
+				return "stopped";
+			}
 		}
 		return "stopped";
 	}
@@ -592,7 +594,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * `markDispatched` call before each failure report and at the end of the
 	 * batch. Removes each record from `unattempted` before its delivery begins.
 	 * Ends the batch before a delivery that can outlast the claims.
-	 * Returns `false` when the pass must end: after a failed delivery
+	 * Returns `"claims ending"` in that case, and `"completed"` after the last
+	 * record. Returns `"pass ended"` when the pass must end: after a failed delivery
 	 * that ends it, after a store failure, after an abort, or when no
 	 * time was left for a delivery after the poll.
 	 */
@@ -602,7 +605,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		claimsEndAt: number,
 		pass: DispatchPass,
 		signal?: AbortSignal,
-	): Promise<boolean> {
+	): Promise<"completed" | "claims ending" | "pass ended"> {
 		let delivered: OutboxRecord<Evt>[] = [];
 		// The outbox holds back a failed source only from the next poll. The
 		// later records of the source in this batch are already here.
@@ -610,6 +613,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		// An abort mid-batch leaves records unpublished; not a failure, but
 		// not a completed batch either.
 		let interrupted = false;
+		let claimsEnding = false;
 		for (const record of batch) {
 			if (signal?.aborted) {
 				interrupted = true;
@@ -622,13 +626,19 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			) {
 				continue;
 			}
-			if (!this.claimCoversADelivery(claimsEndAt)) {
-				if (unattempted.size < batch.length) break;
+			// A failed delivery stores its report after the acknowledgement of the
+			// delivered records.
+			const storageCalls = delivered.length > 0 ? 2 : 1;
+			if (!this.claimCoversADelivery(claimsEndAt, storageCalls)) {
+				if (unattempted.size < batch.length) {
+					claimsEnding = true;
+					break;
+				}
 				this.consecutiveFailures += 1;
 				reportToObserver(() =>
 					this.observers.onPollError(this.noTimeForADeliveryError()),
 				);
-				return false;
+				return "pass ended";
 			}
 			unattempted.delete(record);
 			let boundedContext: ExecutionContext | undefined;
@@ -694,7 +704,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						this.capRedeliveryDelay(assessment.redeliveryDelayMs ?? 0),
 					);
 				}
-				return false;
+				return "pass ended";
 			}
 			// A dead letter does not hold back its source.
 			if (failedRecord === "pending") {
@@ -705,15 +715,21 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		const acked = await this.acknowledge(delivered, pass, signal);
 		if (!acked) {
 			this.consecutiveFailures += 1;
-			return false;
+			return "pass ended";
 		}
-		return !interrupted;
+		if (interrupted) return "pass ended";
+		return claimsEnding ? "claims ending" : "completed";
 	}
 
-	/** Whether a delivery and its acknowledgement end before the claims do. */
-	private claimCoversADelivery(claimsEndAt: number): boolean {
+	/** Whether a delivery and the storage calls after it end before the claims do. */
+	private claimCoversADelivery(
+		claimsEndAt: number,
+		storageCalls: 1 | 2,
+	): boolean {
 		return (
-			performance.now() + this.deliveryTimeoutMs + this.storageTimeoutMs <
+			performance.now() +
+				this.deliveryTimeoutMs +
+				storageCalls * this.storageTimeoutMs <
 			claimsEndAt
 		);
 	}
@@ -728,7 +744,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 
 	/**
 	 * Ends the claims of the records, so that they do not wait for the end of
-	 * their lease. A failure costs only that wait, so it does not end the pass.
+	 * their lease.
 	 * Returns `false` when the outbox did not store the release.
 	 */
 	private async releaseClaims(
@@ -930,8 +946,6 @@ interface DispatchPass {
 	readonly acknowledged: AcknowledgedIds;
 	/** Whether a delivery failed in the pass. */
 	deliveryFailed: boolean;
-	/** Whether a release failed, so that a poll can miss records of the pass. */
-	releaseFailed: boolean;
 	/** The failed deliveries after the last delivery of the pass. */
 	failuresInARow: number;
 }
