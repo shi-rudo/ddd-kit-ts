@@ -741,6 +741,17 @@ transient. Each pass then spends one attempt of each pending source. The
 cost of the rule: two poison records at the head of a batch end the pass,
 and the records behind them wait for the next pass.
 
+**`drainOnce` does not tell when held-back work becomes deliverable.** A
+schedule must call it again. The alternative is a read on the outbox port and on
+the deadline store port that returns the next time. A runtime could then plan
+one job for that time. But the answer can be wrong immediately: a later commit
+can store a deadline that is due earlier. The planned job can also get lost. So
+the schedule stays necessary in each case, and the read only makes a delivery
+more punctual. Each adapter would also need to calculate the time, with its
+claims and the order of each source. An error there delays work in silence. The
+cost of the decision: without `run()`, held-back work waits up to one interval
+of the schedule longer, and some calls find no work.
+
 **The defaults give an outage 511 seconds.** The attempt ceiling is 10, and
 the nine delays go from 1 second to 256 seconds. A restart or a failover of a
 broker usually ends in that time. A poison record still reaches the dead
