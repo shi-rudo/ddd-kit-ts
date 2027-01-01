@@ -25,6 +25,35 @@ and `complete`. Each port declares its family in a `family` field, and
 A lease makes a second store recoverable, not atomic. Do not describe it as an
 exactly-once boundary across two stores.
 
+## Choose the unit of work for an entry point
+
+The entry point decides if a use case needs a key. Ask one question: can the
+same command arrive a second time?
+
+| Entry point | Unit of work | Key |
+| --- | --- | --- |
+| A message handler: a queue worker, a broker consumer, or a receiver of the outbox | `IdempotentUnitOfWork` | The name of the consumer and the `messageId` |
+| A handler of the `DeadlineProcessor` | `IdempotentUnitOfWork` | The name of the process and the `deliveryId` |
+| An HTTP command with an `Idempotency-Key` header | `IdempotentUnitOfWork` | The command name, the authenticated actor, and the header |
+| A command without a key and without a second delivery | `UnitOfWork` | None |
+
+- **Each message handler needs the key.** Delivery is at least once. A crash
+  after the commit and before the acknowledgement delivers the message again.
+  For a payment, a handler in a plain `UnitOfWork` then pays two times.
+- **A client that sends a request again needs a key too.** If the answer gets
+  lost, the client cannot know if the command committed. Reject a request
+  without the header when a second run causes damage, for example a payment.
+- **Do not invent a key for a command that has none.** A new random key for
+  each attempt never matches an earlier run. It costs a row and protects
+  nothing.
+- **The choice decides what an unknown commit outcome permits.** After a
+  `CommitError` with the `commitOutcome` `"unknown"`, a second run with the same
+  key is safe. Without a key, read the state first. See
+  [The commit outcome](./unit-of-work.md#the-commit-outcome).
+
+`withIdempotentCommit` and `withCommit` follow the same rules for a use case
+that does not work with repositories.
+
 ## Normal use
 
 ```ts

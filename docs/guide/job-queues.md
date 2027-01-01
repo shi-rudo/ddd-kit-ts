@@ -303,7 +303,9 @@ Test file:
   nothing. The key holds the name of the reaction and the id of the message.
   The fingerprint is a hash of the payload. A use case that works with
   repositories uses `IdempotentUnitOfWork` with the same key and fingerprint;
-  see [With a unit of work](./idempotency.md#with-a-unit-of-work).
+  see [With a unit of work](./idempotency.md#with-a-unit-of-work). Do not run
+  the use case of a worker in a plain `UnitOfWork`. See
+  [Choose the unit of work for an entry point](./idempotency.md#choose-the-unit-of-work-for-an-entry-point).
 - **A worker that stops inside a transaction keeps the key.** Each redelivery
   then fails with `IdempotencyInFlightError`, and each one counts against
   `retryLimit`. Set `idle_in_transaction_session_timeout` on the pool of the
