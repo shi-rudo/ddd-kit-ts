@@ -218,6 +218,8 @@ type DispatchedEventReceipt = {
 export class InMemoryOutbox<Evt extends AnyDomainEvent>
 	implements DispatchTrackingOutbox<Evt>, InMemoryTransactionParticipant
 {
+	/** `undefined`: `getPending` does not claim. */
+	readonly claimLeaseMs: number | undefined = undefined;
 	private readonly pending = new Map<string, TrackedRecord<Evt>>();
 	private readonly dead = new Map<string, TrackedRecord<Evt>>();
 	private nextPersistedOrder = 0;

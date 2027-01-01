@@ -613,6 +613,9 @@ The dispatcher has a narrow contract:
 - It releases the claims of the records that it did not hand to the sink, if a
   tracking outbox claims its records. [End the claims of records without a
   delivery](#end-the-claims-of-records-without-a-delivery) has the rules.
+- It ends a batch before its claims end, if a tracking outbox claims its
+  records. [Choose the lease of a claim](#choose-the-lease-of-a-claim) has the
+  rules.
 - It never rejects from `run()` or `drainOnce()`. Failures go to observers
   and the loop backs off.
 - It ends a pass when `getPending` returns a record that the same pass
@@ -706,6 +709,7 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
     failure: Pick<FailedOutboxDelivery, "error">,
     context?: ExecutionContext,
   ): Promise<DeadLetterRecord<Evt> | undefined>;
+  readonly claimLeaseMs: number | undefined;
   releaseClaims(
     records: ReadonlyArray<Pick<OutboxRecord<Evt>, "dispatchId" | "claimToken">>,
     context?: ExecutionContext,
@@ -721,8 +725,8 @@ interface DispatchTrackingOutbox<Evt extends AnyDomainEvent, TCtx = unknown>
 On a counted delivery failure, the dispatcher calls `markFailed` with the
 record that `getPending` returned, if the outbox exposes
 both `markFailed` and `deadLetters`. Such an outbox must have `postpone`,
-`moveToDeadLetters`, and `releaseClaims` too: without one of them, the
-constructor of the dispatcher throws a `TypeError`. The store
+`moveToDeadLetters`, `releaseClaims`, and `claimLeaseMs` too: without one of
+them, the constructor of the dispatcher throws a `TypeError`. The store
 counts attempts and moves the
 record to a dead-letter set when it reaches the configured ceiling. The
 ceiling-crossing call returns that exact record, which lets the dispatcher's
@@ -972,7 +976,7 @@ the sink for each receiver is the alternative.
 A poll of a claiming outbox claims the full batch. The dispatcher does not
 deliver each record of it: it skips the later records of a failed source, and
 it leaves the remainder of the batch after a second failed delivery in a row,
-a store failure, a pause, or a shutdown. At the end of the batch, it calls
+a store failure, a pause, or a shutdown, and when the claims end soon. At the end of the batch, it calls
 `releaseClaims` for these records. The next poll of each dispatcher can then
 return them, and they do not wait for the end of their lease. A release counts
 no attempt and no postponement.
@@ -990,8 +994,50 @@ These records keep their claim until the lease ends:
   to the head of the next poll, and each pass would stop at it.
 
 If `releaseClaims` fails, `onPollError` gets the error, and the records wait
-for the end of their lease. During a shutdown, the call can delay the end of
-`run()` by up to `storageTimeoutMs`.
+for the end of their lease. `drainOnce()` then returns `"stopped"`, because an
+empty poll does not show these records. If the batch ended early because of its
+lease, the pass also ends, and the backoff of `run()` grows with each such pass.
+So the dispatcher claims fewer pages while the fault continues.
+During a shutdown, the call can delay the end of `run()` by up to
+`storageTimeoutMs`.
+
+### Choose the lease of a claim
+
+A poll claims all its records at the same time, but the dispatcher delivers
+them one after the other. So the claims of a slow batch can end before its last
+delivery. A second dispatcher then delivers these records too, and also the
+records that the first dispatcher delivered and did not acknowledge yet.
+
+The dispatcher prevents this. It reads `claimLeaseMs` of the outbox and starts a
+delivery only if the claim lasts longer than `deliveryTimeoutMs` and the storage
+calls after the delivery, each with `storageTimeoutMs`. There is one call for the
+first record. There are two calls if delivered records wait for their
+acknowledgement: this acknowledgement, and the report if the delivery fails. If
+the claim is too short, the dispatcher acknowledges the delivered records,
+releases the others, and polls again. It measures the lease from the
+start of the poll with its own clock, so a difference to the clock of the store
+has no effect.
+
+- **The lower limit.** The lease must cover the poll, one delivery, and its
+  acknowledgement or failure report. So it must be greater than `deliveryTimeoutMs` +
+  2 * `storageTimeoutMs`, which is 90 seconds with the defaults. The constructor
+  of the dispatcher throws a `RangeError` for a lease that is not greater.
+- **The time after a crash.** The records of a crashed process wait for the end
+  of the lease. For a shorter wait, decrease the two timeouts and then the
+  lease.
+- **The size of a batch.** The lease need not cover a full batch. If it does not
+  cover one, the dispatcher polls more frequently.
+- **A process that stops for a time.** If it stops after the poll and no time is
+  left for a delivery, `onPollError` gets a `TimeoutError`. The dispatcher then
+  releases the batch, and the pass ends.
+
+Delivery stays at least once. A second delivery can occur if a process stops
+for a time and then continues, if a sink ignores the abort after
+`deliveryTimeoutMs`, or if an acknowledgement fails. So a receiver must still
+find duplicates by the event id.
+
+An adapter that does not claim states `undefined`. An adapter whose claims no
+clock ends states `Infinity`. The dispatcher then ends no batch early.
 
 ### Choose the kind of a failure
 

@@ -102,7 +102,7 @@ await boss.send("drain-outbox");
 Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
 
 - **A pass that stopped fails the job.** `drainOnce` resolves with `"stopped"`
-  when a delivery failed or the signal aborted. The handler then rejects, and
+  when a delivery failed, a release of claims failed, or the signal aborted. The handler then rejects, and
   pg-boss runs the job again. The options `retryLimit`, `retryDelay`, and
   `retryBackoff` of the queue set the pace of that retry. The work stays
   pending in the store of the kit, so a job that used up its retries loses
@@ -127,8 +127,11 @@ Test file: `packages/ddd-kit-pg/test/pg-boss/drain-on-job.test.ts`.
   delivery that the signal aborted counts no attempt.
 - **Two processes need a claim.** If two processes drain one outbox at the
   same time, an event can reach the sink two times. Give `PgOutbox` the option
-  `claim: { leaseMs }`. Each pass then claims its records, and each event
-  reaches the sink one time. Choose a lease that is longer than one delivery. A
+  `claim: { leaseMs }`. Each pass then claims its records, and no other pass
+  gets them before the lease ends. The lease must be greater than
+  `deliveryTimeoutMs` + 2 * `storageTimeoutMs` of the dispatcher, 90 seconds with
+  the defaults. It need not cover a full batch. See [Choose the lease of a
+  claim](./outbox.md#choose-the-lease-of-a-claim). A
   pass that pg-boss aborted releases the events that it did not hand to the
   sink, and the next job delivers them. The event whose delivery the abort
   interrupted keeps its claim until the lease ends, and the later events of its

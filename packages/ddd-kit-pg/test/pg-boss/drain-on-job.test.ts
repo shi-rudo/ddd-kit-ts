@@ -141,7 +141,7 @@ describe("drainOnJob", () => {
 
 	it("delivers each event one time when two jobs drain one claiming outbox at the same time", async () => {
 		const { outbox, addEvents, dispatcherTo } = await openOutbox({
-			claim: { leaseMs: 60_000 },
+			claim: { leaseMs: 120_000 },
 		});
 		await addEvents("event-1", "event-2", "event-3");
 		const delivered: string[] = [];

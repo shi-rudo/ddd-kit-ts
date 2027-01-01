@@ -432,10 +432,24 @@ immutable. Run one kit version per process during a cutover.
   the early end of a pass, and at a shutdown. Before, these records and the
   later records of their sources waited for the end of the lease. A record
   whose delivery a shutdown interrupted keeps its claim, because the sink can
-  have the event. `onPollError` gets the error of a failed release. The
+  have the event. `onPollError` gets the error of a failed release, and
+  `drainOnce()` then returns `"stopped"`. The
   constructor throws a `TypeError` when the outbox has `markFailed` and
   `deadLetters`, and no `releaseClaims`. The outbox contract suite has a test
   for each rule.
+- `DispatchTrackingOutbox` has the new required property `claimLeaseMs`, the
+  time that a claim of `getPending` lasts: `undefined` without claims, and
+  `Infinity` if no clock ends a claim. `OutboxDispatcher` starts a delivery only
+  if the claim covers the delivery and the storage calls after it. If not, it
+  acknowledges the delivered records, releases the others, and polls again.
+  Before, a batch that lasted longer than the lease reached the sink two times
+  when a second dispatcher ran, also when each delivery was shorter than the
+  lease. The constructor throws a `TypeError` for a tracking outbox without the
+  property, and a `RangeError` for a lease that is not greater than
+  `deliveryTimeoutMs` + 2 * `storageTimeoutMs`, 90 seconds with the defaults. If
+  a stop of the process leaves no time for a delivery after the poll,
+  `onPollError` gets a `TimeoutError` and the pass ends. The outbox contract suite has a test for the
+  property.
 - `DispatchTrackingOutbox.getPending` returns the new type
   `TrackedOutboxRecord`, whose `attempts` is required. Before, the type
   permitted a tracking adapter without the count, and the fault showed only

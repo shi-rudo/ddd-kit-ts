@@ -719,6 +719,18 @@ event to a second dispatcher while the first delivery can still run. The cost
 is the wait of that record, and of the later records of its source, until the
 lease ends. For a payment, a double delivery weighs more than a delay.
 
+**The dispatcher ends a batch before its claims end.** It starts a delivery
+only if the claim covers the delivery and its acknowledgement. The alternative
+is to renew the claims during the batch. A renewal permits a lease that is
+shorter than one delivery, so the records of a crashed process return earlier.
+But a renewal can fail during a delivery, and the sink can already have the
+event. The dispatcher then has no safe step, and it still needs the rule to stop
+in time. The cost of the rule without a renewal is a lease that is longer than
+`deliveryTimeoutMs` + 2 * `storageTimeoutMs`, and that wait after a crash. The
+second `storageTimeoutMs` is for the poll, because the claims begin during it.
+Without it, a lease can pass the check of the constructor and leave no time for
+a delivery.
+
 **The pass ends at the second failed delivery in a row.** One failed
 delivery is evidence against one record. A second failed delivery with no
 delivery between the two is evidence against the sink, so the pass ends

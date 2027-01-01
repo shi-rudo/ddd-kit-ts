@@ -190,7 +190,10 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
 	 * `moveToDeadLetters`, `releaseClaims`, and `requeueDeadLetters`. The
 	 * dispatcher throws at construction when a tracking outbox has no
 	 * `postpone`, no `moveToDeadLetters`, or no `releaseClaims`. An operator
-	 * calls `requeueDeadLetters`.
+	 * calls `requeueDeadLetters`. The wrapper must also forward
+	 * `claimLeaseMs`. The dispatcher throws at construction without it, and
+	 * for a lease that is not greater than `deliveryTimeoutMs` +
+	 * 2 * `storageTimeoutMs`.
 	 *
 	 * The dispatcher never writes, so `never` accepts an outbox of any
 	 * transaction type.
@@ -367,7 +370,12 @@ export interface OutboxDispatcherOptions<Evt extends AnyDomainEvent> {
  *   operational incident the observer makes visible on every cycle.
  * - **One logical instance per outbox** unless the adapter's
  *   `getPending` claims records (see the port contract). The dispatcher
- *   itself adds no cross-instance coordination.
+ *   itself adds no cross-instance coordination. With a tracking outbox
+ *   that claims, it starts a delivery only if the claim covers the delivery
+ *   and the storage calls after it. If not, it
+ *   acknowledges the delivered records, releases the others, and polls
+ *   again. A process that stops for a time, a sink that ignores the abort,
+ *   and a failed acknowledgement can still cause a second delivery.
  * - **Graceful stop.** `run(signal)` resolves (never rejects) when the
  *   signal fires, also mid-sleep and mid-batch. It does not wait for the
  *   delivery in flight. The sink gets the abort through its
@@ -424,12 +432,16 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * silently turns tracking off, and this flag is where that loss
 	 * becomes visible instead of surfacing as an endless poison retry.
 	 * The constructor throws when the outbox implements the protocol and
-	 * has no `postpone`, no `moveToDeadLetters`, or no `releaseClaims`.
+	 * has no `postpone`, no `moveToDeadLetters`, no `releaseClaims`, or no
+	 * `claimLeaseMs`.
 	 */
 	readonly usesDispatchTracking: boolean;
 
 	/** The tracking view of the outbox, when it qualifies (see above). */
 	private readonly trackingOutbox?: TrackingView<Evt>;
+
+	/** How long the claims of a poll last. `Infinity` without claims. */
+	private readonly claimLeaseMs: number;
 
 	constructor(options: OutboxDispatcherOptions<Evt>) {
 		super("OutboxDispatcher", options);
@@ -457,6 +469,17 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			"storageTimeoutMs",
 			this.storageTimeoutMs,
 		);
+		this.claimLeaseMs =
+			this.trackingOutbox?.claimLeaseMs ?? Number.POSITIVE_INFINITY;
+		// The claims begin during the poll, so the lease also covers the poll.
+		const neededMs = this.deliveryTimeoutMs + 2 * this.storageTimeoutMs;
+		// The negation also rejects NaN.
+		if (!(this.claimLeaseMs > neededMs)) {
+			throw new RangeError(
+				`OutboxDispatcher: the claimLeaseMs of the outbox must be greater than deliveryTimeoutMs + 2 * storageTimeoutMs (${neededMs}), got ${this.claimLeaseMs}. ` +
+					"The lease must cover the poll, one delivery, and its acknowledgement.",
+			);
+		}
 		this.redeliveryDelayAfter = createRedeliveryDelay(
 			"OutboxDispatcher",
 			options,
@@ -475,8 +498,8 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * One full dispatch pass (the `run`/`drainOnce` shell lives on the
 	 * shared poll loop): dispatches pending records batch by batch until
 	 * the backlog is empty or a failure ends the pass. The result is
-	 * `"drained"` only when the backlog is empty and no delivery failed in
-	 * the pass. A failed record stays pending, or the tracking outbox
+	 * `"drained"` only when the backlog is empty, and no delivery and no
+	 * release of claims failed in the pass. A failed record stays pending, or the tracking outbox
 	 * dead-letters it. A tracking outbox returns the record when its
 	 * redelivery delay ends, and the pass delivers it when that occurs
 	 * before the end of the pass. A plain outbox returns it at the next
@@ -490,6 +513,9 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		};
 		while (!signal?.aborted) {
 			let batch: ReadonlyArray<OutboxRecord<Evt>>;
+			// From the start of the poll, because the claims begin during it. The
+			// result is never later than the end of the claims in the store.
+			const claimsEndAt = performance.now() + this.claimLeaseMs;
 			try {
 				batch = await runBoundedExecution(
 					"OutboxDispatcher.getPending",
@@ -544,14 +570,24 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 			}
 			// The records that the dispatcher did not hand to the sink.
 			const unattempted = new Set(batch);
-			const completed = await this.dispatchBatch(
+			const failuresBeforeBatch = this.consecutiveFailures;
+			const outcome = await this.dispatchBatch(
 				batch,
 				unattempted,
+				claimsEndAt,
 				pass,
 				signal,
 			);
-			await this.releaseClaims(unattempted);
-			if (!completed) return "stopped";
+			const released = await this.releaseClaims(unattempted);
+			if (outcome === "pass ended") return "stopped";
+			// A further poll would claim the next page too, and a second
+			// dispatcher would find less and less work.
+			if (outcome === "claims ending" && !released) {
+				// The acknowledgement of this batch reset the streak. Without the
+				// earlier value, the backoff never grows.
+				this.consecutiveFailures = failuresBeforeBatch + 1;
+				return "stopped";
+			}
 		}
 		return "stopped";
 	}
@@ -560,15 +596,19 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 	 * Dispatches one batch sequentially. Acks the delivered records in one
 	 * `markDispatched` call before each failure report and at the end of the
 	 * batch. Removes each record from `unattempted` before its delivery begins.
-	 * Returns `false` when the pass must end: after a failed delivery
-	 * that ends it, after a store failure, or after an abort.
+	 * Ends the batch before a delivery that can outlast the claims.
+	 * Returns `"claims ending"` in that case, and `"completed"` after the last
+	 * record. Returns `"pass ended"` when the pass must end: after a failed delivery
+	 * that ends it, after a store failure, after an abort, or when no
+	 * time was left for a delivery after the poll.
 	 */
 	private async dispatchBatch(
 		batch: ReadonlyArray<OutboxRecord<Evt>>,
 		unattempted: Set<OutboxRecord<Evt>>,
+		claimsEndAt: number,
 		pass: DispatchPass,
 		signal?: AbortSignal,
-	): Promise<boolean> {
+	): Promise<"completed" | "claims ending" | "pass ended"> {
 		let delivered: OutboxRecord<Evt>[] = [];
 		// The outbox holds back a failed source only from the next poll. The
 		// later records of the source in this batch are already here.
@@ -576,6 +616,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		// An abort mid-batch leaves records unpublished; not a failure, but
 		// not a completed batch either.
 		let interrupted = false;
+		let claimsEnding = false;
 		for (const record of batch) {
 			if (signal?.aborted) {
 				interrupted = true;
@@ -587,6 +628,20 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				failedSources.has(encodeAggregateIdentity(record.source))
 			) {
 				continue;
+			}
+			// A failed delivery stores its report after the acknowledgement of the
+			// delivered records.
+			const storageCalls = delivered.length > 0 ? 2 : 1;
+			if (!this.claimCoversADelivery(claimsEndAt, storageCalls)) {
+				if (unattempted.size < batch.length) {
+					claimsEnding = true;
+					break;
+				}
+				this.consecutiveFailures += 1;
+				reportToObserver(() =>
+					this.observers.onPollError(this.noTimeForADeliveryError()),
+				);
+				return "pass ended";
 			}
 			unattempted.delete(record);
 			let boundedContext: ExecutionContext | undefined;
@@ -652,7 +707,7 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 						this.capRedeliveryDelay(assessment.redeliveryDelayMs ?? 0),
 					);
 				}
-				return false;
+				return "pass ended";
 			}
 			// A dead letter does not hold back its source.
 			if (failedRecord === "pending") {
@@ -663,23 +718,46 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 		const acked = await this.acknowledge(delivered, pass, signal);
 		if (!acked) {
 			this.consecutiveFailures += 1;
-			return false;
+			return "pass ended";
 		}
-		return !interrupted;
+		if (interrupted) return "pass ended";
+		return claimsEnding ? "claims ending" : "completed";
+	}
+
+	/** Whether a delivery and the storage calls after it end before the claims do. */
+	private claimCoversADelivery(
+		claimsEndAt: number,
+		storageCalls: 1 | 2,
+	): boolean {
+		return (
+			performance.now() +
+				this.deliveryTimeoutMs +
+				storageCalls * this.storageTimeoutMs <
+			claimsEndAt
+		);
+	}
+
+	private noTimeForADeliveryError(): DOMException {
+		return new DOMException(
+			`OutboxDispatcher: no time was left for a delivery after the poll. The claims last ${this.claimLeaseMs}ms (claimLeaseMs), ` +
+				`and one delivery with its acknowledgement needs up to ${this.deliveryTimeoutMs + this.storageTimeoutMs}ms. The process probably stopped for a time.`,
+			"TimeoutError",
+		);
 	}
 
 	/**
 	 * Ends the claims of the records, so that they do not wait for the end of
-	 * their lease. A failure costs only that wait, so it does not end the pass.
+	 * their lease.
+	 * Returns `false` when the outbox did not store the release.
 	 */
 	private async releaseClaims(
 		records: Iterable<OutboxRecord<Evt>>,
-	): Promise<void> {
+	): Promise<boolean> {
 		const tracking = this.trackingOutbox;
 		const claimed = [...records].filter(
 			(record) => record.claimToken !== undefined,
 		);
-		if (tracking === undefined || claimed.length === 0) return;
+		if (tracking === undefined || claimed.length === 0) return true;
 		try {
 			// Without the owner signal: a shutdown is the main reason for a
 			// release, and the storage timeout bounds the call.
@@ -688,8 +766,10 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 				{ timeoutMs: this.storageTimeoutMs },
 				(context) => tracking.releaseClaims(claimed, context),
 			);
+			return true;
 		} catch (error) {
 			reportToObserver(() => this.observers.onPollError(error));
+			return false;
 		}
 	}
 
@@ -821,7 +901,11 @@ export class OutboxDispatcher<Evt extends AnyDomainEvent> extends PollLoop {
 
 type TrackingView<Evt extends AnyDomainEvent> = Pick<
 	DispatchTrackingOutbox<Evt, never>,
-	"markFailed" | "postpone" | "moveToDeadLetters" | "releaseClaims"
+	| "markFailed"
+	| "postpone"
+	| "moveToDeadLetters"
+	| "releaseClaims"
+	| "claimLeaseMs"
 >;
 
 /**
@@ -831,7 +915,8 @@ type TrackingView<Evt extends AnyDomainEvent> = Pick<
  * dispatcher has no report for a transient failure. Without
  * `moveToDeadLetters`, it has no report for a permanent failure. Without
  * `releaseClaims`, a claimed record that it did not deliver waits for the end
- * of its claim.
+ * of its claim. It also throws without `claimLeaseMs`: the dispatcher then
+ * cannot end a batch before its claims end.
  */
 function trackingViewOf<Evt extends AnyDomainEvent>(
 	outbox: Outbox<Evt, never> | DispatchTrackingOutbox<Evt, never>,
@@ -849,6 +934,12 @@ function trackingViewOf<Evt extends AnyDomainEvent>(
 					`A tracking outbox must implement ${method}, and a wrapper must forward it.`,
 			);
 		}
+	}
+	if (!("claimLeaseMs" in outbox)) {
+		throw new TypeError(
+			"OutboxDispatcher: the outbox has markFailed and deadLetters, but no claimLeaseMs. " +
+				"A tracking outbox must state claimLeaseMs, undefined if it does not claim, and a wrapper must forward it.",
+		);
 	}
 	return outbox as TrackingView<Evt>;
 }

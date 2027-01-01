@@ -113,6 +113,9 @@ This file follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   call. `releaseClaims` ends the claims of records that a dispatcher did not
   deliver, so that they return before the end of their lease. It counts nothing,
   and the same rules for the claim token and for the `dispatchId` apply.
+  `claimLeaseMs` tells the dispatcher the lease, so that it ends a batch before
+  the claims end. The lease must be greater than `deliveryTimeoutMs` +
+  2 * `storageTimeoutMs` of the dispatcher, 90 seconds with the defaults.
 - `PgOutbox.addForDeliveryByCaller`, for a writer that delivers the events
   itself in the transaction of the commit. It applies the rules of `add` and
   returns each record that it stored, with the predecessor link of its commit.

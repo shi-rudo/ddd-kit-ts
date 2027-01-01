@@ -319,12 +319,12 @@ describe("a worker process that dies or stops during a delivery", {
 
 		it("delivers an unrelated event, and holds back a later event of a source whose dispatcher died", async () => {
 			const hold = { delivery: "a1", at: "after the commit" } as const;
-			const worker = startWorker("outbox dispatcher", { hold, leaseMs: 3_000 });
+			const worker = startWorker("outbox dispatcher", { hold, leaseMs: 4_000 });
 			await untilHeld(worker, hold);
 			await worker.kill();
 
 			await addEvents(["a4", "c1"]);
-			startWorker("outbox dispatcher", { leaseMs: 3_000 });
+			startWorker("outbox dispatcher", { leaseMs: 4_000 });
 			await diagnostics.waitFor(
 				"the unrelated event has its effect",
 				effects,
@@ -339,7 +339,7 @@ describe("a worker process that dies or stops during a delivery", {
 			const hold = { delivery: "a1", at: "after the commit" } as const;
 			const worker = startWorker("outbox dispatcher", {
 				hold,
-				leaseMs: 1_000,
+				leaseMs: 4_000,
 				failsHeldDelivery: true,
 			});
 			await untilHeld(worker, hold);

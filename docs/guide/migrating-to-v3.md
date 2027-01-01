@@ -2432,8 +2432,26 @@ The root entry no longer exports `capturePersistenceBaseline`,
   - If a wrapper has `markFailed` and `deadLetters`, make it forward
     `releaseClaims`. Without it, the constructor of the dispatcher throws a
     `TypeError`.
-  - `onPollError` also gets the error of a failed release.
+  - `onPollError` also gets the error of a failed release, and `drainOnce()`
+    then returns `"stopped"`.
 
   The outbox contract suite has a test for each rule, and it names an adapter
   without `releaseClaims`. See
   [the outbox guide](./outbox.md#end-the-claims-of-records-without-a-delivery).
+- `DispatchTrackingOutbox` has the new required property `claimLeaseMs`, the
+  time in milliseconds that a claim of `getPending` lasts. `OutboxDispatcher`
+  ends a batch before its claims end. Before, a batch that lasted longer than
+  the lease reached the sink two times when a second dispatcher ran. Check these
+  points:
+  - If you use `PgOutbox` with `claim`, `leaseMs` must be greater than
+    `deliveryTimeoutMs` + 2 * `storageTimeoutMs` of the dispatcher, 90 seconds with
+    the defaults. Otherwise the constructor of the dispatcher throws a
+    `RangeError`. Increase the lease, or decrease the timeouts.
+  - A custom tracking adapter must state its lease. If its `getPending` does not
+    claim, state `undefined`. If no clock ends its claims, state `Infinity`.
+  - If a wrapper has `markFailed` and `deadLetters`, make it forward
+    `claimLeaseMs`. Without it, the constructor of the dispatcher throws a
+    `TypeError`.
+
+  The outbox contract suite has a test for the property. See
+  [the outbox guide](./outbox.md#choose-the-lease-of-a-claim).

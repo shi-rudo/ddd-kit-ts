@@ -111,9 +111,9 @@ switch (task.role) {
 		break;
 	}
 	case "outbox dispatcher": {
-		const { failsHeldDelivery = false } = task;
+		const { failsHeldDelivery = false, leaseMs } = task;
 		const dispatcher = new OutboxDispatcher<DomainEvent<string, unknown>>({
-			outbox: new PgOutbox({ pool, claim: { leaseMs: task.leaseMs } }),
+			outbox: new PgOutbox({ pool, claim: { leaseMs } }),
 			sink: {
 				publish: async ({ event }) => {
 					await applyOnce(event.eventId);
@@ -123,6 +123,8 @@ switch (task.role) {
 				},
 			},
 			observers,
+			deliveryTimeoutMs: leaseMs / 4,
+			storageTimeoutMs: leaseMs / 4,
 		});
 		if (failsHeldDelivery) {
 			await dispatcher.drainOnce();

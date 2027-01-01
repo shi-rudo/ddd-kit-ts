@@ -269,7 +269,7 @@ describe("an abrupt restart of PostgreSQL", () => {
 
 			const outbox = new PgOutbox<NoteWritten>({
 				pool,
-				claim: { leaseMs: 3_000 },
+				claim: { leaseMs: 10_000 },
 			});
 			await new PgTransactionScope(pool).transactional((tx) =>
 				outbox.add(
@@ -322,6 +322,8 @@ describe("an abrupt restart of PostgreSQL", () => {
 					onDeadLetter: () => diagnostics.mark("outbox dead letter"),
 				},
 				batchSize: 5,
+				deliveryTimeoutMs: 5_000,
+				storageTimeoutMs: 2_000,
 			});
 			const processor = new DeadlineProcessor<string>({
 				store: deadlines,
