@@ -209,9 +209,10 @@ saga believes something the database does not.
 
 A reaction that works with repositories uses `IdempotentUnitOfWork` with the
 same key and fingerprint; see
-[With a unit of work](./idempotency.md#with-a-unit-of-work). Each reaction is a
-message handler, so a plain `UnitOfWork` is not sufficient. See
-[Choose the unit of work for an entry point](./idempotency.md#choose-the-unit-of-work-for-an-entry-point).
+[With a unit of work](./idempotency.md#with-a-unit-of-work). A plain
+`UnitOfWork` is not sufficient for a reaction that only writes to your database.
+A handler that calls a remote system follows
+[An effect in a remote system](#an-effect-in-a-remote-system) instead.
 
 The event id is part of the fingerprint key. Therefore, a true duplicate always
 has the same content. The fingerprint detects a different payload with the same

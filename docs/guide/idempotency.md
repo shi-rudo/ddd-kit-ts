@@ -28,7 +28,9 @@ exactly-once boundary across two stores.
 ## Choose the unit of work for an entry point
 
 The entry point decides if a use case needs a key. Ask one question: can the
-same command arrive a second time?
+same command arrive a second time? The table applies to a use case whose whole
+effect commits in one transaction. [Two kinds of handlers](#handlers-with-another-protection)
+have another protection.
 
 | Entry point | Unit of work | Key |
 | --- | --- | --- |
@@ -37,9 +39,10 @@ same command arrive a second time?
 | An HTTP command with an `Idempotency-Key` header | `IdempotentUnitOfWork` | The command name, the authenticated actor, and the header |
 | A command without a key and without a second delivery | `UnitOfWork` | None |
 
-- **Each message handler needs the key.** Delivery is at least once. A crash
+- **A message handler needs the key.** Delivery is at least once. A crash
   after the commit and before the acknowledgement delivers the message again.
-  For a payment, a handler in a plain `UnitOfWork` then pays two times.
+  A handler in a plain `UnitOfWork` then writes again, for example a second
+  booking of the same payment.
 - **A client that sends a request again needs a key too.** If the answer gets
   lost, the client cannot know if the command committed. Reject a request
   without the header when a second run causes damage, for example a payment.
@@ -53,6 +56,21 @@ same command arrive a second time?
 
 `withIdempotentCommit` and `withCommit` follow the same rules for a use case
 that does not work with repositories.
+
+### Handlers with another protection
+
+- **A handler that calls a remote system**, for example a payment provider.
+  Do not put its transactions into `IdempotentUnitOfWork` with the `messageId`
+  as the key. The key protects one transaction, and the remote request is
+  outside of it. After a crash between the request and the receipt, the replay
+  returns the progress from before the request. The handler then sends the
+  request again, and the money can move two times. Each delivery must read the
+  current progress of the operation. So this handler uses a plain `UnitOfWork`,
+  a key for the operation that the remote system recognizes, and a stored
+  start. See
+  [An effect in a remote system](./sagas.md#an-effect-in-a-remote-system).
+- **A projection.** The `Projector` finds a repeated event with its checkpoint.
+  See [Checkpoints](./projections.md#checkpoints).
 
 ## Normal use
 
