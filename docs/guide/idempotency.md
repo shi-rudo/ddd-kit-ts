@@ -25,6 +25,53 @@ and `complete`. Each port declares its family in a `family` field, and
 A lease makes a second store recoverable, not atomic. Do not describe it as an
 exactly-once boundary across two stores.
 
+## Choose the unit of work for an entry point
+
+The entry point decides if a use case needs a key. Ask one question: can the
+same command arrive a second time? The table applies to a use case whose whole
+effect commits in one transaction. [Two kinds of handlers](#handlers-with-another-protection)
+have another protection.
+
+| Entry point | Unit of work | Key |
+| --- | --- | --- |
+| A message handler: a queue worker, a broker consumer, or a receiver of the outbox | `IdempotentUnitOfWork` | The name of the consumer and the `messageId` |
+| A handler of the `DeadlineProcessor` | `IdempotentUnitOfWork` | The name of the process and the `deliveryId` |
+| An HTTP command with an `Idempotency-Key` header | `IdempotentUnitOfWork` | The command name, the authenticated actor, and the header |
+| A command without a key and without a second delivery | `UnitOfWork` | None |
+
+- **A message handler needs the key.** Delivery is at least once. A crash
+  after the commit and before the acknowledgement delivers the message again.
+  A handler in a plain `UnitOfWork` then writes again, for example a second
+  booking of the same payment.
+- **A client that sends a request again needs a key too.** If the answer gets
+  lost, the client cannot know if the command committed. Reject a request
+  without the header when a second run causes damage, for example a payment.
+- **Do not invent a key for a command that has none.** A new random key for
+  each attempt never matches an earlier run. It costs a row and protects
+  nothing.
+- **The choice decides what an unknown commit outcome permits.** After a
+  `CommitError` with the `commitOutcome` `"unknown"`, a second run with the same
+  key is safe. Without a key, read the state first. See
+  [The commit outcome](./unit-of-work.md#the-commit-outcome).
+
+`withIdempotentCommit` and `withCommit` follow the same rules for a use case
+that does not work with repositories.
+
+### Handlers with another protection
+
+- **A handler that calls a remote system**, for example a payment provider.
+  Do not put its transactions into `IdempotentUnitOfWork` with the `messageId`
+  as the key. The key protects one transaction, and the remote request is
+  outside of it. After a crash between the request and the receipt, the replay
+  returns the progress from before the request. The handler then sends the
+  request again, and the money can move two times. Each delivery must read the
+  current progress of the operation. So this handler uses a plain `UnitOfWork`,
+  a key for the operation that the remote system recognizes, and a stored
+  start. See
+  [An effect in a remote system](./sagas.md#an-effect-in-a-remote-system).
+- **A projection.** The `Projector` finds a repeated event with its checkpoint.
+  See [Checkpoints](./projections.md#checkpoints).
+
 ## Normal use
 
 ```ts

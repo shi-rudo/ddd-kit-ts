@@ -9,6 +9,12 @@ case makes domain decisions, then registers `add`, `update`, or `remove`. The
 repository adapter does not write early, and the aggregate does not carry a
 database baseline.
 
+A use case that can run a second time for the same command needs
+`IdempotentUnitOfWork` in the place of `UnitOfWork`. Examples are a message
+handler and an HTTP command with an `Idempotency-Key`. A handler that calls a
+remote system, such as a payment provider, is an exception. See
+[Choose the unit of work for an entry point](./idempotency.md#choose-the-unit-of-work-for-an-entry-point).
+
 ## The commit sequence
 
 One successful `run()` follows this order:
@@ -538,9 +544,13 @@ states `retryable: false`, the default rule reads its cause. See
 `run()` takes the outcome from the rejection of the scope. A step that fails
 inside the transaction after the work, such as the outbox write, gives
 `"not-committed"`. For a failed commit, the scope states the outcome; see
-[TransactionScope](/guide/outbox#transactionscope). To make a command safe
-for a second run, use `IdempotentUnitOfWork`; see
-[Idempotency](/guide/idempotency#with-a-unit-of-work).
+[TransactionScope](/guide/outbox#transactionscope).
+
+The entry point decides if a second run is safe after `"unknown"`. In
+`IdempotentUnitOfWork`, a second run with the same key returns the stored result
+if the first run committed. In `UnitOfWork`, read the state before a second run.
+For the choice between the two, see
+[Choose the unit of work for an entry point](./idempotency.md#choose-the-unit-of-work-for-an-entry-point).
 
 A scope that retries, such as `RetryingTransactionScope`, runs the callback
 again in a new transaction. `run()` labels a failure by the attempt that
