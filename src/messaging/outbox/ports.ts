@@ -73,10 +73,12 @@ export interface DeadLetterRecord<Evt extends AnyDomainEvent>
  *
  * The writer owns the source-head rules of `add` and `endEventSources`: a
  * locked head for each source, the predecessor link, the exact retry, and the
- * ended mark. On PostgreSQL, `PgOutbox.addForDeliveryByCaller` of
- * `@shirudo/ddd-kit-pg` keeps them for a writer that delivers itself. The kit
- * gives such a delivery no order across commits. A receiver that needs the
- * order of one source reads `previousEventfulAggregateVersion`.
+ * ended mark. On PostgreSQL, a writer that delivers itself forwards `add` to
+ * `PgOutbox.addForDeliveryByCaller` and `endEventSources` to
+ * `PgOutbox.endEventSources` of `@shirudo/ddd-kit-pg`. The kit gives such a
+ * delivery no order across commits; only `previousEventfulAggregateVersion`
+ * shows it. A receiver that needs the order of one source uses the
+ * `OutboxDispatcher`.
  *
  * The caller hands over the transaction that the `TransactionScope` opened.
  * Write with it: a writer that ignores `tx` still compiles, but its write
